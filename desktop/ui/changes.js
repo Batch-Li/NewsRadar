@@ -1,0 +1,72 @@
+// NewsRadar · Copyright © 2026 Batch-Li
+// Keep one bounded comparison per source. Private feeds live only in this session.
+window.newsBoardChanges=(saved={},persist=()=>{})=>{
+  const boards=new Map();
+  const day=24*60*60*1000;
+  function publicChart(id,p){
+    if(['weibo','zhihu','bilibili','douyin','xiaohongshu'].includes(id))return true;
+    const custom={twitter:p.xFeed||p.xUsers||p.xKeywords,reddit:p.reddit||p.redditUsers,github:p.github,hackernews:''};
+    return Object.prototype.hasOwnProperty.call(custom,id)&&(p.publicFeeds?p.publicFeeds.includes(id):!custom[id]);
+  }
+  for(const [id,board] of Object.entries(saved||{})){
+    if(Array.isArray(board?.rows)&&board.rows.length<=50&&Number.isFinite(board.at)&&
+      board.rows.every(r=>Array.isArray(r)&&typeof r[0]==='string'&&Number.isInteger(r[1])&&
+        typeof r[2]==='boolean'&&Number.isInteger(r[3])))boards.set(id,{...board,public:true});
+  }
+  function write(){
+    const data={};
+    for(const [id,{at,take,rows,public:shared}] of boards)if(shared)data[id]={at,take,rows};
+    persist(data);
+  }
+  function configure(prefs,resetCustom=false){
+    let dirty=false;
+    for(const [id,b] of boards){
+      if(!prefs.sources.includes(id)||b.take!==(prefs.take||50)||
+        b.public!==publicChart(id,prefs)||(resetCustom&&!b.public)){
+        boards.delete(id);
+        dirty||=b.public;
+      }
+    }
+    if(dirty)write();
+  }
+  function update({items,health},prefs,now=Date.now()){
+    configure(prefs);
+    const marks=new Map();
+    let dirty=false,compared=false;
+    for(const id of prefs.sources){
+      const info=health[id];
+      if(info?.status!=='direct')continue;
+      const group=items.filter(item=>item.platform===id&&item.url);
+      if(!group.length)continue;
+      const board=boards.get(id);
+      const previous=board&&now>=board.at&&now-board.at<day?board:null;
+      const old=new Map(previous?.rows.map(row=>[row[0],row]));
+      const current=new Map(group.map(item=>[item.boardId||item.url,item.rank||0]));
+      const membership=old.size!==current.size||[...current.keys()].some(key=>!old.has(key));
+      const reordered=membership||[...current].some(([key,rank])=>old.get(key)[1]!==rank);
+      const rows=[];
+      for(const [key,rank] of current){
+        const before=old.get(key);
+        const added=membership?!!previous&&!before:before[2];
+        const move=reordered?(before?.[1]&&rank?before[1]-rank:0):before[3];
+        rows.push([key,rank,added,move]);
+      }
+      const shared=publicChart(id,prefs);
+      const next={at:membership?now:previous.at,take:prefs.take||50,rows,public:shared};
+      boards.set(id,next);
+      dirty||=shared&&reordered;
+      compared||=!!previous;
+      const byKey=new Map(rows.map(row=>[row[0],row]));
+      for(const item of group){
+        const key=item.boardId||item.url;
+        const row=byKey.get(key);
+        if(!row)continue;
+        marks.set(item,{added:row[2],move:row[3]});
+        byKey.delete(key);
+      }
+    }
+    if(dirty)write();
+    return {compared,items:items.map(item=>({...item,added:false,move:0,...marks.get(item)}))};
+  }
+  return {configure,update};
+};

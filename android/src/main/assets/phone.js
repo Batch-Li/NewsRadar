@@ -1,5 +1,5 @@
 // Copyright © 2026 Batch-Li
-window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton})=>{
+window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton,newFilter,mark,notify})=>{
   const $=selector=>document.querySelector(selector);
   const tabs={today:'热榜',quick:'速览',digest:'简报',feeds:'订阅',settings:'设置'};
   function tabbar(){
@@ -25,12 +25,13 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     const details=$('.drawer details');
     if(details)details.open=true;
   }
-  function row({index,title,platform,rank,metric,time,author},label,compare){
+  function row(item,label,compare){
+    const {index,title,platform,rank,metric,time,author}=item;
     const info=state.health[platform];
     const stale=['partial','cached','snapshot','delayed','published'].includes(info?.status);
     const caption=[brands[platform][0],stale?healthLabels[info.status]:'',info?.time||time||metric||author].filter(Boolean);
     return `<button class="story" data-item="${index}">
-      ${badge(platform)}<span class="storyBody"><span>${esc(title)}</span><small>${esc(caption.join('  ·  '))}</small></span>
+      ${badge(platform)}<span class="storyBody"><span>${esc(title)}</span><small>${mark(item,!compare)}${esc(caption.join('  ·  '))}</small></span>
       ${label?`<span class="position ${compare?'percent':''}">${compare?esc(label):'#'+rank}</span>`:icon('next',15)}
     </button>`;
   }
@@ -46,15 +47,17 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     const count=state.loading&&!items.length?'正在读取热点…':platform?items.length+' 条动态':new Set(items.map(i=>i.platform)).size+' 个来源 · '+items.length+' 条热点';
     const warn=state.offline||Object.values(state.health).some(r=>['missing','partial','cached','delayed','published'].includes(r.status));
     const list=state.loading&&!items.length?'<div class="loadingRows" role="status" aria-label="更新中">'+'<div></div>'.repeat(5)+'</div>':rows();
-    const chips=['',...state.prefs.sources].map(name=>`<button ${name?'data-source="'+name+'"':'data-nav="today"'} aria-pressed="${name===platform}">${name?brands[name][0]:'全部'}</button>`).join('');
+    const chips=state.prefs.sources.map(name=>`<button data-source="${name}" aria-pressed="${name===platform}">${brands[name][0]}</button>`).join('');
+    const todayStamp=new Date(Date.now()+8*3600000).toISOString().slice(5,10);
+    const shortTime=clock?.startsWith(todayStamp)?clock.slice(6):clock;
     return `<section class="sky">
         <h1>${label}</h1><p>${count}</p>
-        <button data-act="platform-health" class="${warn?'warn':''}">${icon('history',14)}${clock?esc(clock):'来源状态'} ${labelTime}${icon('next',13)}</button>
+        <button data-act="platform-health" class="statusLink ${warn?'warn':''}"><i></i>来源状态${shortTime?' · '+esc(shortTime)+' '+labelTime:''}${icon('next',13)}</button>
       </section>
-      <div class="switches"><nav class="platforms" aria-label="平台">${chips}</nav>
+      <div class="switches"><nav class="platforms" aria-label="平台"><button data-nav="today" aria-pressed="${!platform}">全部</button><div class="platformTrack">${chips}</div></nav>
       <div class="sorter">${platform?'<strong>平台原榜</strong>':
         ['rank','feed'].map((key,i)=>`<button data-sort="${key}" aria-pressed="${key===state.sort}">${['相对热度','平台原榜'][i]}</button>`).join('')}
-        <span class="spacer"></span><button class="statusLink ${warn?'warn':''}" data-act="platform-health"><i></i>来源状态</button></div>
+        <span class="spacer"></span>${newFilter()}</div>
       </div><div id="rows">${list}</div>`;
   }
   function emptyDigest(){
@@ -82,9 +85,9 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     const label=$('[data-update-version]');
     if(label)label.textContent=release?.available?'新版 '+release.version:'v'+state.version;
   }
-  function updateSheet(message=''){
+  function updateSheet(message='',retry=false){
     const release=state.release;
-    const available=!!release?.available&&!message;
+    const available=!!release?.available&&(!message||retry);
     const title=message||(available?'发现新版本':'已是最新版本');
     const size=available?(release.size/1048576).toFixed(1)+' MB':'';
     $('#modal').innerHTML=`<div class="shade" data-act="close"></div>
@@ -94,11 +97,22 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
           <div><strong>${esc(title)}</strong><small>NewsRadar ${esc(state.version)}${available?' → '+esc(release.version)+' · '+size:''}</small></div>
         </div>
         ${available&&release.notes?'<p>'+esc(release.notes)+'</p>':''}
-        ${available?'<button class="primary" data-act="install-update">下载并安装</button>':
+        ${available?`<button class="primary" data-act="install-update">${retry?'重新下载':'下载并安装'}</button>
+          <button class="secondary" data-link="${esc(release.mirror)}">浏览器下载 ${icon('open',15)}</button>`:
           message?'<button class="primary" data-act="check-update">重新检查</button>':''}
         <button class="text" data-act="release-page">查看发布记录 ${icon('open',15)}</button>
       </section>`;
   }
+  window.readerUpdateProgress=label=>{
+    const button=$('[data-act="install-update"]');
+    if(!button)return;
+    button.disabled=!!label;
+    button.textContent=label||'下载并安装';
+  };
+  window.readerUpdateFailure=message=>{
+    if($('.updatePanel'))updateSheet(message,true);
+    else notify(message);
+  };
   async function checkUpdate(automatic=false){
     if(installing || (automatic&&checking))return;
     if(!automatic)$('#modal').innerHTML='<div class="shade" data-act="close"></div><section class="prompt" role="status" data-checking><span class="spinner"></span><h2>正在检查更新</h2><button class="text" data-act="close">取消</button></section>';
@@ -127,7 +141,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     try{
       await window.mobileApi('installUpdate',{version:state.release.version});
     }catch(error){
-      if(button.isConnected)updateSheet(error.message);
+      window.readerUpdateFailure(error.message);
     }finally{
       installing=false;
       button.disabled=false;
@@ -143,7 +157,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     $('#root').innerHTML=`<main class="${['feeds','settings','push','history'].includes(page)?'grouped':''}">${page==='today'?header():''}<div class="scroll"><div class="content ${page}">${page==='today'?today():views[page]()}${extra}</div></div></main><div id="analysis" role="status" hidden></div>${tabbar()}<div id="modal"></div>`;
     analysis();
     updateBadge();
-    const active=$('.platforms [aria-pressed=true]');
+    const active=$('.platformTrack [aria-pressed=true]');
     if(active)active.parentElement.scrollLeft=Math.max(0,active.offsetLeft-(active.parentElement.clientWidth-active.offsetWidth)/2);
     if(page==='today'&&state.query)search();
   }

@@ -11,7 +11,7 @@ def shared = layout.buildDirectory.dir("generated/newsradar")
 tasks.register("prepareReader", Sync) {
     into shared
     from("../desktop/ui") {
-        include "app.js", "charts.js", "translate.js", "style.css", "landscape.svg", "icon.svg"
+        include "app.js", "charts.js", "changes.js", "translate.js", "style.css", "landscape.svg", "icon.svg"
         into "assets"
     }
     from("../desktop/icon.png") {

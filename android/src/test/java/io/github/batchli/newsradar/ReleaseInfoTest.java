@@ -21,6 +21,7 @@ public class ReleaseInfoTest {
 
     @Test public void comparesNumericVersionsAndChecksBytes() throws Exception {
         ReleaseInfo info=new ReleaseInfo(release(),"0.2.9");
+        assertEquals("https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.2.10",info.mirror);
         assertTrue(info.newer);
         assertFalse(new ReleaseInfo(release(),"0.2.10").newer);
         assertFalse(new ReleaseInfo(release(),"0.3.0").newer);

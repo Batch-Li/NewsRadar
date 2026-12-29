@@ -65,7 +65,28 @@
   };
   const channels={feishu:'飞书',wecom:'企业微信',dingtalk:'钉钉',lark:'Lark',slack:'Slack',discord:'Discord',generic:'通用 Webhook'};
   const state={version:$('meta[name=application-version]')?.content,page:'today',source:'',sort:'rank',query:'',items:[],updated:'',digest:null,history:[],prefs:{},stored:{},busy:false,
-    health:{},offline:false,quickText:''};
+    health:{},offline:false,quickText:'',onlyNew:false,compared:false};
+  const storyId=item=>item.platform+'|'+item.url;
+  let changes,fullListPlace,setupOrigin;
+  function startComparison(){
+    if(demo)return;
+    const key='newsradar.changes.v1';
+    let saved=state.boardHistory,writing=Promise.resolve();
+    if(mobile||charts){
+      try{saved=JSON.parse(localStorage.getItem(key));}catch{}
+    }
+    changes=window.newsBoardChanges(saved,data=>{
+      if(mobile||charts){
+        try{localStorage.setItem(key,JSON.stringify(data));}catch{}
+      }else{
+        writing=writing.then(()=>api('rememberBoards',data)).catch(()=>notify('本次榜单变化仅在当前窗口保留'));
+      }
+    });
+    changes.configure(state.prefs);
+  }
+  function receive(result){
+    Object.assign(state,result,changes?.update(result,state.prefs));
+  }
   const dateLabel = (d,week=true)=> d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',...(week?{weekday:'long'}:{})});
   let timer, noticeTimer;
   function notify(text) {
@@ -129,7 +150,7 @@
             `<button class="secondary" data-act="generate">${icon('spark',16)}AI 简报</button>`}</section>`}
       </section>
       ${sourceStatus()}
-      <div class="listbar"><h2>${platform?'平台动态':'热点一览'}</h2><span class="muted">${charts&&platform&&current.length?esc(current[0].metric)+' 榜单':state.updated?esc(state.updated)+' 更新':''}</span>
+      <div class="listbar"><h2>${platform?'平台动态':'热点一览'}</h2><span class="muted">${charts&&platform&&current.length?esc(current[0].metric)+' 榜单':state.updated?esc(state.updated)+' 更新':''}</span>${newFilter()}
       ${platform?'<button class="text spacer-left" data-nav="today">全部热点</button>':`<div class="segments" role="group" aria-label="排序"><button data-sort="rank" aria-pressed="${state.sort==='rank'}">相对热度</button><button data-sort="feed" aria-pressed="${state.sort==='feed'}">平台原榜</button></div>`}</div>
       <div id="rows">${platform&&!enabled?blank('feeds','添加订阅','feeds','配置信息源'):rows()}</div>`;
   }
@@ -205,15 +226,33 @@
   function percentile(relative) {
     return `前 ${Math.ceil(relative.place * 100 / relative.total)}%`;
   }
-  function visibleItems(){
+  function matchingItems(){
     const query=state.query.trim().toLowerCase();
     return state.items.map((item,i)=>({...item,index:i})).filter(item=>
       (!state.source||item.platform===state.source) &&
       [item.title,overseas(item.platform)&&translation?.read(item.title)||'',item.author,brands[item.platform][0],item.metric].join(' ').toLowerCase().includes(query));
   }
+  function visibleItems(){
+    return matchingItems().filter(item=>!state.onlyNew||item.added);
+  }
+  function newFilter(){
+    if(demo)return '';
+    const n=matchingItems().filter(item=>item.added).length;
+    const active=state.onlyNew;
+    return `<button class="newFilter" data-act="only-new" aria-pressed="${active}" aria-label="只看新增，共 ${n} 条"
+      title="与上次有效榜单相比，新上榜的内容" ${!active&&!state.compared?'hidden':''} ${!active&&!n?'disabled':''}>
+      <span>${active?icon('check',15):''}新增 ${n}</span></button>`;
+  }
+  function mark(item,showMove){
+    if(item.added)return '<span class="newMark">新上榜</span>';
+    if(!showMove||!item.move)return '';
+    const up=item.move>0;
+    return `<span class="rankMove" aria-label="${up?'上升':'下降'} ${Math.abs(item.move)} 位">${up?'↑':'↓'} ${Math.abs(item.move)} 位</span>`;
+  }
   function rows() {
     const query=state.query.trim();
     const items=visibleItems().map(item=>({...item,title:displayText(item,item.title)}));
+    if(!items.length&&state.onlyNew)return blank('today',query?'没有匹配的新增热点':'暂无新增热点','only-new','查看全部');
     if(!items.length) return query?blank('search','没有匹配的热点','clear','清空搜索'):blank('refresh','暂无动态','refresh','刷新热榜');
     const compare=!state.source && state.sort==='rank';
     const share=item=>item.relative?item.relative.place/item.relative.total:2;
@@ -230,7 +269,7 @@
       return section+`<button class="row ${compare&&relative?'ratio':''}" data-item="${index}">
        <span class="num ${compare&&relative?(share(items[i])<=0.1?'hot':''):rank&&rank<=3?'top':''}">${label||icon('history',15)}</span>
        <span class="source">${badge(platform)}<span>${brands[platform][0]}</span></span>
-       <span class="headline">${esc(title)}</span>
+       <span class="headline">${mark(items[i],!compare)}${esc(title)}</span>
        ${comments.length?`<span class="comment">${icon('chat',14)}${comments.length}</span>`:''}
        <span class="metric">${esc(metric)}</span>${icon('next',15)}
       </button>`;
@@ -243,7 +282,7 @@
       <div class="detailnav"><span class="source">${badge(item.platform)}${brands[item.platform][0]}</span><button class="bare" aria-label="关闭" data-act="close">${icon('x')}</button></div>
       <h2>${esc(displayText(item,item.title))}</h2>
       ${!web&&overseas(item.platform)?`<button class="text" data-act="translate" data-index="${index}">${icon('languages',17)} ${showChinese&&translation.read(item.title)?'译文与原文':'译为中文'}</button>`:''}
-      <div class="muted">${[item.rank?'第 '+item.rank+' 名':'',item.author,item.metric,item.time].filter(Boolean).map(esc).join('　·　')}</div>
+      <div class="muted">${mark(item,true)}${[item.rank?'第 '+item.rank+' 名':'',item.author,item.metric,item.time].filter(Boolean).map(esc).join('　·　')}</div>
       ${item.relative?`<div class="basis"><strong>${percentile(item.relative)}</strong><span>${esc(item.relative.basis)}</span></div>`:''}
       ${item.detail?`<p>${esc(displayText(item,item.detail))}</p>`:''}
       ${demo?'':`<button class="text" data-link="${esc(item.url)}">${search?'相关搜索':charts?'打开来源':'查看原文'} ${icon('open',16)}</button>`}
@@ -342,6 +381,14 @@
     return '<h2>国内平台</h2>'+group(ids.slice(0,5))+
       '<h2 class="international">海外与订阅<button type="button" class="text" data-act="enable-global">开启四个热榜</button></h2>'+group(ids.slice(5));
   }
+  function syncGlobal(){
+    const button=$('[data-act="enable-global"]');
+    if(!button)return;
+    const enabled=Object.keys(globalCharts).every(id=>
+      $('[name=feed-'+id+']').checked&&$('[name=mode-'+id+']')?.value!=='custom');
+    button.disabled=enabled;
+    button.textContent=enabled?'已全选':'开启四个热榜';
+  }
   function delivery() {
     if(mobile)return `<h2>群机器人</h2><div class="group">${toggle('webhook','Webhook')}
       ${select('platform','平台',channels,state.prefs.platform)}${field('hook','Webhook URL','粘贴机器人地址','password')}</div>
@@ -352,7 +399,8 @@
       <h2>微信</h2><div class="group">${toggle('wechat','微信推送')}<div class="actionrow"><small>${state.connected?'微信已连接':'iLink 机器人'}</small>${demo?'':`<button type="button" class="secondary" data-act="connect">${state.connected?'重新连接':'扫码连接'}</button>`}</div></div>`;
   }
   function formPage() {
-    return `<form id="prefs"><div class="pagehead"><h1>${pages[state.page]}</h1><button class="primary" type="submit">${demo?'应用预览':'保存设置'}</button></div>
+    const back=setupOrigin?`<button type="button" data-act="back-to-task" class="text backTask">${icon('next',17)}${setupOrigin.intent==='translate'?'返回翻译':'返回简报'}</button>`:'';
+    return `<form id="prefs"><div class="pagehead">${back||'<h1>'+pages[state.page]+'</h1>'}<button class="primary" type="submit">${demo?'应用预览':'保存设置'}</button></div>
       ${{settings:preferences,feeds,push:delivery}[state.page]()}</form>`;
   }
   function formData() {
@@ -371,11 +419,12 @@
     }
     return {prefs,secrets};
   }
-  const phone=mobile?window.phoneLayout({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton}):null;
+  const phone=mobile?window.phoneLayout({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton,newFilter,mark,notify}):null;
   function draw() {
     const views={today:home,quick:quickView,digest:reading,history:historyPage,settings:formPage,feeds:formPage,push:formPage};
-    if(mobile){phone.draw(views);return;}
-    $('#root').innerHTML=`<aside>${side()}</aside><div class="veil" data-act="menu"></div><main>${toolbar()}<div class="scroll"><div class="content ${state.page}">${views[state.page]()}</div></div></main><div id="modal"></div>`;
+    if(mobile)phone.draw(views);
+    else $('#root').innerHTML=`<aside>${side()}</aside><div class="veil" data-act="menu"></div><main>${toolbar()}<div class="scroll"><div class="content ${state.page}">${views[state.page]()}</div></div></main><div id="modal"></div>`;
+    if(state.page==='feeds')syncGlobal();
   }
   function progress(info) {
     if(!state.busy) return;
@@ -399,6 +448,39 @@
     try {return await api(name,data);}
     finally {clearInterval(timer);state.busy=false;$('#modal').innerHTML='';$('#modal').dataset.key='';}
   }
+  // Anchor to a story, not its index. A refresh can reorder every row.
+  function readingPlace(){
+    const scroll=$('.scroll');
+    if(state.page!=='today'||!scroll?.scrollTop)return null;
+    const top=scroll.getBoundingClientRect().top+($('.switches')?.offsetHeight||0);
+    const nodes=all('#rows [data-item]');
+    const index=nodes.findIndex(el=>el.getBoundingClientRect().bottom>top);
+    if(index<0)return null;
+    const keys=nodes.map(el=>storyId(state.items[el.dataset.item]));
+    return {keys,index,offset:nodes[index].getBoundingClientRect().top-top,scroll:scroll.scrollTop};
+  }
+  function restorePlace(place){
+    if(!place||state.page!=='today')return;
+    const scroll=$('.scroll');
+    const targets=new Map(all('#rows [data-item]').map(el=>[storyId(state.items[el.dataset.item]),el]));
+    const {keys,index,offset}=place;
+    for(let n=0;n<keys.length;n++){
+      const el=targets.get(keys[index+n])||targets.get(keys[index-n]);
+      if(!el)continue;
+      const top=scroll.getBoundingClientRect().top+($('.switches')?.offsetHeight||0);
+      const shift=n?0:Math.max(offset,1-el.offsetHeight);
+      scroll.scrollTop+=el.getBoundingClientRect().top-top-shift;
+      return;
+    }
+    scroll.scrollTop=place.scroll;
+  }
+  function toggleNew(){
+    if(!state.onlyNew)fullListPlace=readingPlace();
+    state.onlyNew=!state.onlyNew;
+    draw();
+    if(!state.onlyNew){restorePlace(fullListPlace);fullListPlace=null;}
+    if(!mobile)$('.newFilter')?.focus({preventScroll:true});
+  }
   let pendingCharts;
   function translationMenu(index){
     const single=Number.isInteger(index);
@@ -407,11 +489,11 @@
     if(!texts.length){notify('当前没有海外标题');return;}
     const groups=translation.batches(texts);
     const count=groups.reduce((n,g)=>n+g.length,0);
-    translationPlan={groups,index};
+    translationPlan={groups,index,key:single?storyId(item):null};
     const cached=texts.some(t=>translation.read(t));
     const label=single?'翻译本条':'翻译 '+count+' 条标题';
     const info=single&&item.detail?'标题和摘要':'海外标题';
-    $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt" role="dialog" aria-modal="true">
+    $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt translationMenu" role="dialog" aria-modal="true" aria-label="海外翻译">
       ${icon('languages',28)}<h2>海外翻译</h2>
       ${cached?`<button class="secondary" data-act="translation-toggle">${showChinese?'查看原文':'显示译文'}</button>`:''}
       ${count&&state.stored.key?`<p>将${info}发送至 ${esc(state.prefs.model)} · ${groups.length} 批</p><button class="primary" data-act="translation-start">${label}</button>`:''}
@@ -421,11 +503,18 @@
       <button class="text" data-act="translation-close">关闭</button></section>`;
   }
   function showTranslation(value){
-    const top=$('.scroll').scrollTop;
+    const place=readingPlace();
+    const key=translationPlan?.key;
     showChinese=value;
+    applyCharts();
     draw();
-    $('.scroll').scrollTop=top;
-    if(Number.isInteger(translationPlan?.index))detail(translationPlan.index);
+    restorePlace(place);
+    if(key)reopenStory(key,detail);
+  }
+  function reopenStory(key,open){
+    const index=state.items.findIndex(item=>storyId(item)===key);
+    if(index<0){notify('该条目已离榜');return;}
+    open(index);
   }
   async function translateSelection(){
     const {groups}=translationPlan;
@@ -440,12 +529,25 @@
   }
   function applyCharts(){
     if(!pendingCharts)return;
-    Object.assign(state,pendingCharts);
+    receive(pendingCharts);
     pendingCharts=null;
   }
-  async function navigate(page,source='') {
+  function closeModal(){
+    if($('.translationMenu')){showTranslation(showChinese);return;}
+    $('#modal').innerHTML='';
+    if(pendingCharts&&state.page==='today'){
+      const place=readingPlace();
+      applyCharts();
+      draw();
+      restorePlace(place);
+    }
+  }
+  async function navigate(page,source='',origin=null) {
     applyCharts();
+    setupOrigin=origin;
     state.page=page;state.source=source;state.query='';
+    state.onlyNew=false;
+    fullListPlace=null;
     document.body.classList.remove('expanded');
     if(page==='digest'&&!state.digest){
       const entry=state.history.find(e=>e.kind!=='quick');
@@ -453,13 +555,34 @@
     }
     draw();
   }
+  async function setupModel(intent){
+    const origin={intent,source:state.source,query:state.query,onlyNew:state.onlyNew,
+      place:readingPlace(),fullListPlace,key:intent==='translate'?translationPlan.key:null};
+    await navigate('settings','',origin);
+    $('[name=key]').focus();
+  }
+  async function resumeTask(){
+    const origin=setupOrigin;
+    if(origin.intent==='digest'){await navigate('digest');return;}
+    setupOrigin=null;
+    applyCharts();
+    Object.assign(state,{page:'today',source:origin.source,query:origin.query,onlyNew:origin.onlyNew});
+    fullListPlace=origin.fullListPlace;
+    draw();
+    if(!state.items.length)await refresh();
+    restorePlace(origin.place);
+    if(origin.key)reopenStory(origin.key,translationMenu);
+    else translationMenu(null);
+  }
   async function refresh() {
+    const place=readingPlace();
     applyCharts();
     try{
       const result=await task('正在读取热点','refresh');
-      Object.assign(state,result);
+      receive(result);
       if(!web&&!mobile)state.offline=false;
       draw();
+      restorePlace(place);
     }catch(error){
       if(error.message==='操作已取消')throw error;
       if(charts||mobile){
@@ -471,14 +594,17 @@
         }]));
       }
       state.offline=!!state.items.length;
+      state.items=state.items.map(item=>({...item,added:false,move:0}));
+      state.compared=false;
       draw();
+      restorePlace(place);
       throw error;
     }
   }
   async function generate(deliver=false) {
     if(demo) return navigate('digest');
     if(mobile&&state.analysis?.state==='running'){notify('已有简报正在分析');return;}
-    if(!state.stored.key) {await navigate('settings');$('[name=key]').focus();return;}
+    if(!state.stored.key)return setupModel('digest');
     const p=state.prefs;
     const targets=[p.webhook&&channels[p.platform],p.email&&p.recipient,p.wechat&&'微信'].filter(Boolean);
     if(targets.length&&!deliver) {
@@ -525,13 +651,15 @@
     const result=await task('正在准备简报','generate',{deliver});
     pendingCharts=null;
     if(mobile){
-      Object.assign(state,result);
+      const place=readingPlace();
+      receive(result);
       draw();
+      restorePlace(place);
       watchAnalysis();
       return;
     }
     result.digest.selection=result.selection;
-    Object.assign(state,result);
+    receive(result);
     state.offline=false;
     await navigate('digest');
     if(result.delivery)notify(result.delivery);
@@ -543,7 +671,15 @@
     const reload=page==='feeds'||data.prefs.take!==state.prefs.take||data.prefs.comments!==state.prefs.comments;
     Object.assign(state,await api('save',data));
     if(data.secrets.key||page==='feeds'||page==='settings'){translation?.clear();showChinese=false;}
-    if(reload) {pendingCharts=null;state.items=[];state.updated='';state.health={};state.offline=false;}
+    if(reload){
+      changes?.configure(state.prefs,page==='feeds');
+      pendingCharts=null;state.items=[];state.updated='';state.health={};state.offline=false;state.compared=false;
+    }
+    if(setupOrigin){
+      notify('模型设置已保存');
+      await resumeTask();
+      return;
+    }
     if(page!=='push'){
       await navigate('today');
       if(!state.items.length)await refresh();
@@ -600,7 +736,9 @@
       case 'translation-close': showTranslation(showChinese);break;
       case 'translation-start': await translateSelection();break;
       case 'translation-toggle': showTranslation(!showChinese);break;
-      case 'translation-settings': await navigate('settings');$('[name=key]').focus();break;
+      case 'translation-settings': await setupModel('translate');break;
+      case 'back-to-task': await resumeTask();break;
+      case 'only-new': toggleNew();break;
       case 'translation-web':{
         const title=state.items[translationPlan.index].title;
         await api('open',{url:'https://translate.google.com/?sl=auto&tl=zh-CN&op=translate&text='+encodeURIComponent(title)});
@@ -630,20 +768,19 @@
       case 'menu': document.body.classList.toggle('expanded');break;
       case 'refresh':{
         if(mobile&&state.loading){notify('正在读取最新榜单');break;}
-        const visible=items=>items.filter(i=>!state.source||state.source===i.platform);
-        const previous=new Map(visible(state.items).map(i=>[i.platform+'|'+i.url,i]));
+        const previous=new Map(matchingItems().map(i=>[storyId(i),i]));
         const fromPanel=mobile&&el.closest('.sourcesPanel');
         try{await refresh();}finally{if(fromPanel)phone.health();}
         if(demo){notify('示例已刷新');break;}
         let added=0,changed=0;
-        for(const item of visible(state.items)){
-          const before=previous.get(item.platform+'|'+item.url);
-          if(!before)added++;
-          else if(before.rank!==item.rank||before.title!==item.title)changed++;
+        for(const item of matchingItems()){
+          const before=previous.get(storyId(item));
+          if(!before&&item.added)added++;
+          else if(before&&(before.rank!==item.rank||before.title!==item.title))changed++;
         }
         const statuses=Object.entries(state.health).filter(([id])=>!state.source||id===state.source).map(([,info])=>info.status);
         const fallbacks=statuses.filter(s=>['cached','delayed','published','partial','missing','credentials'].includes(s)).length;
-        const message=added?'新增 '+added+' 条':changed?changed+' 条有变化':'榜单未变';
+        const message=added?'新增 '+added+' 条':changed?changed+' 条有变化':previous.size?'榜单未变':'榜单已更新';
         notify(state.offline?'已显示本地缓存':fallbacks===statuses.length&&fallbacks?'来源未更新，请查看来源状态':
           message+(fallbacks?' · '+fallbacks+' 个来源未更新':''));
         break;
@@ -654,7 +791,7 @@
           el.disabled=true;el.textContent='已保存';state.digest=null;notify('速览已保存至历史记录');
         }
         break;
-      case 'close': $('#modal').innerHTML='';if(pendingCharts&&state.page==='today'){applyCharts();draw();}break;
+      case 'close': closeModal();break;
       case 'cancel': await api('cancel');break;
       case 'demo': location.assign('./demo/');break;
       case 'charts': location.assign('../');break;
@@ -694,6 +831,7 @@
   }
   function change(e) {
     const input=e.target;
+    if(input.name?.startsWith('feed-')||input.name?.startsWith('mode-'))syncGlobal();
     if(input.name?.startsWith('mode-')){
       input.closest('.feed').querySelector('.customSource').hidden=input.value==='public';
     }
@@ -730,7 +868,14 @@
         }catch(error){warn(error);}
       },220);
     }
-    if(e.target.id==='query'){state.query=e.target.value;$('#rows').innerHTML=rows();}
+    if(e.target.id==='query'){
+      state.query=e.target.value;
+      if(!state.onlyNew)fullListPlace=null;
+      $('#rows').innerHTML=rows();
+      const filter=$('.newFilter');
+      if(filter)filter.outerHTML=newFilter();
+      $('.scroll').scrollTop=0;
+    }
     if(['take','limit'].includes(e.target.name))syncVolume();
     else if(e.target.type==='range')e.target.nextElementSibling.textContent=e.target.value;
   }
@@ -741,7 +886,12 @@
     document.addEventListener('change',change);
     document.addEventListener('input',input);
     document.addEventListener('keydown',e=>{
-      if(e.key==='Escape'&&!state.busy){$('#modal').innerHTML='';document.body.classList.remove('expanded');}
+      if(e.key==='Escape'&&!state.busy){
+        if($('#modal')?.childElementCount)closeModal();
+        else if(document.body.classList.contains('expanded'))document.body.classList.remove('expanded');
+        else if(setupOrigin)resumeTask().catch(warn);
+        else if(state.onlyNew)toggleNew();
+      }
     });
     try { Object.assign(state,await api('state')); }
     catch(error) {
@@ -749,6 +899,7 @@
       $('#retry').onclick=()=>location.reload();
       return;
     }
+    startComparison();
     state.loading=mobile;
     draw();
     if(state.warning)notify(state.warning);
@@ -768,14 +919,13 @@
       const panel=$('.sourcesPanel');
       if(!state.busy&&(!$('#modal').childElementCount||panel)&&
          (state.page==='today'||(state.page==='quick'&&!$('article')))){
+        const place=readingPlace();
+        const searching=!!$('.phoneSearch');
         applyCharts();
-        if($('.phoneSearch'))$('#rows').innerHTML=rows();
-        else{
-          const top=$('.scroll').scrollTop;
-          draw();
-          $('.scroll').scrollTop=top;
-          if(panel)phone.health();
-        }
+        draw();
+        if(searching&&!$('.phoneSearch'))phone.search();
+        restorePlace(place);
+        if(panel)phone.health();
       }
     }
   }
@@ -784,9 +934,11 @@
     window.openLatestDigest=()=>openLatestDigest().catch(warn);
     window.mobileBack=()=>{
       if(state.busy){api('cancel');return true;}
-      if($('#modal')?.childElementCount){$('#modal').innerHTML='';if(pendingCharts&&state.page==='today'){applyCharts();draw();}return true;}
+      if($('#modal')?.childElementCount){closeModal();return true;}
+      if(setupOrigin){resumeTask().catch(warn);return true;}
       if(document.body.classList.contains('expanded')){document.body.classList.remove('expanded');return true;}
       if(document.querySelector('.phoneSearch')){applyCharts();state.query='';draw();return true;}
+      if(state.onlyNew){toggleNew();return true;}
       if(state.page==='push'){navigate('settings');return true;}
       if(state.page==='history'){navigate('digest');return true;}
       if(state.source||state.page!=='today'||state.query){navigate('today');return true;}

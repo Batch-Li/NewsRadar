@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 import json
 import logging
@@ -25,11 +26,12 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from desktop.heat import METRICS, relative_positions
-from desktop.sources import bounded_items
+from desktop.sources import CHARTS, PUBLIC_FEEDS, bounded_items
 from desktop.preferences import ROOT, Notice, Preferences, Settings, data_directory, system_vault
 from src import __version__
 from src.ai.client import OpenAIClient
 from src.ai.errors import AIProviderUnavailableError
+from src.common.files import atomic_write_text
 from src.models import ContentItem, WeChatConfig
 from src.orchestrator import NewsRadarOrchestrator
 from src.services.wechat import (
@@ -43,7 +45,7 @@ UI = Path(__file__).parent / "ui"
 
 def document() -> str:
     html = (UI / "index.html").read_text(encoding="utf-8")
-    scripts = "\n".join((UI / name).read_text(encoding="utf-8") for name in ("translate.js", "app.js"))
+    scripts = "\n".join((UI / name).read_text(encoding="utf-8") for name in ("translate.js", "changes.js", "app.js"))
     html = html.replace("/*STYLE*/", (UI / "style.css").read_text(encoding="utf-8")).replace("/*SCRIPT*/", scripts)
     for asset in ("landscape.svg", "icon.svg"):
         art = base64.b64encode((UI / asset).read_bytes()).decode()
@@ -65,6 +67,34 @@ def render_summary(text: str) -> str:
 class DesktopStorage(StorageManager):
     recipient = ""
     last_file: Path | None = None
+
+    def board_history(self):
+        path = self.data_dir / "recent-boards.json"
+        try:
+            if path.is_symlink() or path.stat().st_size > 100_000:
+                return {}
+            data = json.loads(path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def remember_boards(self, boards, prefs):
+        # Only opaque public chart IDs and numeric rank observations may cross restarts.
+        saved = {}
+        for name in prefs.sources:
+            if name not in CHARTS and not (name in PUBLIC_FEEDS and prefs.public_feed(name)):
+                continue
+            board = boards.get(name)
+            if not isinstance(board, dict) or board.get("take") != prefs.take or type(board.get("at")) is not int:
+                continue
+            rows = board.get("rows")
+            if not isinstance(rows, list) or not 0 < len(rows) <= 50:
+                continue
+            if all(isinstance(r, list) and len(r) == 4 and isinstance(r[0], str)
+                   and re.fullmatch("[a-f0-9]{64}", r[0]) and type(r[1]) is int
+                   and type(r[2]) is bool and type(r[3]) is int for r in rows):
+                saved[name] = {"take": prefs.take, "at": board["at"], "rows": rows}
+        atomic_write_text(self.data_dir / "recent-boards.json", json.dumps(saved))
 
     def save_daily_summary(self, date, markdown, language="zh"):
         stamp = datetime.now().strftime("%H%M%S%f")
@@ -122,6 +152,7 @@ def chart_row(item):
         metric = str(meta["score"]) + " 分"
     return {
         "platform": item.source_type.value, "title": title, "url": str(item.url),
+        "boardId": hashlib.sha256(str(item.url).encode()).hexdigest(),
         "rank": meta.get("trend_rank", meta.get("chart_rank")),
         "timestamp": item.published_at.timestamp(), "metric": str(metric),
         "time": item.published_at.strftime("%m 月 %d 日 %H:%M"),
@@ -249,11 +280,13 @@ class Desktop:
             return self._storage.read_digest(data["id"])
         if action == "history":
             return self._storage.history(str(data.get("query", ""))[:200])
+        if action == "rememberBoards":
+            return self._storage.remember_boards(data, self._settings.prefs)
         if not self._busy.acquire(blocking=False):
             raise Notice("正在处理上一项任务。")
         try:
             if action == "state":
-                return self._state()
+                return {**self._state(), "boardHistory": self._storage.board_history()}
             if action == "archive":
                 text = data.get("markdown")
                 if not isinstance(text, str) or not text.startswith("# 本地速览\n") or len(text) > 1_000_000:

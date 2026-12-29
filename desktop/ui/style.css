@@ -48,6 +48,18 @@ h1{font-size:29px;line-height:1.25;font-weight:680;letter-spacing:-.75px}
 .keyline{color:var(--blue);margin-top:12px;width:100%;padding:10px 12px;background:#f0f6ff;border-radius:11px;justify-content:flex-start}
 .keyline span{margin-left:auto;font-size:13px}
 .listbar{min-height:73px;padding:6px 0 0}
+.newFilter{min-height:44px;color:#095fc3;font-size:13px;font-weight:550;font-variant-numeric:tabular-nums}
+.newFilter[hidden]{display:none}
+.newFilter span{display:inline-flex;align-items:center;justify-content:center;gap:4px;min-width:68px;height:30px;border-radius:10px;padding:0 10px;background:#f2f6fc}
+.newFilter[aria-pressed=true] span{background:#deedff;color:#0059bb;box-shadow:inset 0 0 0 1px #c4defd}
+.newFilter:disabled span{color:#58677c;background:transparent}
+.newMark,.rankMove{font-size:12px;font-weight:600;margin-right:7px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.newMark{color:#095fc3}
+.rankMove{color:#465f81}
+.backTask{min-height:44px;font-weight:550}
+.backTask svg{transform:rotate(180deg)}
+.international button:disabled{color:var(--muted);opacity:1}
+@media(max-width:600px){.listbar:has(.newFilter:not([hidden])) .muted{display:none}.listbar{flex-wrap:wrap}.listbar .newFilter span{min-width:58px;padding:0 6px}}
 h2{font-weight:635;font-size:19px;letter-spacing:-.3px}
 small,.muted{color:var(--muted);font-size:12.5px}
 .segments,.spacer-left{margin-left:auto}

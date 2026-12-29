@@ -19,11 +19,11 @@ VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["
 
 def web_reader(target: Path, script: str):
     target.mkdir(parents=True, exist_ok=True)
-    for asset in ["style.css", "app.js", script, "landscape.svg", "icon.svg"]:
+    for asset in ["style.css", "app.js", "changes.js", script, "landscape.svg", "icon.svg"]:
         shutil.copyfile(UI / asset, target / asset)
     html = (UI / "index.html").read_text(encoding="utf-8")
     html = html.replace("<style>/*STYLE*/</style>", '<link rel="stylesheet" href="style.css"><link rel="icon" href="icon.svg">')
-    html = html.replace("<script>/*SCRIPT*/</script>", f'<script src="{script}"></script><script src="app.js"></script>')
+    html = html.replace("<script>/*SCRIPT*/</script>", f'<script src="{script}"></script><script src="changes.js"></script><script src="app.js"></script>')
     html = html.replace("'unsafe-inline' 'unsafe-eval'", "'self'").replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'")
     html = html.replace("img-src data:", "img-src 'self' data:")
     if script == "charts.js":
@@ -122,7 +122,7 @@ def bundle():
             "--hidden-import", "qrcode.image.svg", "--hidden-import", "keyring.backends.null",
             "--exclude-module", "pytest", "--exclude-module", "tkinter",
         ]
-        for asset in ["index.html", "style.css", "translate.js", "app.js", "landscape.svg", "icon.svg"]:
+        for asset in ["index.html", "style.css", "translate.js", "changes.js", "app.js", "landscape.svg", "icon.svg"]:
             flags.extend(["--add-data", f"{UI / asset}:desktop/ui"])
         if windows:
             flags.extend(["--hidden-import", "webview.platforms.edgechromium", "--hidden-import", "webview.platforms.winforms",

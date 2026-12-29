@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
                     }
                     String type = switch (name) {
                         case "index.html" -> "text/html";
-                        case "mobile.js", "charts.js", "phone.js", "translate.js", "app.js" -> "application/javascript";
+                        case "mobile.js", "charts.js", "phone.js", "translate.js", "changes.js", "app.js" -> "application/javascript";
                         case "style.css", "phone.css" -> "text/css";
                         case "icon.svg", "landscape.svg" -> "image/svg+xml";
                         default -> null;
@@ -166,7 +166,7 @@ public final class MainActivity extends Activity {
                     result.put("value", value);
                 } catch (Exception e) {
                     String reason = e instanceof ReaderStore.Notice ? e.getMessage() :
-                            update ? ("checkUpdate".equals(action)?"暂时无法检查更新":"下载失败，请重试") :
+                            update ? ("checkUpdate".equals(action)?"暂时无法检查更新":AppUpdater.failure(e)) :
                             (e instanceof IOException ? "连接失败，请检查网络和服务地址。" : "操作未完成，请检查设置。");
                     try { result.put("error", reason); } catch (Exception ignored) {}
                 }
@@ -176,6 +176,10 @@ public final class MainActivity extends Activity {
                 });
             });
         }
+    }
+
+    void updateProgress(String text) {
+        browser.evaluateJavascript("window.readerUpdateProgress?.("+JSONObject.quote(text)+")",null);
     }
 
     @Override protected void onSaveInstanceState(Bundle state) {
@@ -192,13 +196,16 @@ public final class MainActivity extends Activity {
             updater.toast("尚未允许安装应用");
             return;
         }
-        updater.toast("正在下载并校验更新");
+        updateProgress("正在下载并校验…");
         updates.execute(()->{
             try { updater.install(version,true); }
             catch (Exception e) {
-                String message=e instanceof ReaderStore.Notice?e.getMessage():"下载失败，请重试";
-                runOnUiThread(()->updater.toast(message));
+                String message=AppUpdater.failure(e);
+                runOnUiThread(()->{
+                    if (!isDestroyed()) browser.evaluateJavascript("window.readerUpdateFailure?.("+JSONObject.quote(message)+")",null);
+                });
             }
+            finally { runOnUiThread(()->{if (!isDestroyed()) updateProgress("");}); }
         });
     }
 

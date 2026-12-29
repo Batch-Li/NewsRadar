@@ -170,3 +170,29 @@ test('Manually translated text maps by ID, reuses translations and never include
   assert.equal(reader.read('World'),undefined);
   assert.equal(reader.batches(Array.from({length:65},(_,i)=>String(i))).length,3);
 });
+
+test('Chart comparisons survive repeat refreshes and restarts without recording private subscriptions',()=>{
+  const window={};
+  vm.runInNewContext(fs.readFileSync('desktop/ui/changes.js','utf8'),{window});
+  let saved;
+  const prefs={sources:['weibo','twitter'],take:3,xFeed:'https://example.org/private'};
+  let changes=window.newsBoardChanges({},data=>{saved=data;});
+  function refresh(names,status='direct',now=1000){
+    const items=names.map((url,index)=>({platform:'weibo',rank:index+1,url}));
+    items.push({platform:'twitter',rank:null,url:'private-item'});
+    return changes.update({items,health:{weibo:{status},twitter:{status:'direct'}}},prefs,now).items;
+  }
+  assert.ok(refresh(['a','b']).every(r=>!r.added));
+  assert.ok(refresh(['x','y'],'cached').every(r=>!r.added));
+  const current=refresh(['b','c']);
+  assert.equal(current[0].move,1);
+  assert.equal(current[1].added,true);
+  assert.equal(JSON.stringify(saved).includes('private'),false);
+  changes=window.newsBoardChanges(saved);
+  assert.equal(refresh(['b','c'])[1].added,true);
+  assert.equal(refresh(['c','b'])[0].added,true);
+  assert.ok(refresh(['z','w'],'snapshot').every(r=>!r.added));
+  assert.ok(refresh(['d','e'],'direct',90000000).every(r=>!r.added));
+  prefs.take=5;
+  assert.ok(refresh(['d','e','f'],'direct',90000100).every(r=>!r.added));
+});

@@ -249,3 +249,14 @@ def test_translation_only_uses_saved_model_after_explicit_action(tmp_path, monke
     assert not calls
     assert "世界" in app.invoke("translate", request)["value"]
     assert calls == [request["items"]]
+
+
+def test_public_chart_history_excludes_raw_links_and_private_feeds(tmp_path):
+    prefs = Preferences(sources=["zhihu", "weibo", "twitter"], xUsers="personal")
+    (tmp_path / "settings.json").write_text(prefs.model_dump_json(), encoding="utf-8")
+    ui = Desktop(tmp_path, MemoryVault())
+    board = {"take": prefs.take, "at": 1000, "rows": [["a" * 64, 3, True, 0]]}
+    unsafe = {**board, "rows": [["https://example.org/private", 3, True, 0]]}
+    assert ui.invoke("rememberBoards", {"weibo": board, "zhihu": unsafe, "twitter": board})["ok"]
+    state = Desktop(tmp_path, MemoryVault()).invoke("state")["value"]
+    assert state["boardHistory"] == {"weibo": board}

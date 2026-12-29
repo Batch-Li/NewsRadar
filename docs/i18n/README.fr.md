@@ -1,6 +1,6 @@
 # NewsRadar · Votre revue de presse quotidienne
 
-[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.2) · [Configuration](../configuration.md)
+[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.3) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **Français**
 
@@ -35,12 +35,12 @@ L’application conserve 30 jours de relevés locaux et regroupe les publication
 
 | Plateforme | Fichier | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
-| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
-| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
-| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Android.apk) | Ouvrez le fichier APK. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
+| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
+| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
+| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-Android.apk) · [Lien de secours](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.2.3) | Ouvrez le fichier APK. |
 
-[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-0.2.2-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
+[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-0.2.3-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
 
 Sur Android, ouvrez **Réglages → Rechercher une mise à jour** (设置 → 检查更新). L’application vérifie aussi les nouveautés une fois par jour à l’ouverture. Touchez **Télécharger et installer** (下载并安装), autorisez les installations depuis NewsRadar à la première demande, puis confirmez. Vos abonnements, clés et revues restent sur le téléphone.
 
@@ -166,6 +166,7 @@ Vous trouverez l’édition française dans `data/summaries/newsradar-YYYY-MM-DD
 ## Historique
 
 <!-- whats-new:start -->
+- **[v0.2.3 — Nouveautés des classements et téléchargement Android](../../CHANGELOG.md)**
 - **[v0.2.2 — Classements internationaux et traduction en chinois](../../CHANGELOG.md)**
 - **[v0.2.1 — Mise à jour intégrée, analyse en arrière-plan et actualisation des sources](../../CHANGELOG.md)**
 - **[v0.2.0 — Programmes d’installation et aperçu local](../../CHANGELOG.md)**

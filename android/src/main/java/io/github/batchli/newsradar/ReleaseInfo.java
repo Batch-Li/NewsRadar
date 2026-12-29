@@ -11,8 +11,9 @@ import java.security.MessageDigest;
 final class ReleaseInfo {
     static final String LATEST="https://api.github.com/repos/Batch-Li/NewsRadar/releases/latest";
     static final String PAGE="https://github.com/Batch-Li/NewsRadar/releases";
+    static final String DOWNLOADS="https://batch-li.github.io/NewsRadar/downloads/";
     private static final String APK="NewsRadar-Android.apk";
-    final String version, notes, url, digest;
+    final String version, notes, url, digest, mirror;
     final int size;
     final boolean newer;
 
@@ -32,6 +33,7 @@ final class ReleaseInfo {
         version=tag.substring(1);
         newer=code(version)>code(installed);
         url=PAGE+"/download/"+tag+"/"+APK;
+        mirror=DOWNLOADS+APK+"?v="+version;
         JSONArray assets=json.getJSONArray("assets");
         JSONObject apk=null;
         for (int i=0;i<assets.length();i++) {
