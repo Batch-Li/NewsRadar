@@ -47,13 +47,14 @@
   }
   const ids=Object.keys(brands).filter((id,i)=>!mobile||i<10);
   const globalCharts={twitter:'全球趋势',reddit:'热门帖子',github:'每日趋势',hackernews:'首页热门'};
-  const translation=web?null:window.newsTranslations();
+  let translation=web?null:window.newsTranslations();
+  let autoDue=false,autoBusy=false;
   const overseas=id=>ids.indexOf(id)>=5;
   let showChinese=false, translationPlan;
   const displayText=(item,text)=>showChinese&&overseas(item.platform)?translation.read(text)||text:text;
   function translateButton(){
     if(web||!state.prefs.sources.some(overseas)||(state.source&&!overseas(state.source)))return '';
-    return `<button class="bare language" data-act="translate" aria-label="海外翻译" title="海外翻译" aria-pressed="${showChinese}">${icon('languages',21)}</button>`;
+    return `<button class="bare language" data-act="translate" aria-label="海外翻译" title="海外翻译" aria-busy="${autoBusy}" aria-pressed="${showChinese}">${icon('languages',21)}</button>`;
   }
   const volumes={'精简':[10,3],'标准':[30,6],'扩展':[50,12]};
   const pages={today:'今日热榜',quick:'本地速览',digest:'我的简报',history:'历史记录',feeds:'信息源',push:'消息推送',settings:'偏好设置'};
@@ -86,6 +87,7 @@
   }
   function receive(result){
     Object.assign(state,result,changes?.update(result,state.prefs));
+    if(!web)autoDue=true;
   }
   const dateLabel = (d,week=true)=> d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',...(week?{weekday:'long'}:{})});
   let timer, noticeTimer;
@@ -342,6 +344,9 @@
       ${field('model','模型名称','模型 ID')}
       ${field('key','API Key','粘贴密钥','password')}
       <div class="actionrow"><small>OpenAI 兼容接口</small>${demo?'':`<button type="button" data-act="test" class="secondary">测试连接</button>`}</div></div>
+    ${web?'':`<h2>海外翻译</h2><div class="group">
+      ${select('autoTranslate','公开榜单',{ask:'首次确认',on:'自动翻译',off:'手动翻译'},p.autoTranslate||'ask')}
+      <div class="actionrow"><small>自动翻译将新标题发送至所选模型，按接口用量计费。自定义订阅由你手动翻译。</small></div></div>`}
     <h2>个性化</h2><div class="group">
     <div class="actionrow">内容量<div class="segments" role="group" aria-label="内容量">
     ${Object.entries(volumes).map(([name,[take,limit]])=>
@@ -417,6 +422,10 @@
       if(prefs.sources.includes('github')&&!prefs.publicFeeds.includes('github')&&!prefs.github?.trim())throw new Error('请填写仓库名。');
       if(!prefs.sources.length) throw new Error('请至少选择一个信息源。');
     }
+    if(state.page==='settings'&&!web&&prefs.autoTranslate==='on'&&
+        (prefs.endpoint!==state.prefs.endpoint||prefs.model!==state.prefs.model)&&state.prefs.autoTranslate==='on'){
+      prefs.autoTranslate='ask';
+    }
     return {prefs,secrets};
   }
   const phone=mobile?window.phoneLayout({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton,newFilter,mark,notify}):null;
@@ -425,6 +434,7 @@
     if(mobile)phone.draw(views);
     else $('#root').innerHTML=`<aside>${side()}</aside><div class="veil" data-act="menu"></div><main>${toolbar()}<div class="scroll"><div class="content ${state.page}">${views[state.page]()}</div></div></main><div id="modal"></div>`;
     if(state.page==='feeds')syncGlobal();
+    if(autoDue)queueMicrotask(maybeTranslate);
   }
   function progress(info) {
     if(!state.busy) return;
@@ -482,21 +492,104 @@
     if(!mobile)$('.newFilter')?.focus({preventScroll:true});
   }
   let pendingCharts;
+  const translationKey='newsradar.publicTranslations.v1';
+  function restoreTranslations(){
+    if(web||state.prefs.autoTranslate!=='on')return;
+    let saved=state.publicTranslations;
+    if(mobile){try{saved=JSON.parse(localStorage.getItem(translationKey));}catch{}}
+    const age=Date.now()-saved?.at;
+    if(age>=0&&age<86400000)translation.restore(saved.rows);
+    showChinese=true;
+  }
+  function saveTranslations(titles){
+    const rows=titles.filter(t=>translation.read(t)).slice(-200).map(t=>[t,translation.read(t)]);
+    if(mobile){
+      try{localStorage.setItem(translationKey,JSON.stringify({rows,at:Date.now()}));}catch{}
+    }else api('rememberTranslations',{rows}).catch(()=>{});
+  }
+  function updateTitles(){
+    if(state.page==='today'&&$('#rows')){
+      const place=readingPlace();
+      $('#rows').innerHTML=rows();
+      const filter=$('.newFilter');
+      if(filter)filter.outerHTML=newFilter();
+      restorePlace(place);
+    }else if(state.page==='quick'&&!state.busy&&!$('#modal').childElementCount&&
+        !$('[data-act="archive"]')?.disabled){
+      const scroll=$('.scroll').scrollTop;
+      $('.content.quick').innerHTML=quickView();
+      $('.scroll').scrollTop=scroll;
+    }
+  }
+  async function maybeTranslate(){
+    if(!autoDue||autoBusy||state.busy||web||!state.stored.key||state.offline)return;
+    const p=state.prefs;
+    if(p.autoTranslate==='off')return;
+    const engine=translation;
+    const titles=engine.publicTitles(state.items,p,state.health,changes.publicChart);
+    const groups=engine.batches(titles);
+    if(!groups.length){autoDue=false;return;}
+    if(p.autoTranslate!=='on'){
+      if(state.page!=='today'||$('#modal').childElementCount||$('.phoneSearch'))return;
+      autoDue=false;
+      $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt consent" role="dialog" aria-modal="true" aria-label="海外热榜自动翻译">
+        ${icon('languages',28)}<h2>海外热榜自动翻译</h2>
+        <p>每次刷新，将海外公开榜单的新标题发给 ${esc(p.model)} 翻译成中文，按接口用量计费。自定义订阅保留手动翻译。</p>
+        <button class="primary" data-act="auto-on">开启自动翻译</button>
+        <button class="secondary" data-act="auto-off">保持手动翻译</button></section>`;
+      return;
+    }
+    autoDue=false;
+    autoBusy=true;
+    $('.language')?.setAttribute('aria-busy','true');
+    try{
+      for(const group of groups){
+        if(translation!==engine||autoDue||state.prefs.autoTranslate!=='on')break;
+        await engine.translate([group],data=>api('autoTranslate',{...data,model:p.model,endpoint:p.endpoint}));
+        if(translation!==engine)break;
+        saveTranslations(titles);
+        if(showChinese)updateTitles();
+      }
+    }catch{
+      if(translation===engine)notify('自动翻译未完成，可在海外翻译中重试');
+    }finally{
+      autoBusy=false;
+      $('.language')?.setAttribute('aria-busy','false');
+      if($('.translationMenu')){
+        if(translationPlan.key)reopenStory(translationPlan.key,translationMenu);
+        else translationMenu(null);
+      }
+      if(autoDue)queueMicrotask(maybeTranslate);
+    }
+  }
+  async function chooseAuto(mode){
+    if(!$('.consent'))return;
+    const prefs={...state.prefs,autoTranslate:mode};
+    Object.assign(state,await task('正在保存偏好','save',{prefs,secrets:{}}));
+    showChinese=mode==='on';
+    autoDue=showChinese;
+    const place=readingPlace();
+    draw();
+    restorePlace(place);
+  }
   function translationMenu(index){
     const single=Number.isInteger(index);
     const item=single?state.items[index]:null;
-    const texts=single?[item.title,item.detail].filter(Boolean):visibleItems().filter(i=>overseas(i.platform)).map(i=>i.title);
+    const selection=single?[item]:visibleItems().filter(i=>overseas(i.platform));
+    const texts=single?[item.title,item.detail].filter(Boolean):selection.map(i=>i.title);
     if(!texts.length){notify('当前没有海外标题');return;}
     const groups=translation.batches(texts);
     const count=groups.reduce((n,g)=>n+g.length,0);
     translationPlan={groups,index,key:single?storyId(item):null};
     const cached=texts.some(t=>translation.read(t));
     const label=single?'翻译本条':'翻译 '+count+' 条标题';
-    const info=single&&item.detail?'标题和摘要':'海外标题';
+    const custom=new Set(selection.filter(i=>!changes.publicChart(i.platform,state.prefs)&&!translation.read(i.title)).map(i=>i.title));
+    const info=single?(item.detail&&!translation.read(item.detail)?(translation.read(item.title)?'摘要':'标题和摘要'):'标题'):
+      (custom.size?'海外标题（含自定义订阅 '+custom.size+' 条）':'海外公开标题');
     $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt translationMenu" role="dialog" aria-modal="true" aria-label="海外翻译">
       ${icon('languages',28)}<h2>海外翻译</h2>
       ${cached?`<button class="secondary" data-act="translation-toggle">${showChinese?'查看原文':'显示译文'}</button>`:''}
-      ${count&&state.stored.key?`<p>将${info}发送至 ${esc(state.prefs.model)} · ${groups.length} 批</p><button class="primary" data-act="translation-start">${label}</button>`:''}
+      ${count&&autoBusy?'<p>正在翻译海外热榜</p>':count&&state.stored.key?`<p>将${info}发送至 ${esc(state.prefs.model)} · ${groups.length} 批</p><button class="primary" data-act="translation-start">${label}</button>`:''}
       ${count&&!state.stored.key?'<button class="primary" data-act="translation-settings">连接模型翻译</button>':''}
       ${single?`<button class="secondary" data-act="translation-web">用 Google 翻译标题 ${icon('open',14)}</button>`:''}
       ${!single&&!state.stored.key?'<small>单条标题可在详情中使用网页翻译</small>':''}
@@ -535,6 +628,7 @@
   function closeModal(){
     if($('.translationMenu')){showTranslation(showChinese);return;}
     $('#modal').innerHTML='';
+    if(autoDue)queueMicrotask(maybeTranslate);
     if(pendingCharts&&state.page==='today'){
       const place=readingPlace();
       applyCharts();
@@ -669,8 +763,16 @@
     const data=formData();
     const page=state.page;
     const reload=page==='feeds'||data.prefs.take!==state.prefs.take||data.prefs.comments!==state.prefs.comments;
+    const modelChange=state.prefs.endpoint!==data.prefs.endpoint||state.prefs.model!==data.prefs.model;
+    const modeChange=state.prefs.autoTranslate!==data.prefs.autoTranslate;
     Object.assign(state,await api('save',data));
-    if(data.secrets.key||page==='feeds'||page==='settings'){translation?.clear();showChinese=false;}
+    if(!web&&(modelChange||modeChange||page==='feeds')){
+      translation=window.newsTranslations();
+      if(modelChange||modeChange)saveTranslations([]);
+      else restoreTranslations();
+      showChinese=state.prefs.autoTranslate==='on';
+    }
+    if(!web&&page==='settings'&&!setupOrigin)autoDue=true;
     if(reload){
       changes?.configure(state.prefs,page==='feeds');
       pendingCharts=null;state.items=[];state.updated='';state.health={};state.offline=false;state.compared=false;
@@ -733,6 +835,8 @@
     else if(d.read){state.digest=await api('read',{id:d.read});await navigate('digest');}
     else switch(d.act){
       case 'translate': translationMenu(d.index===undefined?null:Number(d.index));break;
+      case 'auto-on': await chooseAuto('on');break;
+      case 'auto-off': await chooseAuto('off');break;
       case 'translation-close': showTranslation(showChinese);break;
       case 'translation-start': await translateSelection();break;
       case 'translation-toggle': showTranslation(!showChinese);break;
@@ -900,6 +1004,7 @@
       return;
     }
     startComparison();
+    restoreTranslations();
     state.loading=mobile;
     draw();
     if(state.warning)notify(state.warning);

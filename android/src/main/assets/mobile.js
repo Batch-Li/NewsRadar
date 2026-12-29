@@ -11,7 +11,7 @@
   const feedTime=ms=>new Date(ms+8*3600000).toISOString().slice(5,19).replace('T',' ');
   const domestic=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
   const overseas=['twitter','reddit','github','hackernews'];
-  const defaults={sources:[...domestic,...overseas],endpoint:'https://api.deepseek.com',model:'deepseek-flash',
+  const defaults={sources:[...domestic,...overseas],endpoint:'https://api.deepseek.com',model:'deepseek-flash',autoTranslate:'ask',
     take:30,limit:6,threshold:5,webhook:false,platform:'feishu',xFeed:'',rss:'https://feeds.bbci.co.uk/news/world/rss.xml',reddit:'',github:''};
   const isChart=(name,p)=>domestic.includes(name)||name==='hackernews'||(overseas.includes(name)&&
     (p.publicFeeds?p.publicFeeds.includes(name):!p[name==='twitter'?'xFeed':name]?.trim()));

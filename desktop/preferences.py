@@ -47,6 +47,7 @@ class Preferences(BaseModel):
 
     endpoint: str = "https://api.deepseek.com"
     model: str = Field("deepseek-flash", min_length=1, max_length=200)
+    autoTranslate: Literal["ask", "on", "off"] = "ask"
     sources: list[str] = Field(default_factory=lambda: CHARTS + PUBLIC_FEEDS)
     publicFeeds: list[Literal["twitter","reddit","github","hackernews"]] | None = None
     xUsers: str = ""

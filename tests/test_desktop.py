@@ -249,6 +249,13 @@ def test_translation_only_uses_saved_model_after_explicit_action(tmp_path, monke
     assert not calls
     assert "世界" in app.invoke("translate", request)["value"]
     assert calls == [request["items"]]
+    prefs = Preferences(autoTranslate="on")
+    auto = {**request, "endpoint": prefs.endpoint, "model": prefs.model}
+    assert not app.invoke("autoTranslate", auto)["ok"]
+    assert app.invoke("save", {"prefs": prefs.model_dump()})["ok"]
+    assert not app.invoke("autoTranslate", {**auto, "endpoint": "https://example.org"})["ok"]
+    assert "世界" in app.invoke("autoTranslate", auto)["value"]
+    assert calls == [request["items"], request["items"]]
 
 
 def test_public_chart_history_excludes_raw_links_and_private_feeds(tmp_path):

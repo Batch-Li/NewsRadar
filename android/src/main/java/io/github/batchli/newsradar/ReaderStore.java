@@ -120,6 +120,10 @@ final class ReaderStore {
     String model(Network network, JSONObject args) throws Exception {
         boolean test = args.optBoolean("test");
         JSONObject cfg = test ? args.getJSONObject("prefs") : settings();
+        if (args.optBoolean("automatic") && (!"on".equals(cfg.optString("autoTranslate"))
+                || !cfg.optString("model").equals(args.optString("model"))
+                || !cfg.optString("endpoint").equals(args.optString("endpoint"))))
+            throw new Notice("自动翻译设置已更改");
         String url = endpoint(cfg);
         String token = test ? args.optString("key").trim() : "";
         if (token.isEmpty()) token = secret(cfg, "key");

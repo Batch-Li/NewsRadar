@@ -129,6 +129,9 @@ input[type=checkbox]:checked::after{transform:translateX(16px)}
 .international{display:flex;align-items:center;justify-content:space-between}
 .international button.text{font-size:14px;font-weight:500;min-height:40px}
 button.language[aria-pressed=true]{color:var(--blue);background:#e8f2ff;border-radius:12px}
+.language[aria-busy=true]{position:relative}
+.language[aria-busy=true]::after{content:"";position:absolute;right:4px;top:5px;width:7px;height:7px;background:var(--blue);border-radius:50%;box-shadow:0 0 0 2px white}
+.consent p{color:#485972;line-height:1.7;font-size:14px;text-align:left}
 .issue{width:100%;text-align:left;padding:18px}
 .issue>span{flex:1;font-size:15px;font-weight:550;white-space:normal}
 .readingtop{margin-bottom:22px}

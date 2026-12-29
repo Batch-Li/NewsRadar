@@ -89,7 +89,7 @@ La [configuration pour la Chine](../../data/config.cn.json) reprend jusqu’à t
 
 Sur ordinateur et Android, les tendances mondiales de X, Reddit Popular, GitHub Trending et Hacker News sont activés dès la première ouverture. La mise à jour conserve les abonnements. Pour activer les quatre classements, sélectionnez **开启四个热榜** dans les sources et enregistrez.
 
-Le bouton de traduction permet de traduire les titres internationaux en chinois avec le modèle configuré, après confirmation. Vous pouvez revenir aux originaux. Dans la fiche d’un titre, Google Traduction ouvre ce titre dans le navigateur.
+Après votre accord, NewsRadar traduit en chinois les nouveaux titres des classements publics internationaux à chaque actualisation. Le modèle choisi peut facturer cet usage. Les abonnements personnalisés gardent la traduction manuelle. Le bouton de traduction affiche les originaux. Google Traduction reste accessible depuis chaque article.
 
 | Autres sources | Abonnements |
 | --- | --- |

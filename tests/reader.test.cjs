@@ -196,3 +196,26 @@ test('Chart comparisons survive repeat refreshes and restarts without recording 
   prefs.take=5;
   assert.ok(refresh(['d','e','f'],'direct',90000100).every(r=>!r.added));
 });
+
+test('Automatic translation only selects new foreign titles on enabled public boards',()=>{
+  const window={};
+  for(const file of ['changes','translate']){
+    vm.runInNewContext(fs.readFileSync('desktop/ui/'+file+'.js','utf8'),{window});
+  }
+  const reader=window.newsTranslations();
+  const {publicChart}=window.newsBoardChanges();
+  const items=['weibo','twitter','reddit','github','hackernews','rss'].map(platform=>({platform,title:platform}));
+  const prefs={sources:items.map(i=>i.platform),publicFeeds:['reddit','github','hackernews']};
+  const health=Object.fromEntries(prefs.sources.map(id=>[id,{status:'direct'}]));
+  health.reddit.status='snapshot';
+  health.github.status='cached';
+  items.push({platform:'reddit',title:'纯中文标题'});
+  const selected=reader.publicTitles(items,prefs,health,publicChart);
+  assert.deepEqual([...selected],['reddit','hackernews']);
+  reader.restore([['reddit','帖子']]);
+  assert.deepEqual([...reader.batches(selected)[0].map(r=>r.text)],['hackernews']);
+  prefs.publicFeeds=null;
+  prefs.reddit='personal';
+  prefs.xFeed='https://example.org/custom';
+  assert.deepEqual([...reader.publicTitles(items,prefs,health,publicChart)],['hackernews']);
+});

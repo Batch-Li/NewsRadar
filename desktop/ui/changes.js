@@ -68,5 +68,5 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
     if(dirty)write();
     return {compared,items:items.map(item=>({...item,added:false,move:0,...marks.get(item)}))};
   }
-  return {configure,update};
+  return {configure,update,publicChart};
 };

@@ -87,7 +87,7 @@ The [China preset](../../data/config.cn.json) samples up to three comments on ea
 
 Desktop and Android start with X worldwide trends, Reddit Popular, GitHub Trending and Hacker News enabled. Upgrades keep your subscriptions. Choose **开启四个热榜** in Sources and save to enable all four public charts.
 
-The translation button sends the listed international headlines to your configured model after confirmation. Switch back to the originals at any time. For a single headline, select Google Translate in the story details to open it in your browser.
+After you opt in, NewsRadar translates new international public chart headlines into Chinese on each refresh. Your configured model handles translation and may charge for usage. Custom subscriptions stay manual. Use the translation button to show the originals or open Google Translate from a story.
 
 | International sources | Subscriptions |
 | --- | --- |

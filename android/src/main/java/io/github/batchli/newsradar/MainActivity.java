@@ -30,6 +30,8 @@ public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://reader.newsradar.invalid/";
     private final ExecutorService tasks = Executors.newSingleThreadExecutor();
     private final ExecutorService updates = Executors.newSingleThreadExecutor();
+    private final ExecutorService translations = Executors.newSingleThreadExecutor();
+    private final Network translationNetwork = new Network();
     private AppUpdater updater;
     private volatile String pendingVersion;
     private final Network network = new Network();
@@ -122,7 +124,8 @@ public final class MainActivity extends Activity {
         @JavascriptInterface public void request(int id, String action, String payload) {
             if (tasks.isShutdown()) return;
             boolean update="checkUpdate".equals(action) || "installUpdate".equals(action);
-            (update?updates:tasks).execute(() -> {
+            boolean automatic="autoTranslate".equals(action);
+            (update?updates:automatic?translations:tasks).execute(() -> {
                 JSONObject result = new JSONObject();
                 try {
                     JSONObject args = new JSONObject(payload);
@@ -138,13 +141,13 @@ public final class MainActivity extends Activity {
                             yield true;
                         }
                         case "model" -> store.model(network, args.put("test",true));
-                        case "translate" -> {
+                        case "translate", "autoTranslate" -> {
                             var items=args.getJSONArray("items");
                             int length=0;
                             for (int i=0;i<items.length();i++) length+=items.getJSONObject(i).getString("text").length();
                             if (items.length()<1 || items.length()>30 || length>5000)
                                 throw new ReaderStore.Notice("请缩小翻译范围。");
-                            yield store.model(network,args.put("test",false));
+                            yield store.model(automatic?translationNetwork:network,args.put("test",false).put("automatic",automatic));
                         }
                         case "charts" -> PublicCharts.load(network, args.getJSONArray("sources"));
                         case "startAnalysis" -> AnalysisService.start(MainActivity.this, args);
@@ -223,6 +226,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         tasks.shutdownNow();
+        translations.shutdownNow();
+        translationNetwork.cancel();
         updates.shutdownNow();
         updater.close();
         network.cancel();

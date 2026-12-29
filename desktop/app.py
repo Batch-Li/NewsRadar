@@ -68,10 +68,10 @@ class DesktopStorage(StorageManager):
     recipient = ""
     last_file: Path | None = None
 
-    def board_history(self):
-        path = self.data_dir / "recent-boards.json"
+    def board_history(self, filename="recent-boards.json"):
+        path = self.data_dir / filename
         try:
-            if path.is_symlink() or path.stat().st_size > 100_000:
+            if path.is_symlink() or path.stat().st_size > 1_000_000:
                 return {}
             data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else {}
@@ -282,11 +282,27 @@ class Desktop:
             return self._storage.history(str(data.get("query", ""))[:200])
         if action == "rememberBoards":
             return self._storage.remember_boards(data, self._settings.prefs)
+        if action == "autoTranslate":
+            prefs = self._settings.prefs
+            if prefs.autoTranslate != "on" or data.get("model") != prefs.model or data.get("endpoint") != prefs.endpoint:
+                raise Notice("自动翻译设置已更改")
+            return asyncio.run(self._translate(prefs, data))
+        if action == "rememberTranslations":
+            rows = data.get("rows", [])
+            if not isinstance(rows, list) or len(rows) > 200 or any(
+                not isinstance(row, list) or len(row) != 2 or
+                any(not isinstance(s, str) or len(s) > 3000 for s in row) for row in rows
+            ):
+                raise Notice("翻译缓存无效")
+            atomic_write_text(self._storage.data_dir / "public-translations.json",
+                              json.dumps({"rows": rows, "at": int(time.time()*1000)}, ensure_ascii=False))
+            return
         if not self._busy.acquire(blocking=False):
             raise Notice("正在处理上一项任务。")
         try:
             if action == "state":
-                return {**self._state(), "boardHistory": self._storage.board_history()}
+                return {**self._state(), "boardHistory": self._storage.board_history(),
+                        "publicTranslations": self._storage.board_history("public-translations.json")}
             if action == "archive":
                 text = data.get("markdown")
                 if not isinstance(text, str) or not text.startswith("# 本地速览\n") or len(text) > 1_000_000:
@@ -308,25 +324,28 @@ class Desktop:
             self._console.file.truncate()
             self._busy.release()
 
+    async def _translate(self, prefs, data):
+        items = data.get("items", [])
+        if not 1 <= len(items) <= 30 or sum(len(i["text"]) for i in items) > 5000:
+            raise Notice("请缩小翻译范围。")
+        key = self._settings.read(prefs, "key")
+        if not key:
+            raise Notice("请先连接模型。")
+        client = OpenAIClient(prefs.pipeline().ai, api_key=key)
+        try:
+            return await asyncio.wait_for(client.complete(
+                data["instruction"], json.dumps(items, ensure_ascii=False), max_tokens=4096
+            ), timeout=90)
+        finally:
+            await client.client.close()
+
     async def _run(self, action, data):
         self._task = asyncio.current_task()
         settings, prefs = self._settings, self._settings.prefs
         if action == "connect":
             return await self._login()
         if action == "translate":
-            items = data.get("items", [])
-            if not 1 <= len(items) <= 30 or sum(len(i["text"]) for i in items) > 5000:
-                raise Notice("请缩小翻译范围。")
-            key = settings.read(prefs, "key")
-            if not key:
-                raise Notice("请先连接模型。")
-            client = OpenAIClient(prefs.pipeline().ai, api_key=key)
-            try:
-                return await asyncio.wait_for(client.complete(
-                    data["instruction"], json.dumps(items, ensure_ascii=False), max_tokens=4096
-                ), timeout=90)
-            finally:
-                await client.client.close()
+            return await self._translate(prefs, data)
         if action == "test":
             check = Preferences.model_validate(data["prefs"])
             key = data.get("key", "").strip() or settings.read(check, "key")
