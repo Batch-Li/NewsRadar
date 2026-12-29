@@ -35,7 +35,7 @@ button{text-decoration:none!important;touch-action:manipulation}
 .switches{position:sticky;top:0;z-index:2;background:white}
 .platforms{position:relative;display:flex;overflow-x:auto;scrollbar-width:none;margin:0 calc(-1 * var(--pad));padding:0 var(--pad);gap:24px}
 .platforms::-webkit-scrollbar,.scroll::-webkit-scrollbar{display:none}
-.platforms button{height:50px;padding:4px 0 0;min-width:36px;position:relative;color:#596475;font-size:15px}
+.platforms button{flex:0 0 auto;height:50px;padding:4px 0 0;min-width:36px;position:relative;color:#596475;font-size:15px}
 .platforms [aria-pressed=true]{color:var(--blue);font-weight:670}
 .platforms [aria-pressed=true]::after{content:"";position:absolute;bottom:0;height:3px;width:22px;background:currentColor;border-radius:4px}
 .sorter{display:flex;align-items:center;height:56px;border-bottom:1px solid var(--line);position:relative}
