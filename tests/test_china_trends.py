@@ -51,6 +51,33 @@ def test_charts_opt_in_and_limits():
             TrendConfig(fetch_limit=limit)
 
 
+def test_public_pages_export_only_chart_fields():
+    from desktop.charts import collect_charts
+
+    def handler(request):
+        if request.url.host == "api.bilibili.com":
+            return httpx.Response(200, json={"code": 0, "data": {"list": [
+                {"bvid": "BV1ABC", "title": "标题", "desc": "正文", "owner": {"name": "作者"}},
+            ]}})
+        if str(request.url) == OKDATA_URL:
+            return httpx.Response(200, json={"boards": [_board("xiaohongshu", 24)]})
+        return httpx.Response(403)
+
+    async def collect():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await collect_charts(client)
+
+    data = asyncio.run(collect())
+    assert set(data) == {"updated", "boards"}
+    direct, snapshot = data["boards"]
+    assert not direct["snapshot"] and snapshot["snapshot"]
+    assert snapshot["time"] < direct["time"]
+    for board in data["boards"]:
+        assert set(board) == {"platform", "time", "size", "snapshot", "entries"}
+        assert all(set(entry) == {"title", "rank", "url"} for entry in board["entries"])
+    assert direct["entries"] == [{"title": "标题", "rank": 1, "url": "https://www.bilibili.com/video/BV1ABC"}]
+
+
 def test_chart_items_and_chinese_digest(monkeypatch, tmp_path):
     board = _board("xiaohongshu", hours=26)
     responses = {

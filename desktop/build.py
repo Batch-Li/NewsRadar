@@ -12,18 +12,35 @@ OUT = ROOT / "dist"
 UI = ROOT / "desktop/ui"
 
 
-def site():
-    """Build a static demo without bundling any application data or credentials."""
-    target = OUT / "preview"
+def web_reader(target: Path, script: str):
     target.mkdir(parents=True, exist_ok=True)
-    for asset in ["style.css", "app.js", "demo.js", "landscape.svg", "icon.svg"]:
+    for asset in ["style.css", "app.js", script, "landscape.svg", "icon.svg"]:
         shutil.copyfile(UI / asset, target / asset)
     html = (UI / "index.html").read_text(encoding="utf-8")
     html = html.replace("<style>/*STYLE*/</style>", '<link rel="stylesheet" href="style.css"><link rel="icon" href="icon.svg">')
-    html = html.replace("<script>/*SCRIPT*/</script>", '<script src="demo.js"></script><script src="app.js"></script>')
+    html = html.replace("<script>/*SCRIPT*/</script>", f'<script src="{script}"></script><script src="app.js"></script>')
     html = html.replace("'unsafe-inline' 'unsafe-eval'", "'self'").replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'")
     html = html.replace("img-src data:", "img-src 'self' data:")
+    if script == "charts.js":
+        html = html.replace("default-src 'none'", "default-src 'none'; connect-src 'self'")
+        html = html.replace("<title>NewsRadar</title>", "<title>NewsRadar · 公开热榜</title>")
     (target / "index.html").write_text(html, encoding="utf-8")
+
+
+def site():
+    """Build the public charts and keep the interactive demo on its own path."""
+    import asyncio
+    import json
+
+    if __package__ is None:
+        sys.path.insert(0, str(ROOT))
+    from desktop.charts import fetch_public_charts
+
+    data = asyncio.run(fetch_public_charts())
+    target = OUT / "preview"
+    web_reader(target, "charts.js")
+    web_reader(target / "demo", "demo.js")
+    (target / "charts.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
 
 
 def bundle():

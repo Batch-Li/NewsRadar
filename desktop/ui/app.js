@@ -1,6 +1,8 @@
 (() => {
   'use strict';
   const demo = !!window.previewApi;
+  const charts = !!window.chartApi;
+  const web = demo || charts;
   const $ = selector => document.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -58,6 +60,7 @@
     noticeTimer=setTimeout(()=>$('#toast').classList.remove('show'),4000);
   }
   async function api(action,data={}) {
+    if(charts) return window.chartApi(action);
     if(demo) return window.previewApi(action,data);
     const res=await window.pywebview.api.invoke(action,data);
     if(!res.ok) throw new Error(res.error);
@@ -70,10 +73,14 @@
   function side() {
     const sources = list=> list.map(id=>{
       const count=state.items.filter(i=>i.platform===id).length;
-      return `<button data-source="${id}" ${state.source===id?'aria-current="page"':''}>${badge(id)}${brands[id][0]}<small>${state.prefs.sources.includes(id)?(count||''): '+'}</small></button>`;
+      return `<button data-source="${id}" ${state.source===id?'aria-current="page"':''}>${badge(id)}${brands[id][0]}<small>${charts?count:state.prefs.sources.includes(id)?(count||''): '+'}</small></button>`;
     }).join('');
-    return `<div class="wordmark"><img src="icon.svg" alt="" width="34" height="34">NewsRadar</div>
-    <div class="side-scroll">${['today','digest','history'].map(nav).join('')}
+    const logo='<div class="wordmark"><img src="icon.svg" alt="" width="34" height="34">NewsRadar</div>';
+    if(charts)return `${logo}<div class="side-scroll">${nav('today')}
+      <h3>国内平台</h3>${sources(state.prefs.sources)}</div>
+      <div class="bottom"><button data-act="demo">${icon('digest')}功能演示</button>
+      <button data-act="repo">${icon('open')}GitHub</button></div>`;
+    return `${logo}<div class="side-scroll">${['today','digest','history'].map(nav).join('')}
     <h3>国内平台</h3>${sources(ids.slice(0,5))}
     <h3>海外与订阅</h3>${sources(ids.slice(5,9))}${sources(ids.slice(9).filter(id=>state.prefs.sources.includes(id)))}</div>
     <div class="bottom">${['feeds','push','settings'].map(nav).join('')}</div>`;
@@ -81,7 +88,7 @@
   function toolbar() {
     return `<header><button class="mobile bare" data-act="menu" aria-label="侧边栏">${icon('menu')}</button>
       <b>${dateLabel(new Date())}</b>
-      ${demo?'<button class="demo" data-act="repo">GitHub 预览 '+icon('open',13)+'</button>':''}
+      ${demo?'<button class="demo" data-act="charts">返回热榜 '+icon('open',13)+'</button>':charts?'<button class="demo" data-act="repo">GitHub '+icon('open',13)+'</button>':''}
       <span class="spacer"></span>
       ${state.page==='today'?`<label class="search">${icon('search',16)}<input type="search" id="query" aria-label="搜索热点" placeholder="搜索热点" value="${esc(state.query)}"></label>
       <button class="bare" title="刷新热榜" aria-label="刷新热榜" data-act="refresh">${icon('refresh',20)}</button>`:''}
@@ -91,15 +98,16 @@
     const platform = state.source;
     const enabled=state.prefs.sources.includes(platform);
     const current=state.items.filter(i=>!platform||i.platform===platform);
-    const title=platform?brands[platform][0]:'今日热榜';
+    const title=platform?brands[platform][0]:charts?'公开热榜':'今日热榜';
     const sub=platform?`${current.length} 条动态`:`${new Set(current.map(i=>i.platform)).size} 个来源　·　${current.length} 条热点`;
     return `<section class="banner">
        <h1>${title}</h1>
-       <div>${sub}${demo?'　·　示例数据':''}</div>
-       <button class="primary" data-act="${demo?'digest':'generate'}">${icon(demo?'digest':'spark')}${demo?'阅读简报':'生成简报'}</button>
+       <div>${sub}${demo?'　·　示例数据':charts?'　·　北京时间':''}</div>
+       ${charts?`<button class="primary" data-act="demo">${icon('digest')}功能演示</button>`:
+         `<button class="primary" data-act="${demo?'digest':'generate'}">${icon(demo?'digest':'spark')}${demo?'阅读简报':'生成简报'}</button>`}
       </section>
-      ${!demo&&!state.stored.key?`<button class="keyline" data-nav="settings">${icon('key')}连接模型<span>填写 API Key</span>${icon('next',16)}</button>`:''}
-      <div class="listbar"><h2>${platform?'平台动态':'热点一览'}</h2><span class="muted">${state.updated?state.updated+' 更新':''}</span>
+      ${!web&&!state.stored.key?`<button class="keyline" data-nav="settings">${icon('key')}连接模型<span>填写 API Key</span>${icon('next',16)}</button>`:''}
+      <div class="listbar"><h2>${platform?'平台动态':'热点一览'}</h2><span class="muted">${charts&&platform&&current.length?esc(current[0].metric)+' 榜单':state.updated?esc(state.updated)+' 更新':''}</span>
       ${platform?'<button class="text spacer-left" data-nav="today">全部热点</button>':`<div class="segments" role="group" aria-label="排序"><button data-sort="rank" aria-pressed="${state.sort==='rank'}">相对热度</button><button data-sort="feed" aria-pressed="${state.sort==='feed'}">平台原榜</button></div>`}</div>
       <div id="rows">${platform&&!enabled?blank('feeds','添加订阅','feeds','配置信息源'):rows()}</div>`;
   }
@@ -143,7 +151,7 @@
       <div class="muted">${[item.rank?'第 '+item.rank+' 名':'',item.author,item.metric,item.time].filter(Boolean).map(esc).join('　·　')}</div>
       ${item.relative?`<div class="basis"><strong>${percentile(item.relative)}</strong><span>${esc(item.relative.basis)}</span></div>`:''}
       ${item.detail?`<p>${esc(item.detail)}</p>`:''}
-      ${demo?'':`<button class="text" data-link="${esc(item.url)}">查看原文 ${icon('open',16)}</button>`}
+      ${demo?'':`<button class="text" data-link="${esc(item.url)}">${charts?'打开来源':'查看原文'} ${icon('open',16)}</button>`}
       ${item.comments.length?`<h3>评论摘选</h3>${item.comments.map(c=>`<blockquote>${esc(c.text)}<small>${c.likes!=null?esc(c.likes)+' 赞':''}</small></blockquote>`).join('')}
       ${item.discussion&&!demo?`<button class="text" data-link="${esc(item.discussion)}">查看讨论 ${icon('open',16)}</button>`:''}`:''}
     </section>`;
@@ -255,13 +263,13 @@
      ${info.qr?`<img width="220" height="220" alt="微信登录二维码" src="${esc(info.qr)}">`:info.verify?'':'<span class="spinner"></span>'}
      <h2>${esc(info.label)}</h2>
      ${info.verify?'<input id="verify" aria-label="微信验证码" inputmode="numeric"><button class="primary" data-act="code">确认</button>':''}
-     ${info.publishing||demo?'':'<button class="text" data-act="cancel">取消</button>'}</section>`;
+     ${info.publishing||web?'':'<button class="text" data-act="cancel">取消</button>'}</section>`;
   }
   async function task(label,name,data) {
     if(state.busy) throw new Error('正在处理上一项任务');
     state.busy=true;
     progress({label});
-    if(!demo) timer=setInterval(async()=>{
+    if(!web) timer=setInterval(async()=>{
       try{const info=await api('progress'); if(info.label)progress(info);}catch{}
     },450);
     try {return await api(name,data);}
@@ -331,6 +339,8 @@
       const href=el.getAttribute('href')||'';
       if(href.startsWith('#'))document.getElementById(href.slice(1))?.scrollIntoView();
       else if(/^https?:\/\//.test(href)&&!demo)await api('open',{url:href});
+    }else if(d.link&&charts){
+      if(/^https:\/\//.test(d.link))window.open(d.link,'_blank','noopener,noreferrer');
     }else if(d.link) await api('open',{url:d.link});
     else if(d.nav)await navigate(d.nav);
     else if(d.source){
@@ -350,7 +360,9 @@
       case 'refresh': await refresh();notify(demo?'示例已刷新':'热榜已更新');break;
       case 'close': $('#modal').innerHTML=''; break;
       case 'cancel': await api('cancel');break;
-      case 'repo': await api('open');break;
+      case 'demo': location.assign('./demo/');break;
+      case 'charts': location.assign('../');break;
+      case 'repo': window.open('https://github.com/Batch-Li/NewsRadar','_blank','noopener,noreferrer');break;
       case 'code': await api('code',{code:$('#verify').value});break;
       case 'folder': await api('folder');break;
       case 'copy': await copy();break;
@@ -414,6 +426,6 @@
     if(state.warning)notify(state.warning);
     await refresh();
   }
-  if(demo)start().catch(warn);
+  if(web)start().catch(warn);
   else window.addEventListener('pywebviewready',()=>start().catch(warn),{once:true});
 })();

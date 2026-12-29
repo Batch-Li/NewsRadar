@@ -2,7 +2,9 @@ name: Interactive preview
 on:
   push:
     branches: [main]
-    paths: ['desktop/ui/**', 'desktop/build.py', '.github/workflows/preview.yml']
+    paths: ['desktop/ui/**', 'desktop/build.py', 'desktop/charts.py', 'desktop/heat.py', 'src/scrapers/china_trends.py', '.github/workflows/preview.yml']
+  schedule:
+    - cron: '12,42 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -15,6 +17,7 @@ concurrency:
 jobs:
   preview:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pages: write
@@ -26,8 +29,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Assemble the public preview
-        run: python3 desktop/build.py --site
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          version: "0.13.10"
+          python-version: "3.12"
+      - name: Collect public charts and build both views
+        run: uv run --locked --no-dev python -m desktop.build --site
       - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: dist/preview
