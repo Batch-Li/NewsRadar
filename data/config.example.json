@@ -58,14 +58,14 @@
     "unsubscribe_keyword": "UNSUBSCRIBE"
   },
   "sources": {
-    "weibo": {"enabled": false, "fetch_limit": 10, "profile": "social-trends"},
-    "zhihu": {"enabled": false, "fetch_limit": 10, "profile": "social-trends"},
+    "weibo": {"enabled": false, "fetch_limit": 30, "profile": "social-trends"},
+    "zhihu": {"enabled": false, "fetch_limit": 30, "profile": "social-trends"},
     "bilibili": {
-      "enabled": false, "fetch_limit": 10, "profile": "social-trends",
+      "enabled": false, "fetch_limit": 30, "profile": "social-trends",
       "comment_provider": "public", "fetch_comments": 3, "comment_item_limit": 3
     },
-    "douyin": {"enabled": false, "fetch_limit": 10, "profile": "social-trends"},
-    "xiaohongshu": {"enabled": false, "fetch_limit": 10, "profile": "social-trends"},
+    "douyin": {"enabled": false, "fetch_limit": 30, "profile": "social-trends"},
+    "xiaohongshu": {"enabled": false, "fetch_limit": 30, "profile": "social-trends"},
     "github": [
       {
         "type": "user_events",

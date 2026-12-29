@@ -164,6 +164,8 @@ def test_chinese_chart_presets_and_safe_merge():
     selected[0]["config"] = {"comment_provider": "opencli", "fetch_comments": 5}
     new = wizard.build_config(ai, selected)
     assert list(new.sources.enabled_target_counts()) == platforms
+    assert all(getattr(new.sources, key).fetch_limit == 30 for key in platforms)
+    assert all(new.digest.category_groups[key].limit == 6 for key in platforms)
     assert new.sources.weibo.fetch_comments == 0
     assert new.sources.bilibili.fetch_comments == 3
     assert new.sources.bilibili.comment_provider == "public"

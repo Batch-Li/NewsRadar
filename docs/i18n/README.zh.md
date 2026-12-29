@@ -2,13 +2,15 @@
 
 [在线预览](https://batch-li.github.io/NewsRadar/) · [桌面测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [项目首页](../../README.md)
 
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md) · [Français](README.fr.md)
+
 ## 桌面阅读
 
-打开「今日热榜」，在侧栏选择一个平台，点开标题就能看到正文和评论。想跟踪同一件事，在右上角输入关键词。切回「今日热榜」可以浏览全部订阅。
+「今日热榜」汇集全部订阅。通过侧栏按平台浏览，或在右上角搜索关键词。点击标题可查看正文和评论。
 
 [![今日热榜与国内外平台侧栏](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
 
-第一次使用时，先到「偏好设置」选好模型服务，粘贴 API Key，测试连接后保存。回到首页点「生成简报」。在「历史记录」里按时间打开之前的版本，点「复制 Markdown」可以把整份简报贴到笔记里。
+首次生成简报前，在「偏好设置」中选择模型服务并填写 API Key，测试连接后保存。返回首页，点击「生成简报」。往期简报按时间保存在「历史记录」中，可通过「复制 Markdown」导出全文。
 
 | 功能 | 入口 |
 | --- | --- |
@@ -16,6 +18,37 @@
 | 添加社区、账号、频道和 RSS | 信息源 |
 | 配置微信、邮件和群机器人 | 消息推送 |
 | 打开本地简报文件夹 | 历史记录 |
+
+## 个性化
+
+打开「偏好设置」中的「个性化」，选择内容量并保存。读取上限决定每个来源提供多少候选，入选上限决定其中最多有多少条进入简报。
+
+| 内容量 | 每个来源读取上限 | 每个来源入选上限 |
+| --- | ---: | ---: |
+| 精简 | 10 条 | 3 条 |
+| 标准（默认） | 30 条 | 6 条 |
+| 扩展 | 50 条 | 12 条 |
+
+两个滑块可分别调整，读取上限为 50 条，入选上限为 20 条。最低评分默认为 5 分，切换档位时保留当前评分设置。
+
+```mermaid
+flowchart LR
+    A["热榜与订阅"]
+    B["评论摘选"]
+    C["按栏目评分"]
+    D["筛选与去重"]
+    E["生成简报"]
+    F["本地归档"]
+    G["消息推送"]
+    A --> C
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+    E --> G
+    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
+    class E accent
+```
 
 ## 信息源
 
@@ -31,7 +64,7 @@
 
 ### 海外与订阅
 
-同一个开源项目，可以从好几个地方跟进。GitHub 订阅新版本，X 追踪开发者动态，Reddit 看用户的使用反馈。把维护者的博客也加进来，等技术复盘发布时，就能在简报里读到具体的实现过程。
+以开源项目为例，GitHub 提供版本更新，X 记录开发者动态，Reddit 汇集用户反馈。订阅维护者的博客后，简报还可收录技术复盘和实现细节。
 
 | 平台 | 桌面端填写示例 |
 | --- | --- |
@@ -49,7 +82,25 @@
 
 「平台原榜」按来源分组，保留公开榜单的名次。账号和社区动态按发布时间排列。
 
-「相对热度」显示一条内容在参照组里排进了前百分之几。比例越小，位置越靠前。点开条目可以看到原始数值和参照组大小。
+「相对热度」按条目在各自参照组中的位置排序。比例越小，排名越靠前。点击条目可查看原始数值和参照组大小。
+
+```mermaid
+flowchart LR
+    A["公开榜单"]
+    B["社区帖子"]
+    C["名次占比"]
+    D["同组互动排名"]
+    E["相对热度"]
+    F["按时间发布的订阅"]
+    G["最新动态"]
+    A --> C
+    B --> D
+    C --> E
+    D --> E
+    F --> G
+    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
+    class E accent
+```
 
 | 来源 | 参照组 | 排序依据 |
 | --- | --- | --- |
@@ -63,11 +114,11 @@
 
 ## 通用接口
 
-桌面端的「自定义」支持 OpenAI 兼容的 Chat Completions 接口。填写服务商给出的 Base URL、模型名和 API Key。Key 按接口地址分别保存在系统凭据库里。
+桌面端的「自定义」支持 OpenAI 兼容的 Chat Completions 接口。填写服务商给出的 Base URL、模型名和 API Key。系统凭据库按接口地址分别保存密钥。
 
 ![服务预设与简报规则](../assets/readme/settings.png)
 
-命令行用户可以把 [国内配置](../../data/config.cn.json) 复制为 `data/config.json`，将其中的 `ai` 替换为以下内容。已有个人配置时，直接编辑对应字段。
+在命令行中，将[国内配置](../../data/config.cn.json)复制为 `data/config.json`，将其中的 `ai` 替换为以下内容。已有个人配置时，直接编辑对应字段。
 
 ```json
 {
@@ -81,11 +132,11 @@
 }
 ```
 
-把地址和模型名换成服务商提供的值。在项目根目录的 `.env` 中设置 `NEWSRADAR_API_KEY`，运行 `uv run newsradar`。候选内容和评论交给选定的模型处理。将 `languages` 改为 `["zh", "en"]` 可同时生成中英文简报。
+将示例中的地址和模型名替换为服务商提供的值。在项目根目录的 `.env` 中设置 `NEWSRADAR_API_KEY`，运行 `uv run newsradar`。候选内容和评论交给选定的模型处理。将 `languages` 改为 `["zh", "en"]` 可同时生成中英文简报。
 
 ## 评论采集
 
-桌面端可以在「偏好设置」里开关 B 站和 Reddit 的评论。X 的热门回复开关位于「信息源」的 X 账号设置中。
+「偏好设置」中可开启或关闭 B 站和 Reddit 的评论采集。X 的热门回复开关位于「信息源」的 X 账号设置中。
 
 命令行用户安装 [OpenCLI](https://github.com/jackwener/opencli)，连接已登录的浏览器后，可在个人配置的 `sources` 中为各平台分别开启评论。下面的配置从微博热搜前两条中各选一条相关微博，摘选三条评论。
 
@@ -94,7 +145,7 @@
   "weibo": {
     "enabled": true,
     "profile": "social-trends",
-    "fetch_limit": 10,
+    "fetch_limit": 30,
     "comment_provider": "opencli",
     "comment_item_limit": 2,
     "fetch_comments": 3
@@ -109,11 +160,13 @@
 | `comment_item_limit` | 从榜首开始读取评论的条目数，1 至 10 |
 | `fetch_comments` | 每条作品的评论数，0 至 20，填 0 关闭 |
 
-用 `uv run newsradar-trends -c data/config.json` 预览新的榜单与评论。
+运行 `uv run newsradar-trends -c data/config.json` 可 预览新的榜单与评论。
 
-## 八条简报
+<a id="八条简报"></a>
 
-假设最近在准备一次摄影旅行，想多看实拍视频和旅行笔记。把 `data/config.json` 中的 `digest` 换成下面这一段，五个平台加起来最多八条。
+## 摄影旅行
+
+准备摄影旅行时，可以优先关注实拍视频与旅行笔记。以下配置将 B 站和小红书的入选上限分别设为三条和两条，整份简报最多八条。将其应用到 `data/config.json` 的 `digest` 字段。
 
 ```json
 {
@@ -131,7 +184,7 @@
 }
 ```
 
-`fetch_limit` 控制读进来的篇数，`limit` 控制最后留几篇。比如 B 站读入十条，合并同一话题后，取分数最高的三条。评分门槛在 `processing.profile_settings.social-trends.threshold` 中设置。
+`fetch_limit` 决定采集条数，`limit` 决定各组的入选上限。以 B 站为例，默认读取前 30 条，按评分筛选并合并重复话题后，这份配置保留得分最高的三条。评分门槛由 `processing.profile_settings.social-trends.threshold` 指定。
 
 ## 消息推送
 

@@ -7,14 +7,14 @@
     "languages": ["zh"]
   },
   "sources": {
-    "weibo": {"enabled": true, "fetch_limit": 10, "profile": "social-trends"},
-    "zhihu": {"enabled": true, "fetch_limit": 10, "profile": "social-trends"},
+    "weibo": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
+    "zhihu": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
     "bilibili": {
-      "enabled": true, "fetch_limit": 10, "profile": "social-trends",
+      "enabled": true, "fetch_limit": 30, "profile": "social-trends",
       "comment_provider": "public", "fetch_comments": 3, "comment_item_limit": 3
     },
-    "douyin": {"enabled": true, "fetch_limit": 10, "profile": "social-trends"},
-    "xiaohongshu": {"enabled": true, "fetch_limit": 10, "profile": "social-trends"},
+    "douyin": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
+    "xiaohongshu": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
     "hackernews": {"enabled": false}
   },
   "processing": {
@@ -25,11 +25,11 @@
   "digest": {
     "profile_order": ["social-trends"],
     "category_groups": {
-      "weibo": {"categories": ["weibo"], "limit": 3},
-      "zhihu": {"categories": ["zhihu"], "limit": 3},
-      "bilibili": {"categories": ["bilibili"], "limit": 3},
-      "douyin": {"categories": ["douyin"], "limit": 3},
-      "xiaohongshu": {"categories": ["xiaohongshu"], "limit": 3}
+      "weibo": {"categories": ["weibo"], "limit": 6},
+      "zhihu": {"categories": ["zhihu"], "limit": 6},
+      "bilibili": {"categories": ["bilibili"], "limit": 6},
+      "douyin": {"categories": ["douyin"], "limit": 6},
+      "xiaohongshu": {"categories": ["xiaohongshu"], "limit": 6}
     }
   }
 }

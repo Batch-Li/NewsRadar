@@ -19,6 +19,9 @@ from ..models import (
     AIConfig,
     AIProvider,
     AI_PROVIDER_DEFAULTS,
+    CHART_DIGEST_LIMIT,
+    CHART_FETCH_LIMIT,
+    CategoryGroupConfig,
     CollectionConfig,
     Config,
     DigestConfig,
@@ -273,7 +276,7 @@ def build_config(
         if src_type in CHART_NAMES:
             # Recommendations must never opt the user into a browser session.
             charts[src_type] = TrendConfig(
-                enabled=True, profile="social-trends",
+                enabled=True, profile="social-trends", fetch_limit=CHART_FETCH_LIMIT,
                 fetch_comments=3 if src_type == SourceType.BILIBILI else 0,
             )
         elif src_type == "github_user":
@@ -352,6 +355,10 @@ def build_config(
         sources=sources,
         collection=collection,
         digest=DigestConfig(
+            category_groups={
+                name: CategoryGroupConfig(categories=[name], limit=CHART_DIGEST_LIMIT)
+                for name in charts
+            },
             profile_order=["social-trends", "tech-news", "tech-blog", "finance-news"]
         ),
         processing=ProcessingConfig(

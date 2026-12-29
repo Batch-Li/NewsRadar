@@ -746,6 +746,11 @@ class GoogleNewsConfig(BaseModel):
     profile: ProfileRoute = None
 
 
+# New subscriptions use the same budgets in the wizard and desktop reader.
+CHART_FETCH_LIMIT = 30
+CHART_DIGEST_LIMIT = 6
+
+
 class TrendConfig(BaseModel):
     """Settings for one public ranking, applied after skipping invalid entries."""
 

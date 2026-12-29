@@ -26,6 +26,27 @@ class MemoryVault:
         return self.secrets.get((service, name))
 
 
+@pytest.mark.parametrize("take,limit", [(10, 3), (30, 6), (50, 12), (37, 17)])
+def test_volume_settings(tmp_path, take, limit):
+    from desktop.preferences import ROOT
+    from src.models import Config
+
+    default = Preferences()
+    assert (default.take, default.limit) == (30, 6)
+    preset = Config.model_validate_json((ROOT / "data/config.cn.json").read_text())
+    assert all(getattr(preset.sources, name).fetch_limit == default.take for name in default.sources)
+    assert all(preset.digest.category_groups[name].limit == default.limit for name in default.sources)
+
+    ui = Desktop(tmp_path, MemoryVault())
+    prefs = Preferences(sources=["weibo", "reddit"], take=take, limit=limit, threshold=7)
+    assert ui.invoke("save", {"prefs": prefs.model_dump()})["ok"]
+    saved = Desktop(tmp_path, MemoryVault()).invoke("state")["value"]["prefs"]
+    config = Preferences.model_validate(saved).pipeline()
+    assert config.sources.weibo.fetch_limit == config.sources.reddit.subreddits[0].fetch_limit == take
+    assert config.digest.category_groups["weibo"].limit == config.digest.category_groups["reddit"].limit == limit
+    assert config.processing.profile_settings["social-trends"].threshold == 7
+
+
 def test_sources_and_secrets(tmp_path):
     ui = Desktop(tmp_path, MemoryVault())
     settings = Preferences(

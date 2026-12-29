@@ -14,7 +14,9 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from src.common.files import atomic_write_text
-from src.models import AIProvider, Config, EmailConfig, WebhookConfig, WeChatConfig
+from src.models import (
+    CHART_DIGEST_LIMIT, CHART_FETCH_LIMIT, AIProvider, Config, EmailConfig, WebhookConfig, WeChatConfig,
+)
 from desktop.sources import APIFY_ENV, CHARTS, PLATFORMS, add_feeds
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,8 +60,8 @@ class Preferences(BaseModel):
     mastodon: str = "mastodon@mastodon.social"
     google: str = "AI"
     gdelt: str = "artificial intelligence"
-    take: int = Field(10, ge=1, le=50)
-    limit: int = Field(3, ge=1, le=10)
+    take: int = Field(CHART_FETCH_LIMIT, ge=1, le=50)
+    limit: int = Field(CHART_DIGEST_LIMIT, ge=1, le=20)
     threshold: int = Field(5, ge=0, le=10)
     comments: bool = True
     webhook: bool = False

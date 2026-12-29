@@ -475,7 +475,7 @@ watchlist. See
 
 ### Chinese social charts
 
-Run `uv run newsradar-trends` from the repository root for a Markdown preview without AI or delivery. Use `-c PATH` to preview just the enabled charts in another config. For a Chinese AI briefing, configure `DEEPSEEK_API_KEY` and run `uv run newsradar -c data/config.cn.json`. The [sample](../data/config.cn.json) uses a paid model and caps each platform at three selected stories.
+Run `uv run newsradar-trends` from the repository root for a Markdown preview without AI or delivery. Use `-c PATH` to preview just the enabled charts in another config. For a Chinese AI briefing, configure `DEEPSEEK_API_KEY` and run `uv run newsradar -c data/config.cn.json`. The [China preset](../data/config.cn.json), setup wizard and desktop app start with up to 30 entries and six selected stories per chart. The preset uses a metered model.
 
 The five independent source keys are `weibo`, `zhihu`, `bilibili`, `douyin` and `xiaohongshu`. Each accepts `enabled` (default false), `fetch_limit` (1–100, default 10, subject to availability), `category` (defaults to the platform key) and `profile`. Use `social-trends` to distinguish attention from evidence when processing short search terms.
 

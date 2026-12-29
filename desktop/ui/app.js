@@ -39,6 +39,7 @@
     return `<span class="badge ${id}" style="background:${color}" aria-hidden="true">${mark}</span>`;
   }
   const ids=Object.keys(brands);
+  const volumes={'精简':[10,3],'标准':[30,6],'扩展':[50,12]};
   const pages={today:'今日热榜',digest:'我的简报',history:'历史记录',feeds:'信息源',push:'消息推送',settings:'偏好设置'};
   const presets={
     'DeepSeek':['https://api.deepseek.com','deepseek-flash'],
@@ -193,8 +194,12 @@
       ${field('model','模型名称','模型 ID')}
       ${field('key','API Key','粘贴密钥','password')}
       <div class="actionrow"><small>OpenAI 兼容接口</small>${demo?'':`<button type="button" data-act="test" class="secondary">测试连接</button>`}</div></div>
-    <h2>简报规则</h2><div class="group">
-    ${slider('take','每个来源读取条数',1,50)}${slider('limit','每个来源入选条数',1,10)}${slider('threshold','最低评分',0,10)}
+    <h2>个性化</h2><div class="group">
+    <div class="actionrow">内容量<div class="segments" role="group" aria-label="内容量">
+    ${Object.entries(volumes).map(([name,[take,limit]])=>
+      `<button type="button" data-volume="${name}" aria-pressed="${take===p.take&&limit===p.limit}">${name}</button>`).join('')}
+    </div></div>
+    ${slider('take','每个来源读取上限',1,50)}${slider('limit','每个来源入选上限',1,20)}${slider('threshold','最低评分',0,10)}
     ${toggle('comments','B 站与 Reddit 评论')}</div>`;
   }
   function feeds() {
@@ -295,11 +300,12 @@
     event.preventDefault();
     const data=formData();
     const page=state.page;
+    const reload=page==='feeds'||data.prefs.take!==state.prefs.take||data.prefs.comments!==state.prefs.comments;
     Object.assign(state,await api('save',data));
-    if(page==='feeds') {state.items=[];state.updated='';}
+    if(reload) {state.items=[];state.updated='';}
     if(page!=='push'){
       await navigate('today');
-      if(page==='feeds'||!state.items.length)await refresh();
+      if(!state.items.length)await refresh();
     }else draw();
     notify(demo?'预览已更新':'设置已保存');
   }
@@ -331,6 +337,12 @@
       if(state.prefs.sources.includes(d.source))await navigate('today',d.source);
       else {await navigate('feeds');const row=$('#feed-'+d.source);row.scrollIntoView({block:'center'});row.querySelector('input').focus();}
     }else if(d.sort){state.sort=d.sort;draw();}
+    else if(d.volume){
+      const [take,limit]=volumes[d.volume];
+      $('[name=take]').value=take;
+      $('[name=limit]').value=limit;
+      syncVolume();
+    }
     else if(d.item!==undefined)detail(Number(d.item));
     else if(d.read){state.digest=await api('read',{id:d.read});await navigate('digest');}
     else switch(d.act){
@@ -342,7 +354,8 @@
       case 'code': await api('code',{code:$('#verify').value});break;
       case 'folder': await api('folder');break;
       case 'copy': await copy();break;
-      case 'digest': case 'feeds': await navigate(d.act);break;
+      case 'digest': state.digest=null;await navigate('digest');break;
+      case 'feeds': await navigate('feeds');break;
       case 'generate': await generate();break;
       case 'deliver': await generate(true);break;
       case 'local': await runDigest(false);break;
@@ -369,9 +382,18 @@
       secret.value='';secret.placeholder=demo?'示例模式':'填写对应凭据';
     }
   }
+  function syncVolume() {
+    const take=$('[name=take]'), limit=$('[name=limit]');
+    for(const slider of [take,limit])slider.nextElementSibling.textContent=slider.value;
+    for(const button of all('[data-volume]')){
+      const [size,cap]=volumes[button.dataset.volume];
+      button.setAttribute('aria-pressed',size===Number(take.value)&&cap===Number(limit.value));
+    }
+  }
   function input(e) {
     if(e.target.id==='query'){state.query=e.target.value;$('#rows').innerHTML=rows();}
-    if(e.target.type==='range') e.target.nextElementSibling.textContent=e.target.value;
+    if(['take','limit'].includes(e.target.name))syncVolume();
+    else if(e.target.type==='range')e.target.nextElementSibling.textContent=e.target.value;
   }
   function warn(error) {notify(error.message||'操作未完成');}
   async function start() {

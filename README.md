@@ -1,30 +1,50 @@
 # NewsRadar · 全网热点观察站
 
-[**在线预览**](https://batch-li.github.io/NewsRadar/)　·　[Windows 与 macOS 测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml)　·　[中文指南](docs/i18n/README.zh.md)　·　[日本語](docs/i18n/README.ja.md)　·　[Français](docs/i18n/README.fr.md)
+[**在线预览**](https://batch-li.github.io/NewsRadar/)　·　[Windows 与 macOS 测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml)　·　[中文指南](docs/i18n/README.zh.md)
 
-把微博、知乎、B 站、抖音和小红书的热榜放到一起，接着读 X、Reddit 和开发者社区里的讨论。选中感兴趣的来源，NewsRadar 就能把今天的热点和你长期追踪的订阅整理成一份中文简报。
+**简体中文** · [English](docs/i18n/README.en.md) · [日本語](docs/i18n/README.ja.md) · [Français](docs/i18n/README.fr.md)
 
-[![NewsRadar 在线预览，左侧选择国内外信息源，右侧浏览热点和评论](docs/assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
+NewsRadar 汇集微博、知乎、B 站、抖音和小红书的热榜，以及 X、Reddit 和开发者社区的讨论。订阅账号、博客和开源项目后，简报也会收录这些来源的最新动态。
+
+[![清晨，工程师在临湖的工作室阅读简报，远处是山间天文台](docs/assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
 ## 从五张榜开始
 
-最初想做的事情很简单。把微博、知乎、B 站和抖音的热榜排在一页上，省去来回切换应用的工夫。很快，清单里又添上了小红书。
+NewsRadar 最初的设计是将微博、知乎、B 站和抖音的热榜放在同一页，方便读者对照各平台正在讨论的话题。随后，小红书也加入了这份清单。
 
-每张榜取前十条，正好五十条。等这五十个标题真的排在眼前，才发现有些消息，看到标题就够了。有些得一直翻到评论区。
+最初，每张榜只取前十条。五十个标题足以勾勒出一天的热门话题，真正值得细读的线索却常常藏在评论里。
 
-拿预览里的那张 8 GB 显卡来说。知乎上有人讨论家用电脑跑开源模型的实际表现，B 站有位 UP 主干脆录了整套安装过程。视频里第一轮对话很流畅。手边恰好也有这样一张卡的人，可能会把进度条拖回第六分钟，停在那张参数表上。
+在线预览中的显卡实测就来自这样一场讨论。知乎用户关心开源模型在家用电脑上的表现，B 站的一位 UP 主用一张 8 GB 显卡演示了完整的部署过程。视频里的第一轮对话很流畅，关键的测试条件却出现在第六分钟的一张参数表里。
 
-那几行小字里有个关键细节。作者用了 4 位量化版本，还把一部分计算交给了 CPU。评论里有人想看长对话时的显存占用，Reddit 上又有人贴出了一周的测试记录。
+作者使用了 4 位量化版本，并将部分计算交给 CPU。评论区的读者进一步关注长对话时的显存占用，Reddit 上也有人分享了连续一周的测试记录。
 
-这也是 NewsRadar 把评论放在标题下面的缘由。下次刷到一段演示，可以先看看大家追着问了哪些细节，再决定要不要花二十分钟看完。
+这正是 NewsRadar 在标题下方保留评论摘选的原因。读者可以先了解讨论中的关键细节，再回到原文或视频查看完整过程。
 
 ![B 站视频详情，正文下方展示评论摘选和赞数](docs/assets/readme/discussion.png)
 
 ## 两种排序
 
-「平台原榜」把每个平台的内容放在一起，保留原来的名次、播放量、热度和赞数。「相对热度」则把在各自社区里表现突出的内容排到前面。
+「平台原榜」按来源分组，保留各平台的名次、播放量、热度和赞数。「相对热度」按条目在各自参照组中的位置排序。
 
-例如，微博一条热搜在 50 条里排第 3，显示为前 6%。Reddit 一篇帖子在同版块、发布时长相近的 100 篇帖子里排第 4，显示为前 4%。切到相对热度，这篇帖子就会排在那条热搜前面。点开任意一条，可以看到比较范围和原始数据。
+```mermaid
+flowchart LR
+    A["公开榜单"]
+    B["社区帖子"]
+    C["名次占比"]
+    D["同组互动排名"]
+    E["相对热度"]
+    F["按时间发布的订阅"]
+    G["最新动态"]
+    A --> C
+    B --> D
+    C --> E
+    D --> E
+    F --> G
+    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
+    class E accent
+```
+
+例如，一条微博热搜在 50 条中排名第 3，位于前 6%。一篇 Reddit 帖子在同版块、发布时长相近的 100 篇帖子中排名第 4，位于前 4%。按相对热度排序时，Reddit 帖子排在这条微博热搜之前。条目详情中列出了比较范围和原始数据。
 
 [热度计算](docs/i18n/README.zh.md#热度计算) · [简报选稿](#每日简报)
 
@@ -38,17 +58,34 @@
 | macOS · Apple 芯片 | `NewsRadar-macOS-arm64-beta` | 展开 `NewsRadar.app.zip`，将应用拖到“应用程序” |
 | macOS · Intel | `NewsRadar-macOS-Intel-beta` | 展开 `NewsRadar.app.zip`，将应用拖到“应用程序” |
 
-打开应用就能看热榜。生成第一份简报只需三步。
+[![NewsRadar 在线预览，左侧选择国内外信息源，右侧浏览热点和评论](docs/assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
 
-1. 进入「偏好设置」，选择模型服务。DeepSeek、OpenAI 和通义千问已填好地址和模型名，粘贴 API Key 即可。接入其他 OpenAI 兼容服务时，选「自定义」，填写 Base URL、模型名和密钥。
+启动应用即可浏览热榜。首次生成简报时，按以下步骤配置模型。
+
+1. 在「偏好设置」中选择模型服务。DeepSeek、OpenAI 和通义千问已预设接口地址和模型名，填写 API Key 即可。接入其他 OpenAI 兼容服务时，选择「自定义」，填写 Base URL、模型名和密钥。
 2. 点击「测试连接」，保存设置。密钥由 macOS 钥匙串或 Windows 凭据管理器保管。
-3. 回到「今日热榜」，点击「生成简报」。当天的内容在「我的简报」里，之前生成的版本可以从「历史记录」打开。
+3. 在「今日热榜」中点击「生成简报」。最新简报保存在「我的简报」，往期版本可从「历史记录」打开。
+
+### 个性化
+
+在「偏好设置」的「个性化」中选择内容量。每个来源的读取上限和入选上限都可单独调整。切换档位时，最低评分保持不变。
+
+| 内容量 | 每个来源读取上限 | 每个来源入选上限 |
+| --- | ---: | ---: |
+| 精简 | 10 条 | 3 条 |
+| 标准（默认） | 30 条 | 6 条 |
+| 扩展 | 50 条 | 12 条 |
+
+<details>
+<summary>模型与个性化设置</summary>
 
 ![偏好设置中的通用模型接口、采集条数和评分门槛](docs/assets/readme/settings.png)
 
+</details>
+
 ## 信息源
 
-在侧栏选择平台可以单独浏览。想订阅新账号、换一个社区或者添加博客，在「信息源」里编辑即可。
+在侧栏选择平台可单独浏览其内容。账号、社区和博客订阅统一在「信息源」中管理。
 
 | 国内平台 | 热榜 | 评论 |
 | --- | --- | --- |
@@ -60,7 +97,7 @@
 
 国内配置默认取 B 站前三个视频的评论，每个视频摘选三条。其余四个平台可在[命令行配置](docs/i18n/README.zh.md#评论采集)中启用 [OpenCLI](https://github.com/jackwener/opencli)。小红书日榜和其他平台的备用榜单来自 [China Trends](https://github.com/okdataapi/china-trends)。
 
-| 海外平台与订阅 | 可以追踪的内容 |
+| 海外平台与订阅 | 订阅内容 |
 | --- | --- |
 | X | 账号动态、关键词、热门回复。采集使用独立的 Apify Token |
 | Reddit | 版块热帖、用户发帖和评论 |
@@ -71,21 +108,40 @@
 | Bluesky、Mastodon | 公开账号动态 |
 | Google News、GDELT | 关键词新闻和事件报道 |
 
-[更多来源配置](data/config.example.json)里还有 GitHub 用户动态、Mastodon 话题标签等用法。关注股票和公司动态时，可以在命令行配置 [OpenBB 自选股](docs/configuration.md#openbb-financial-news)。
+[多来源配置示例](data/config.example.json)涵盖 GitHub 用户动态、Mastodon 话题标签等订阅方式。命令行还支持通过 [OpenBB 自选股](docs/configuration.md#openbb-financial-news)追踪股票和公司动态。
 
 ## 每日简报
 
-回到那张显卡。看热榜时，视频、提问和讨论各有一个位置。读简报时，可以把同一话题交给同一套规则处理，集中看测试条件和结果。开发者写的性能复盘则放进技术博客栏，留到有空时细读。
+在显卡实测的例子中，视频、提问和讨论分别出现在各平台的榜单上。编写简报时，可将这些材料归入同一栏目，集中呈现测试条件和结果。开发者撰写的性能复盘则可单独归入技术博客栏，保留排查和优化过程。
 
-![示例简报里的本地推理实测和社区讨论](docs/assets/readme/digest.png)
+```mermaid
+flowchart LR
+    A["热榜与订阅"]
+    B["评论摘选"]
+    C["按栏目评分"]
+    D["筛选与去重"]
+    E["生成简报"]
+    F["本地归档"]
+    G["消息推送"]
+    A --> C
+    B --> C
+    C --> D
+    D --> E
+    E --> F
+    E --> G
+    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
+    class E accent
+```
 
-[国内平台配置](data/config.cn.json)从每张榜读取 10 条，按[热点评分规则](profiles/social-trends/analysis.md)留下 5 分及以上的候选。同一栏目里有多条内容在讲同一件事时，NewsRadar 保留得分最高的一条，把其余材料和评论合进来。最后，每个平台最多入选 3 条。
+[国内平台配置](data/config.cn.json)默认从五张榜单各读取最多 30 条，按[热点评分规则](profiles/social-trends/analysis.md)筛选出 5 分及以上的内容。同一栏目中涉及同一事件的材料与评论合并至得分最高的条目。每个平台最多入选 6 条，五个平台合计最多 30 条。
 
-如果这几天在挑相机，想多看一些实拍视频和出行笔记，可以把八个位置里的三个给 B 站，两个给小红书，另外三个平台各留一个。[八条简报](docs/i18n/README.zh.md#八条简报)里有对应的配置。
+![示例简报中的本地推理实测和社区讨论](docs/assets/readme/digest.png)
+
+命令行支持为不同平台分别设定上限。例如，[摄影旅行简报](docs/i18n/README.zh.md#摄影旅行)最多收录三条 B 站实拍视频、两条小红书旅行笔记，其余三个平台各一条。
 
 ### 栏目与选稿
 
-每个栏目都有一套独立的选稿标准和写作规则，项目里叫作 Profile。
+每个栏目使用一套独立的选稿标准和写作规则（Profile）。
 
 | 栏目 | 阅读重点 | 规则 |
 | --- | --- | --- |
@@ -94,10 +150,10 @@
 | 技术博客 | 作者遇到的难题、解决过程和可借鉴的做法 | [tech-blog](profiles/tech-blog/) |
 | 科学研究 | 研究结论与证据强度 | [science-news](profiles/science-news/) |
 | 财经新闻 | 公司与市场的变化、直接影响 | [finance-news](profiles/finance-news/) |
-| AI 创作选题 | 新进展里值得展开讲的细节 | [ai-creator](profiles/ai-creator/) |
+| AI 创作选题 | 适合深入报道的新进展 | [ai-creator](profiles/ai-creator/) |
 | 模拟飞行 | 软硬件更新对实际飞行体验的影响 | [flightsim-news](profiles/flightsim-news/) |
 
-比如你喜欢读故障复盘，可以在 [analysis.md](profiles/tech-blog/analysis.md) 里给带有排查过程的文章更高的分数，再到 [enrichment.md](profiles/tech-blog/enrichment.md) 里写下希望保留的细节。作者试过哪些办法、哪一行日志让他改变了排查方向，都可以写进去。下次从源码运行时，新规则就会生效。
+如需优先收录故障复盘，可在 [analysis.md](profiles/tech-blog/analysis.md) 中为详述排查过程的文章加分，并在 [enrichment.md](profiles/tech-blog/enrichment.md) 中指定摘要要保留的细节，例如尝试过的方案和改变排查方向的关键日志。新规则在下次从源码运行时生效。
 
 ### 消息推送
 
@@ -122,7 +178,7 @@ cd NewsRadar
 uv run newsradar-trends
 ```
 
-用 `uv run newsradar-trends > trends.md` 可以直接保存这份榜单。生成 AI 简报时，在项目根目录的 `.env` 里设置 `DEEPSEEK_API_KEY`，运行国内版示例。
+运行 `uv run newsradar-trends > trends.md` 可将榜单保存为 Markdown 文件。生成 AI 简报时，在项目根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`，运行国内版示例。
 
 ```bash
 uv run newsradar -c data/config.cn.json
@@ -130,7 +186,7 @@ uv run newsradar -c data/config.cn.json
 
 该示例使用 DeepSeek Flash 处理候选内容和评论，按模型用量计费。文件保存在 `data/summaries/newsradar-YYYY-MM-DD-zh.md`。换用其他模型可参考[通用接口](docs/i18n/README.zh.md#通用接口)。
 
-想自己搭配信息源，运行配置向导，输入“国内热榜”“机器学习”等兴趣关键词，逐项选择订阅。向导会把设置写到 `data/config.json`。
+运行配置向导，输入“国内热榜”“机器学习”等关键词，逐项选择订阅。向导将个人设置保存至 `data/config.json`。
 
 ```bash
 uv run newsradar-wizard
