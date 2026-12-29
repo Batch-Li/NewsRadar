@@ -281,8 +281,12 @@ def test_reading_backup_is_portable_and_uses_only_reading_preferences(tmp_path):
     reader_files.backup(path, source._storage, prefs)
     text = path.read_text(encoding="utf-8")
     assert "private" not in text and "endpoint" not in text
-    for _ in range(2):
-        reader_files.restore(path, destination._storage, destination._settings)
+    reader_files.restore(path, destination._storage, destination._settings)
+    from_windows = json.loads(text)
+    row = from_windows["history"][0]
+    row["markdown"] = row["markdown"].replace("\n", "\r\n")
+    path.write_text(json.dumps(from_windows), encoding="utf-8")
+    reader_files.restore(path, destination._storage, destination._settings)
     assert destination.invoke("readerLoad")["value"] == lib
     assert destination._settings.prefs.take == 17 and destination._settings.prefs.model != prefs.model
     entries = destination.invoke("history")["value"]

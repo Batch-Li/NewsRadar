@@ -53,6 +53,11 @@ def backup(path, storage, prefs):
                                         preferences={k: getattr(prefs, k) for k in FIELDS}, history=history)))
 
 
+def _fingerprint(text):
+    # Compare the same Markdown on Windows, Android and macOS.
+    return hashlib.sha256(text.replace("\r\n", "\n").strip().encode("utf-8")).hexdigest()
+
+
 def restore(path, storage, settings):
     if path.stat().st_size > LIMIT:
         raise Notice("备份文件过大。")
@@ -76,13 +81,16 @@ def restore(path, storage, settings):
                     or kind not in ("quick", "digest") or not isinstance(text, str) or not 0 < len(text) <= 1_000_000):
                 raise ValueError
             when = datetime.fromtimestamp(ms / 1000)
+            text = text.replace("\r\n", "\n")
             suffix = "quick-zh" if kind == "quick" else "zh"
-            digest = hashlib.sha256(text.encode()).hexdigest()
+            if kind == "digest" and text.startswith(("# 晨报\n", "# 晚报\n")):
+                suffix = "morning-zh" if text.startswith("# 晨报") else "evening-zh"
+            digest = _fingerprint(text)
             filename = f"newsradar-{when:%Y-%m-%d_%H%M%S%f}-{digest[:12]}-{suffix}.md"
             prepared.append((digest, storage.summaries_dir / filename, text, ms / 1000))
     except (ValueError, KeyError, TypeError, OverflowError):
         raise Notice("请选择有效的 NewsRadar 备份。") from None
-    existing = {hashlib.sha256((storage.summaries_dir / item["id"]).read_bytes()).hexdigest()
+    existing = {_fingerprint((storage.summaries_dir / item["id"]).read_text(encoding="utf-8"))
                 for item in storage.history()}
     for digest, file, text, timestamp in prepared:
         if digest in existing:
