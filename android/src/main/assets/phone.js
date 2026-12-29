@@ -1,5 +1,5 @@
 // Copyright © 2026 Batch-Li
-window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows})=>{
+window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton})=>{
   const $=selector=>document.querySelector(selector);
   const tabs={today:'热榜',quick:'速览',digest:'简报',feeds:'订阅',settings:'设置'};
   function tabbar(){
@@ -10,7 +10,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
   const action=(act,shape,title)=>`<button aria-label="${title}" data-act="${act}">${icon(shape,21)}</button>`;
   function header(){
     return `<header class="phoneTop"><button data-act="about" class="brand"><img src="icon.svg" alt="" width="29" height="29">NewsRadar</button>
-      <span class="spacer"></span>${action('focus-search','search','搜索热点')}${action('refresh','refresh','刷新热榜')}</header>`;
+      <span class="spacer"></span>${translateButton()}${action('focus-search','search','搜索热点')}${action('refresh','refresh','刷新热榜')}</header>`;
   }
   function search(){
     $('.phoneTop').innerHTML=`<label class="phoneSearch">${icon('search')}<input type="search" id="query" placeholder="搜索标题、平台或作者" value="${esc(state.query)}"></label><button data-act="stop-search">取消</button>`;

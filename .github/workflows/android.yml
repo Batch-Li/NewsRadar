@@ -22,7 +22,7 @@ jobs:
         run: |
           apk=$(find android/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)
           test -n "$apk"
-          for path in assets/app.js assets/mobile.js assets/phone.js assets/phone.css assets/charts.js assets/COPYRIGHT.md assets/licenses/Horizon-MIT.txt; do
+          for path in assets/app.js assets/mobile.js assets/phone.js assets/phone.css assets/charts.js assets/translate.js assets/COPYRIGHT.md assets/licenses/Horizon-MIT.txt assets/licenses/jsoup-MIT.txt; do
             unzip -Z1 "$apk" | grep -Fx "$path"
           done
       - uses: actions/upload-artifact@v7.0.2

@@ -17,7 +17,7 @@ from src.common.files import atomic_write_text
 from src.models import (
     CHART_DIGEST_LIMIT, CHART_FETCH_LIMIT, AIProvider, Config, EmailConfig, WebhookConfig, WeChatConfig,
 )
-from desktop.sources import APIFY_ENV, CHARTS, PLATFORMS, add_feeds
+from desktop.sources import APIFY_ENV, CHARTS, PLATFORMS, PUBLIC_FEEDS, add_feeds
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_NAME = "NewsRadar"
@@ -47,15 +47,16 @@ class Preferences(BaseModel):
 
     endpoint: str = "https://api.deepseek.com"
     model: str = Field("deepseek-flash", min_length=1, max_length=200)
-    sources: list[str] = Field(default_factory=lambda: CHARTS.copy())
+    sources: list[str] = Field(default_factory=lambda: CHARTS + PUBLIC_FEEDS)
+    publicFeeds: list[Literal["twitter","reddit","github","hackernews"]] | None = None
     xUsers: str = ""
     xKeywords: str = ""
     xReplies: bool = False
-    reddit: str = "technology, LocalLLaMA"
+    reddit: str = ""
     redditUsers: str = ""
     github: str = ""
-    rss: str = "https://simonwillison.net/atom/everything/"
-    telegram: str = ""
+    rss: str = "https://feeds.bbci.co.uk/news/world/rss.xml"
+    telegram: str = "telegram"
     bluesky: str = "bsky.app"
     mastodon: str = "mastodon@mastodon.social"
     google: str = "AI"
@@ -98,6 +99,12 @@ class Preferences(BaseModel):
         scope = {"apify": "https://api.apify.com", "key": self.endpoint, "hook": self.platform,
                  "password": f"{self.smtp}:{self.port}/{self.sender}"}[field]
         return field + "-" + hashlib.sha256(scope.encode()).hexdigest()[:32]
+
+    def public_feed(self, name: str) -> bool:
+        if self.publicFeeds is not None:
+            return name in self.publicFeeds
+        return not {"twitter": self.xUsers or self.xKeywords, "reddit": self.reddit or self.redditUsers,
+                    "github": self.github, "hackernews": ""}[name]
 
     def pipeline(self, *, deliver: bool = False) -> Config:
         cfg = Config.model_validate_json((ROOT / "data/config.cn.json").read_text(encoding="utf-8"))
@@ -183,7 +190,7 @@ class Settings:
         for field, enabled, label in [("hook", prefs.webhook, "Webhook 地址"), ("password", prefs.email, "邮箱授权码")]:
             if enabled and not (pending.get(field) or self.read(prefs, field)):
                 raise Notice("请填写" + label + "。")
-        if "twitter" in prefs.sources and not (pending.get("apify") or self.read(prefs, "apify")):
+        if "twitter" in prefs.sources and not prefs.public_feed("twitter") and not (pending.get("apify") or self.read(prefs, "apify")):
             raise Notice("请填写 X 采集使用的 Apify Token。")
         for field, value in pending.items():
             try:
@@ -195,7 +202,7 @@ class Settings:
 
     @contextmanager
     def feed_credentials(self, config: Config):
-        if "twitter" not in self.prefs.sources or not config.sources.twitter.enabled:
+        if "twitter" not in self.prefs.sources or not config.sources.twitter.enabled or config.sources.twitter.mode != "apify":
             yield
             return
         try:

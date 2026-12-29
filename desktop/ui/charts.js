@@ -1,10 +1,12 @@
 // The public reader stores only the last usable public board for each source.
 (() => {
   'use strict';
-  const sources=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
+  const publishedSources=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
+  const sources=[...publishedSources,'twitter','reddit','github','hackernews'];
   const domains={
     weibo:['s.weibo.com'],zhihu:['www.zhihu.com'],bilibili:['www.bilibili.com','search.bilibili.com'],
-    douyin:['www.douyin.com'],xiaohongshu:['www.xiaohongshu.com']
+    douyin:['www.douyin.com'],xiaohongshu:['www.xiaohongshu.com'],
+    twitter:['x.com'],reddit:['www.reddit.com'],github:['github.com'],hackernews:['news.ycombinator.com']
   };
   const key='newsradar.public.v1';
   const stamp=value=>value.slice(5,16).replace('T',' ');
@@ -20,7 +22,7 @@
       return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&domains[platform].includes(url.hostname);
     }catch{return false;}
   }
-  const expiresAt=board=>Date.parse(board.time)+(board.platform==='xiaohongshu'?48:12)*3600000;
+  const expiresAt=board=>Date.parse(board.time)+(board.platform==='xiaohongshu'||(board.platform==='reddit'&&board.snapshot)?48:12)*3600000;
   function usable(data) {
     if(!validTime(data?.updated)||!Array.isArray(data.boards))return [];
     return data.boards.filter(b=>sources.includes(b?.platform)&&validTime(b.time)&&
@@ -38,7 +40,7 @@
     if(request){
       try{native=usable(await request.load());}catch{}
     }
-    if(!cacheOnly&&(!request||request.sources.some(id=>!native.some(b=>b.platform===id&&(!b.snapshot||id==='xiaohongshu'))))){
+    if(!cacheOnly&&(!request||request.sources.some(id=>publishedSources.includes(id)&&!native.some(b=>b.platform===id&&(!b.snapshot||id==='xiaohongshu'))))){
       const controller=new AbortController();
       const covered=request?.sources.every(id=>native.some(b=>b.platform===id));
       const timeout=setTimeout(()=>controller.abort(),covered?2500:12000);
@@ -48,9 +50,9 @@
       }catch{}finally{clearTimeout(timeout);}
     }
     const saved=usable(previous);
-    const current=usable(data);
+    const current=usable(data).filter(b=>publishedSources.includes(b.platform));
     const items=[],boards=[],health={};
-    for(const platform of sources){
+    for(const platform of window.Reader?sources:publishedSources){
       const direct=native.find(b=>b.platform===platform);
       const published=current.find(b=>b.platform===platform);
       const fresh=direct&&(!published||direct.time>=published.time)?direct:published;
@@ -66,7 +68,9 @@
         snapshot,expiresAt:expiresAt(board)};
       for(const {title,rank,url} of board.entries){
         const relative=rank<=size?{place:rank,total:size,basis:`原榜第 ${rank} 名 · 参照前 ${size} 条`}:null;
+        const provider=snapshot?'okdata.online':({twitter:'Trends24',reddit:'Reddit Popular',github:'GitHub Trending',hackernews:'Hacker News'})[platform];
         items.push({
+          author:provider||'',
           title,platform,rank,url,relative,comments:[],timestamp:Date.parse(time)/1000,
           metric:stamp(time),time:(snapshot?'快照':'采集')+' · 北京时间',
         });
@@ -82,7 +86,7 @@
     return {items,updated:stamp(updated),health,offline};
   }
   window.chartApi=async (action,request)=>{
-    if(action==='state')return {prefs:{sources,limit:6}};
+    if(action==='state')return {prefs:{sources:publishedSources,limit:6}};
     if(action==='cached')return refresh(true);
     if(action==='refresh')return refresh(false,request);
   };

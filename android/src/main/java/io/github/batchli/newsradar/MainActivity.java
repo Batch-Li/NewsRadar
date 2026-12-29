@@ -77,7 +77,7 @@ public final class MainActivity extends Activity {
                     }
                     String type = switch (name) {
                         case "index.html" -> "text/html";
-                        case "mobile.js", "charts.js", "phone.js", "app.js" -> "application/javascript";
+                        case "mobile.js", "charts.js", "phone.js", "translate.js", "app.js" -> "application/javascript";
                         case "style.css", "phone.css" -> "text/css";
                         case "icon.svg", "landscape.svg" -> "image/svg+xml";
                         default -> null;
@@ -138,6 +138,14 @@ public final class MainActivity extends Activity {
                             yield true;
                         }
                         case "model" -> store.model(network, args.put("test",true));
+                        case "translate" -> {
+                            var items=args.getJSONArray("items");
+                            int length=0;
+                            for (int i=0;i<items.length();i++) length+=items.getJSONObject(i).getString("text").length();
+                            if (items.length()<1 || items.length()>30 || length>5000)
+                                throw new ReaderStore.Notice("请缩小翻译范围。");
+                            yield store.model(network,args.put("test",false));
+                        }
                         case "charts" -> PublicCharts.load(network, args.getJSONArray("sources"));
                         case "startAnalysis" -> AnalysisService.start(MainActivity.this, args);
                         case "analysis" -> AnalysisService.status();

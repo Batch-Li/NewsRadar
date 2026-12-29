@@ -69,10 +69,14 @@ Android 版可在「设置 → 检查更新」下载新版。打开应用时每�
 
 在「信息源」中管理海外平台、社区和订阅。各平台可单独启用。
 
+桌面版和 Android 版首次启动时，默认开启 X 全球趋势、Reddit 热门帖子、GitHub Trending 和 Hacker News。升级后保留原有订阅。在「信息源」或「订阅」中点击「开启四个热榜」，再保存设置。
+
+点击热榜顶部的翻译图标，可将当前列表的海外标题批量译为中文，随时切回原文。确认后，由已连接的模型翻译所选内容。单条详情也提供 Google 翻译入口，点击后在浏览器打开该标题。
+
 | 平台 | 订阅设置 |
 | --- | --- |
-| X | 按账号或关键词订阅，支持热门回复。使用独立的 Apify Token，按用量计费 |
-| Reddit | 按版块或用户名订阅，支持评论采集 |
+| X | [Trends24](https://trends24.in/) 全球趋势。Android 可订阅 RSS，桌面版可用 Apify 按账号或关键词采集，按用量计费 |
+| Reddit | 热门帖子。自定义版块，桌面版支持用户动态和评论 |
 | GitHub | 指定仓库可跟踪版本发布，留空时读取 Trending |
 | Hacker News | 热门文章和评论 |
 | RSS / Atom | 每行填写一个公开订阅地址 |
@@ -145,6 +149,7 @@ Android 版可在「设置 → 检查更新」下载新版。打开应用时每�
 [完整配置](../configuration.md) · [自定义栏目](../profiles.md) · [投递模板](../configuration.md#webhook-notification) · [第三方许可](../../third_party/licenses/)
 
 <!-- whats-new:start -->
+- **[v0.2.2 — 海外热榜与中文翻译](../../CHANGELOG.md)**
 - **[v0.2.1 — 应用内更新、后台分析与来源刷新](../../CHANGELOG.md)**
 - **[v0.2.0 — 四端安装包与本地速览](../../CHANGELOG.md)**
 - **[v0.1.0 — 五平台热榜与评论采集](../../CHANGELOG.md)**

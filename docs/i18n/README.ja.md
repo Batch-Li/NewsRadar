@@ -1,6 +1,6 @@
 # NewsRadar · 毎日のニュースダイジェスト
 
-[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.2) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
@@ -33,12 +33,12 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 | 環境 | ファイル | インストール方法 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
-| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | APK を開いてインストールします。 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
+| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Android.apk) | APK を開いてインストールします。 |
 
-[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-0.2.2-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
 
 Android 版では「設定 → 更新を確認」（设置 → 检查更新）から最新版を取得できます。起動時にも 1 日 1 回確認します。「下载并安装」をタップし、初回は NewsRadar からのインストールを許可して更新します。購読設定、キー、保存済みのダイジェストは端末に残ります。
 
@@ -85,10 +85,14 @@ Android 版では「設定 → 更新を確認」（设置 → 检查更新）�
 
 [中国向けの設定](../../data/config.cn.json)では、Bilibili の上位 3 本の動画からコメントを各 3 件まで取得します。ほかの 4 サービスでは、ログイン済みのブラウザに [OpenCLI](https://github.com/jackwener/opencli) を接続し、[コマンドライン版の設定](../configuration.md#chinese-social-charts)でコメント取得を有効にします。小紅書の日次ランキングと各サービスの予備データは [China Trends](https://github.com/okdataapi/china-trends) が提供しています。
 
+デスクトップ版と Android 版では、初回起動時から X の世界トレンド、Reddit の人気投稿、GitHub Trending、Hacker News を読めます。アップデート後も購読設定は残ります。「信息源」または「订阅」で「开启四个热榜」を選び、保存します。
+
+翻訳ボタンで確認すると、設定したモデルが一覧の海外見出しを中国語に翻訳します。原文に戻すこともできます。各記事の詳細から Google 翻訳を選ぶと、ブラウザーで見出しを翻訳できます。
+
 | 海外サービスと購読先 | 取得できる内容 |
 | --- | --- |
-| X | アカウントの投稿、キーワード検索、反応の多い返信。取得には別途 Apify トークンを使い、利用量に応じて課金されます。 |
-| Reddit | コミュニティの人気投稿、ユーザーの投稿、コメント |
+| X | [Trends24](https://trends24.in/) の世界トレンド。Android は RSS に対応。デスクトップ版のアカウントとキーワード検索は Apify の従量課金制です。 |
+| Reddit | 人気投稿、指定したコミュニティ。デスクトップ版ではユーザーの投稿とコメントにも対応。 |
 | GitHub | Trending と指定リポジトリのリリース |
 | Hacker News | 人気記事と議論 |
 | RSS / Atom | ブログやニュースサイト。公開フィードの URL を 1 行に 1 件ずつ入力します。 |
@@ -160,6 +164,7 @@ uv run newsradar
 ## 更新履歴
 
 <!-- whats-new:start -->
+- **[v0.2.2 — 海外ランキングと中国語翻訳](../../CHANGELOG.md)**
 - **[v0.2.1 — アプリ内更新、バックグラウンド分析、情報源の更新](../../CHANGELOG.md)**
 - **[v0.2.0 — インストーラーとローカル一覧](../../CHANGELOG.md)**
 - **[v0.1.0 — ランキングとコメント](../../CHANGELOG.md)**

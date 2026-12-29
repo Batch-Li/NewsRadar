@@ -3,7 +3,12 @@ package io.github.batchli.newsradar;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.parser.Parser;
 import java.net.URLEncoder;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
@@ -30,7 +35,11 @@ final class PublicCharts {
         {"zhihu","https://api.zhihu.com/topstory/hot-list?limit=50&reverse_order=0","https://www.zhihu.com/","https://www.zhihu.com/search?type=content&q="},
         {"bilibili","https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all","https://www.bilibili.com/","https://search.bilibili.com/all?keyword="},
         {"douyin","https://www.douyin.com/aweme/v1/web/hot/search/list/?device_platform=webapp&aid=6383","https://www.douyin.com/","https://www.douyin.com/search/"},
-        {"xiaohongshu",null,null,"https://www.xiaohongshu.com/search_result?keyword="}
+        {"xiaohongshu",null,null,"https://www.xiaohongshu.com/search_result?keyword="},
+        {"twitter","https://trends24.in/",null,"https://x.com/search?q="},
+        {"reddit","https://www.reddit.com/r/popular/.rss",null,"https://www.reddit.com/search/?q="},
+        {"github","https://github.com/trending",null,null},
+        {"hackernews","https://news.ycombinator.com/rss",null,null}
     };
 
     static JSONObject load(Network network, JSONArray requested) throws Exception {
@@ -46,6 +55,7 @@ final class PublicCharts {
             if (names.contains("xiaohongshu")) pool.execute(snapshot);
             for (String[] site:SITES) if (site[1]!=null && names.contains(site[0])) {
                 jobs.put(site[0],pool.submit(()->{
+                    if (site[2]==null) return overseas(site[0],network.get(site[1]));
                     JSONObject json=new JSONObject(network.chart(site[1],site[2]));
                     JSONArray rows=switch (site[0]) {
                         case "weibo" -> json.optInt("ok")==1 ? json.getJSONObject("data").getJSONArray("realtime") : null;
@@ -69,16 +79,25 @@ final class PublicCharts {
                     // The reader can still use a recent published chart for this source.
                 }
             }
+            names.remove("github");
+            names.remove("hackernews");
             if (!names.isEmpty()) {
                 if (!names.contains("xiaohongshu")) pool.execute(snapshot);
                 try {
                     JSONArray list=snapshot.get(Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS);
                     for (int i=0; i<list.length(); i++) {
                         JSONObject board=list.optJSONObject(i);
-                        if (board==null || !names.contains(board.optString("id"))) continue;
+                        if (board==null) continue;
+                        String key=switch(board.optString("id")) {
+                            case "x" -> "twitter";
+                            case "reddit-popular" -> "reddit";
+                            case "reddit" -> "";
+                            default -> board.optString("id");
+                        };
+                        if (!names.contains(key)) continue;
                         try {
                             OffsetDateTime stamp=OffsetDateTime.parse(board.getString("fetched_at")).withOffsetSameInstant(BEIJING);
-                            for (String[] site:SITES) if (site[0].equals(board.optString("id"))) {
+                            for (String[] site:SITES) if (site[0].equals(key)) {
                                 JSONObject parsed=parse(site,board.optJSONArray("items"),stamp,true);
                                 if (parsed!=null) boards.put(parsed);
                             }
@@ -97,6 +116,46 @@ final class PublicCharts {
         return new JSONObject().put("updated",FORMAT.format(OffsetDateTime.now(BEIJING))).put("boards",boards);
     }
 
+    // Parse data only. Never load third-party markup or scripts into the app WebView.
+    static JSONObject overseas(String name,String body) throws Exception {
+        boolean xml=name.equals("reddit") || name.equals("hackernews");
+        Document doc=Jsoup.parse(body,"",xml?Parser.xmlParser():Parser.htmlParser());
+        OffsetDateTime at=OffsetDateTime.now(BEIJING);
+        JSONArray rows=new JSONArray();
+        if (name.equals("twitter")) {
+            Element list=doc.selectFirst("ol.trend-card__list");
+            if (list==null || list.previousElementSibling()==null) return null;
+            long seconds=(long)Double.parseDouble(list.previousElementSibling().attr("data-timestamp"));
+            at=Instant.ofEpochSecond(seconds).atOffset(BEIJING);
+            OffsetDateTime now=OffsetDateTime.now(BEIJING);
+            if (at.isBefore(now.minusHours(12)) || at.isAfter(now.plusMinutes(5))) return null;
+            for (Element link:list.select("a.trend-link"))
+                rows.put(new JSONObject().put("title",link.text()));
+        } else if (name.equals("github")) {
+            for (Element repo:doc.select("article.Box-row")) {
+                Element link=repo.selectFirst("h2 a[href]");
+                if (link==null || !link.attr("href").matches("/[a-zA-Z0-9-]+/[a-zA-Z0-9._-]+")) continue;
+                String path=link.attr("href"), desc=repo.select("p").text();
+                rows.put(new JSONObject().put("title",path.substring(1)+(desc.isEmpty()?"":" · "+desc))
+                        .put("url","https://github.com"+path));
+            }
+        } else if (name.equals("reddit")) {
+            for (Element post:doc.select("entry")) {
+                String link=post.select("link[href]").attr("href");
+                if (!link.matches("https://www\\.reddit\\.com/r/\\w+/comments/[A-Za-z0-9]+/[^\\s]*")) continue;
+                rows.put(new JSONObject().put("title",post.select("title").text()).put("url",link));
+            }
+        } else if (name.equals("hackernews")) {
+            for (Element post:doc.select("item")) {
+                String link=post.select("comments").text();
+                if (!link.matches("https://news\\.ycombinator\\.com/item\\?id=\\d+")) continue;
+                rows.put(new JSONObject().put("title",post.select("title").text()).put("url",link));
+            }
+        }
+        for (String[] site:SITES) if (site[0].equals(name)) return parse(site,rows,at,false);
+        return null;
+    }
+
     private static JSONObject parse(String[] site, JSONArray rows, OffsetDateTime at, boolean snapshot) throws Exception {
         if (rows==null) return null;
         JSONArray entries=new JSONArray();
@@ -108,8 +167,14 @@ final class PublicCharts {
             int rank=i+1;
             if (snapshot) {
                 title=row.optString("zh","");
+                if (site[0].equals("twitter") || site[0].equals("reddit")) title=row.optString("en",title);
                 rank=row.optInt("rank",-1);
             } else switch (site[0]) {
+                case "twitter" -> title=row.optString("title","");
+                case "github","reddit","hackernews" -> {
+                    title=row.optString("title","");
+                    url=row.getString("url");
+                }
                 case "weibo" -> {
                     if (row.optInt("is_ad")==1) continue;
                     title=row.optString("note","");
@@ -138,7 +203,7 @@ final class PublicCharts {
             }
             title=title.replaceAll("\\s+"," ").trim();
             if (rank<1 || title.isEmpty() || title.equals("null") || title.length()>500) continue;
-            if (url==null) url=site[3]+URLEncoder.encode(title,"UTF-8").replace("+","%20");
+            if (url==null) url=site[3]+URLEncoder.encode(title.replaceFirst("…$",""),"UTF-8").replace("+","%20");
             if (seen.add(url)) entries.put(new JSONObject().put("title",title).put("url",url).put("rank",rank));
         }
         if (entries.length()==0) return null;

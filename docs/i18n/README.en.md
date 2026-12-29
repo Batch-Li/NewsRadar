@@ -1,6 +1,6 @@
 # NewsRadar · A personal news digest
 
-[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1) · [Configuration](../configuration.md)
+[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.2) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · **English** · [日本語](README.ja.md) · [Français](README.fr.md)
 
@@ -33,12 +33,12 @@ For public charts, NewsRadar uses the first 50 positions or the full chart if sh
 
 | Platform | File | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
-| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
-| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
-| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | Open the APK to install. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
+| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
+| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
+| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Android.apk) | Open the APK to install. |
 
-[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
+[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-0.2.2-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
 
 On Android, open **Settings → Check for updates** (设置 → 检查更新). The app also checks once a day when opened. Tap **Download and install** (下载并安装), allow installs from NewsRadar when prompted, then confirm the update. Your subscriptions, keys and saved digests stay on the device.
 
@@ -85,10 +85,14 @@ Choose **Sources** (信息源) in the sidebar to manage subscriptions. Select a 
 
 The [China preset](../../data/config.cn.json) samples up to three comments on each of the first three Bilibili videos. For the other four platforms, connect [OpenCLI](https://github.com/jackwener/opencli) to a signed-in browser and [enable comments in the CLI configuration](../configuration.md#chinese-social-charts). [China Trends](https://github.com/okdataapi/china-trends) supplies the daily Xiaohongshu chart and backup charts for the other platforms.
 
+Desktop and Android start with X worldwide trends, Reddit Popular, GitHub Trending and Hacker News enabled. Upgrades keep your subscriptions. Choose **开启四个热榜** in Sources and save to enable all four public charts.
+
+The translation button sends the listed international headlines to your configured model after confirmation. Switch back to the originals at any time. For a single headline, select Google Translate in the story details to open it in your browser.
+
 | International sources | Subscriptions |
 | --- | --- |
-| X | Accounts, keywords and popular replies. Collection uses a separate Apify token and is billed by Apify. |
-| Reddit | Subreddits, users and comments |
+| X | Worldwide trends from [Trends24](https://trends24.in/). Android supports custom RSS. Desktop account and keyword searches use a paid Apify token. |
+| Reddit | Popular posts and custom communities. Desktop also supports users and comments. |
 | GitHub | Trending repositories and releases |
 | Hacker News | Top stories and discussions |
 | RSS and Atom | Blogs and publications, one public feed URL per line |
@@ -160,6 +164,7 @@ The English edition is saved to `data/summaries/newsradar-YYYY-MM-DD-en.md`. Run
 ## Changelog
 
 <!-- whats-new:start -->
+- **[v0.2.2 — Global charts and Chinese translation](../../CHANGELOG.md)**
 - **[v0.2.1 — In-app updates, background analysis and source refresh](../../CHANGELOG.md)**
 - **[v0.2.0 — Installers and local overview](../../CHANGELOG.md)**
 - **[v0.1.0 — Five social charts and comment previews](../../CHANGELOG.md)**

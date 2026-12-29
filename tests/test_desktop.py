@@ -29,13 +29,15 @@ class MemoryVault:
 @pytest.mark.parametrize("take,limit", [(10, 3), (30, 6), (50, 12), (37, 17)])
 def test_volume_settings(tmp_path, take, limit):
     from desktop.preferences import ROOT
+    from desktop.sources import CHARTS, PUBLIC_FEEDS
     from src.models import Config
 
     default = Preferences()
     assert (default.take, default.limit) == (30, 6)
     preset = Config.model_validate_json((ROOT / "data/config.cn.json").read_text())
-    assert all(getattr(preset.sources, name).fetch_limit == default.take for name in default.sources)
-    assert all(preset.digest.category_groups[name].limit == default.limit for name in default.sources)
+    assert default.sources == CHARTS + PUBLIC_FEEDS
+    assert all(getattr(preset.sources, name).fetch_limit == default.take for name in CHARTS)
+    assert all(preset.digest.category_groups[name].limit == default.limit for name in CHARTS)
 
     ui = Desktop(tmp_path, MemoryVault())
     prefs = Preferences(sources=["weibo", "reddit"], take=take, limit=limit, threshold=7)
@@ -51,7 +53,7 @@ def test_sources_and_secrets(tmp_path):
     ui = Desktop(tmp_path, MemoryVault())
     settings = Preferences(
         endpoint="https://example.org/v1/chat/completions", model="private-model",
-        sources=PLATFORMS, xUsers="sample", telegram="example", webhook=True,
+        sources=PLATFORMS, xUsers="sample", reddit="technology", telegram="example", webhook=True,
         email=True, sender="sender@example.org", recipient="reader@example.org",
     )
     cfg = settings.pipeline(deliver=True)
@@ -72,6 +74,22 @@ def test_sources_and_secrets(tmp_path):
     assert not changed["value"]["stored"]["key"]
     assert not ui.invoke("read", {"id":"../settings.json"})["ok"]
     assert not ui.invoke("generate")["ok"]
+
+
+def test_public_feed_switch_keeps_custom_targets_without_enabling_paid_sources(tmp_path):
+    from desktop.sources import PUBLIC_FEEDS
+    ui = Desktop(tmp_path, MemoryVault())
+    prefs = Preferences(sources=PUBLIC_FEEDS, xUsers="saved", xReplies=True, reddit="technology",
+                        github="saved/repo", publicFeeds=PUBLIC_FEEDS)
+    saved = ui.invoke("save", {"prefs": prefs.model_dump()})
+    assert saved["ok"]
+    config = Preferences.model_validate(saved["value"]["prefs"]).pipeline().sources
+    assert set(config.enabled_target_counts()) == set(PUBLIC_FEEDS)
+    assert config.twitter.mode == "trends" and config.twitter.users == [] and not config.twitter.fetch_reply_text
+    assert config.reddit.public_hot and config.github[0].type == "trending" and config.hackernews.front_page
+    prefs.publicFeeds = []
+    assert prefs.pipeline().sources.twitter.users == ["saved"]
+    assert not ui.invoke("save", {"prefs": prefs.model_dump()})["ok"]
 
 
 def test_desktop_generation_and_delivery(tmp_path, monkeypatch):
@@ -206,3 +224,28 @@ def test_relative_positions_use_native_depth_peers_and_unique_posts(tmp_path):
     )
     result = relative_positions([chart], path, now=now)[chart.id]
     assert (result["place"], result["total"]) == (3, 50)
+
+
+def test_translation_only_uses_saved_model_after_explicit_action(tmp_path, monkeypatch):
+    calls = []
+
+    class Client:
+        def __init__(self, config, api_key):
+            assert api_key == "test-only"
+            self.client = self
+
+        async def complete(self, system, user, max_tokens):
+            calls.append(json.loads(user))
+            return '{"items":[{"id":0,"text":"世界"}]}'
+
+        async def close(self):
+            pass
+
+    monkeypatch.setattr("desktop.app.OpenAIClient", Client)
+    app = Desktop(tmp_path, MemoryVault())
+    request = {"instruction": "Translate", "items": [{"id": 0, "text": "World"}]}
+    assert not app.invoke("translate", request)["ok"]
+    assert app.invoke("save", {"prefs": Preferences().model_dump(), "secrets": {"key": "test-only"}})["ok"]
+    assert not calls
+    assert "世界" in app.invoke("translate", request)["value"]
+    assert calls == [request["items"]]

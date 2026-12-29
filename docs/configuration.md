@@ -629,7 +629,7 @@ If Telegram returns a landing page, as it does for public groups, NewsRadar repo
 
 ### Twitter
 
-Both modes fetch user timelines. Only Apify supports keyword searches and fetching reply text.
+Set `mode` to `trends` to read the public worldwide chart from [Trends24](https://trends24.in/) without an account or token. Apify and Playwright support timelines. Apify also supports keyword searches and reply text.
 
 - **Apify** (default): requires an [Apify](https://apify.com) account. Set `APIFY_TOKEN` in your `.env` file. Usage counts against your Apify credits.
 - **Playwright** (`"mode": "playwright"`): requires a logged-in X account, but no Apify account or fees. See the [Twitter / X Cookie Guide](twitter-cookies.md). The defaults for `cookie_dir` and `cookie_file_pattern` are `data` and `x_cookies_*.json`, respectively.

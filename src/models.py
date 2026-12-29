@@ -367,6 +367,7 @@ class HackerNewsConfig(BaseModel):
     """Hacker News configuration."""
 
     enabled: bool = True
+    front_page: bool = False
     fetch_top_stories: int = Field(default=30, ge=0)
     min_score: int = 100
     category: Optional[str] = None
@@ -455,6 +456,7 @@ class RedditConfig(BaseModel):
     """Reddit source configuration."""
 
     enabled: bool = True
+    public_hot: bool = False
     subreddits: List[RedditSubredditConfig] = Field(default_factory=list)
     users: List[RedditUserConfig] = Field(default_factory=list)
     fetch_comments: int = 5  # top comments per post, 0 to disable
@@ -626,7 +628,7 @@ class MastodonConfig(BaseModel):
 class TwitterConfig(BaseModel):
     """Twitter source configuration.
 
-    Two modes are supported:
+    - "trends": read the public global chart without account credentials
     - "apify": Use Apify scweet actor (requires APIFY_TOKEN, more reliable)
     - "playwright": Use Playwright + browser cookies (free, no token needed)
 
@@ -634,7 +636,7 @@ class TwitterConfig(BaseModel):
     """
 
     enabled: bool = True
-    mode: Literal["apify", "playwright"] = "apify"
+    mode: Literal["apify", "playwright", "trends"] = "apify"
     users: List[str] = Field(default_factory=list)
     keywords: List[str] = Field(default_factory=list)
     fetch_limit: int = 10
@@ -794,7 +796,7 @@ class SourcesConfig(BaseModel):
             elif source is None or not source.enabled:
                 continue
             elif isinstance(source, TwitterConfig):
-                count = sum(bool(value.strip()) for value in (*source.users, *source.keywords))
+                count = 1 if source.mode == "trends" else sum(bool(value.strip()) for value in (*source.users, *source.keywords))
             elif isinstance(source, OpenBBConfig):
                 count = sum(w.enabled and bool(w.symbols) for w in source.watchlists)
             elif isinstance(source, (GDELTConfig, GoogleNewsConfig)):

@@ -10,7 +10,7 @@ function board(title, stamp=time) {
   return {platform:'weibo', time:stamp, size:50, snapshot:false,
     entries:[{rank:1, title, url:'https://s.weibo.com/weibo?q=news'}]};
 }
-function reader(sources=['weibo']) {
+function reader(sources=['weibo'],prefs={}) {
   let now=Date.parse(time), payload, live, feed;
   const storage=new Map(), calls=[];
   const window={Reader:{
@@ -18,7 +18,7 @@ function reader(sources=['weibo']) {
       const data=JSON.parse(json);
       calls.push({action,data});
       let value;
-      if(action==='state')value={prefs:{sources},history:[],stored:{key:true}};
+      if(action==='state')value={prefs:{sources,...prefs},history:[],stored:{key:true}};
       else if(action==='charts')value=live;
       else if(action==='feed'&&feed)value=feed;
       else if(action==='feed')return window.readerReply(id,{error:'offline'});
@@ -51,19 +51,40 @@ function reader(sources=['weibo']) {
 }
 
 test('RSS refresh retains the last successful fetch time during an outage and respects expiry',async()=>{
-  const r=reader(['hackernews']);
+  const r=reader(['rss']);
   await r.mobile('state');
   r.feed('订阅标题');
   const initial=await r.mobile('initial');
-  assert.equal(initial.health.hackernews.status,'direct');
+  assert.equal(initial.health.rss.status,'direct');
   r.advance(1);
   r.feed(null);
   const local=await r.mobile('refresh');
   assert.equal(local.items[0].title,'订阅标题');
   assert.equal(local.offline,true);
-  assert.equal(local.health.hackernews.preciseTime,'12-29 18:00:00');
+  assert.equal(local.health.rss.preciseTime,'12-29 18:00:00');
   r.advance(12*60);
   await assert.rejects(r.mobile('refresh'),/未获取到榜单/);
+});
+
+test('Public overseas charts need no subscription URLs and never use stored custom targets',async()=>{
+  const hosts={twitter:'x.com',reddit:'www.reddit.com',github:'github.com',hackernews:'news.ycombinator.com'};
+  const names=Object.keys(hosts);
+  const r=reader(names,{publicFeeds:names,xFeed:'https://example.org/private',github:'sample/project'});
+  r.direct(...names.map(platform=>({...board(''),platform,entries:[{title:platform,rank:1,url:'https://'+hosts[platform]+'/topic'}]})));
+  await r.mobile('state');
+  const data=await r.mobile('refresh');
+  assert.deepEqual(Array.from(data.items,i=>i.platform),names);
+  assert.equal(r.calls.some(c=>c.action==='feed'),false);
+  assert.equal(JSON.stringify(r.calls).includes('private'),false);
+});
+
+test('Existing custom X and GitHub subscriptions stay on their own feeds',async()=>{
+  const r=reader(['twitter','github'],{xFeed:'https://example.org/feed',github:'sample/project'});
+  r.feed('更新');
+  await r.mobile('state');
+  await r.mobile('refresh');
+  assert.deepEqual(r.calls.filter(c=>c.action==='feed').map(c=>c.data.url),
+    ['https://example.org/feed','https://github.com/sample/project/releases.atom']);
 });
 
 test('An older response cannot replace a newer cached board or extend its expiry',async()=>{
@@ -125,4 +146,27 @@ test('Android refreshes the digest input and requests delivery only when selecte
   r.serve();
   await assert.rejects(r.mobile('generate',{deliver:true}),/未获取到榜单/);
   assert.equal(r.calls.filter(c=>c.action==='startAnalysis').length,2);
+});
+
+test('Manually translated text maps by ID, reuses translations and never includes URLs or credentials',async()=>{
+  const window={};
+  vm.runInNewContext(fs.readFileSync('desktop/ui/translate.js','utf8'),{window});
+  const reader=window.newsTranslations();
+  const original=['World','Hello','World'];
+  const request=async data=>{
+    assert.equal(data.items.length,2);
+    assert.deepEqual(Object.keys(data.items[0]),['id','text']);
+    return JSON.stringify({items:[{id:1,text:'你好'},{id:0,text:'世界'}]});
+  };
+  await reader.translate(reader.batches(original),request);
+  assert.equal(reader.read('World'),'世界');
+  assert.equal(reader.read('Hello'),'你好');
+  assert.equal(reader.batches(original).length,0);
+  assert.equal(original[0],'World');
+  reader.clear();
+  await assert.rejects(reader.translate(reader.batches(original),async()=>JSON.stringify({
+    items:[{id:0,text:'误译'},{id:0,text:'重复'}]
+  })),/保留原文/);
+  assert.equal(reader.read('World'),undefined);
+  assert.equal(reader.batches(Array.from({length:65},(_,i)=>String(i))).length,3);
 });

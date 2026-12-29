@@ -143,16 +143,19 @@ class TrendSnapshots:
         }
 
     async def get(self, source: SourceType) -> tuple[list, datetime]:
+        return await self.get_board(source.value, 48 if source == SourceType.XIAOHONGSHU else 12)
+
+    async def get_board(self, name: str, hours: int) -> tuple[list, datetime]:
         if self._task is None:
             self._task = asyncio.create_task(self._download())
-        board = (await self._task).get(source.value)
+        board = (await self._task).get(name)
         if not board or not isinstance(board.get("items"), list):
-            raise ValueError(f"Missing {source.value} board on okdata.online")
+            raise ValueError(f"Missing {name} board on okdata.online")
         stamp = datetime.fromisoformat(_text(board.get("fetched_at")))
         if stamp.tzinfo is None:
             raise ValueError("Snapshot timestamp has no time zone")
         age = datetime.now(timezone.utc) - stamp
-        max_age = timedelta(hours=48 if source == SourceType.XIAOHONGSHU else 12)
+        max_age = timedelta(hours=hours)
         if age < -timedelta(minutes=5) or age > max_age:
             raise ValueError(f"Outdated or future snapshot ({stamp.isoformat()})")
         return board["items"], stamp.astimezone(BEIJING)

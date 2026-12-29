@@ -122,7 +122,7 @@ def bundle():
             "--hidden-import", "qrcode.image.svg", "--hidden-import", "keyring.backends.null",
             "--exclude-module", "pytest", "--exclude-module", "tkinter",
         ]
-        for asset in ["index.html", "style.css", "app.js", "landscape.svg", "icon.svg"]:
+        for asset in ["index.html", "style.css", "translate.js", "app.js", "landscape.svg", "icon.svg"]:
             flags.extend(["--add-data", f"{UI / asset}:desktop/ui"])
         if windows:
             flags.extend(["--hidden-import", "webview.platforms.edgechromium", "--hidden-import", "webview.platforms.winforms",

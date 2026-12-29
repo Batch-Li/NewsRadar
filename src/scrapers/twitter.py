@@ -34,7 +34,7 @@ async def expand_twitter_discussions(
     log: Callable[[str], None] | None = None,
 ) -> list[ContentItem]:
     """Fetch replies in rank order and return only tweets with new comments."""
-    if not config or not config.enabled or not config.fetch_reply_text:
+    if not config or not config.enabled or config.mode == "trends" or not config.fetch_reply_text:
         return []
 
     tweets = [item for item in items if item.source_type == SourceType.TWITTER]

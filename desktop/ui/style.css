@@ -113,6 +113,10 @@ input[type=checkbox]:checked::after{transform:translateX(16px)}
 .feed:has(input[role=switch]:first-of-type:checked) .sub{display:block}
 .feed:has(>.toggle>input:not(:checked)) .sub{display:none}
 .sub small{display:block;padding:6px 18px 12px}
+.feed .sub:empty,.feed .customSource[hidden]{display:none}
+.international{display:flex;align-items:center;justify-content:space-between}
+.international button.text{font-size:14px;font-weight:500;min-height:40px}
+button.language[aria-pressed=true]{color:var(--blue);background:#e8f2ff;border-radius:12px}
 .issue{width:100%;text-align:left;padding:18px}
 .issue>span{flex:1;font-size:15px;font-weight:550;white-space:normal}
 .readingtop{margin-bottom:22px}

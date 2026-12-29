@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import json
 import logging
 import os
 import re
@@ -42,8 +43,8 @@ UI = Path(__file__).parent / "ui"
 
 def document() -> str:
     html = (UI / "index.html").read_text(encoding="utf-8")
-    for marker, name in (("STYLE", "style.css"), ("SCRIPT", "app.js")):
-        html = html.replace(f"/*{marker}*/", (UI / name).read_text(encoding="utf-8"))
+    scripts = "\n".join((UI / name).read_text(encoding="utf-8") for name in ("translate.js", "app.js"))
+    html = html.replace("/*STYLE*/", (UI / "style.css").read_text(encoding="utf-8")).replace("/*SCRIPT*/", scripts)
     for asset in ("landscape.svg", "icon.svg"):
         art = base64.b64encode((UI / asset).read_bytes()).decode()
         html = html.replace(asset, "data:image/svg+xml;base64," + art)
@@ -103,11 +104,16 @@ class DesktopStorage(StorageManager):
 def chart_row(item):
     meta = item.metadata
     detail = item.content or ""
+    title = item.title
+    if meta.get("trending_period"):
+        description = next((line[13:] for line in detail.splitlines() if line.startswith("Description: ")), "")
+        if description:
+            title += " · " + description[:400]
     if "trend_rank" in meta:
         detail = detail.partition("\n")[2]
     metric = meta.get("trend_metric") or meta.get("feed_name") or ""
     source = ""
-    if item.source_type.value in METRICS:
+    if item.source_type.value in METRICS and "trend_rank" not in meta:
         field, count, unit = METRICS[item.source_type.value]
         prefix = "r/" if field == "subreddit" else "@"
         source = prefix + str(meta.get(field) or item.author or "")
@@ -115,7 +121,7 @@ def chart_row(item):
     elif meta.get("score") is not None:
         metric = str(meta["score"]) + " 分"
     return {
-        "platform": item.source_type.value, "title": item.title, "url": str(item.url),
+        "platform": item.source_type.value, "title": title, "url": str(item.url),
         "rank": meta.get("trend_rank", meta.get("chart_rank")),
         "timestamp": item.published_at.timestamp(), "metric": str(metric),
         "time": item.published_at.strftime("%m 月 %d 日 %H:%M"),
@@ -260,7 +266,7 @@ class Desktop:
                 self._settings.save(data["prefs"], data.get("secrets", {}))
                 self._cache = None
                 return self._state()
-            if action in ("refresh", "generate", "test", "connect"):
+            if action in ("refresh", "generate", "test", "connect", "translate"):
                 return asyncio.run(self._run(action, data))
             raise Notice("未知操作")
         finally:
@@ -274,6 +280,20 @@ class Desktop:
         settings, prefs = self._settings, self._settings.prefs
         if action == "connect":
             return await self._login()
+        if action == "translate":
+            items = data.get("items", [])
+            if not 1 <= len(items) <= 30 or sum(len(i["text"]) for i in items) > 5000:
+                raise Notice("请缩小翻译范围。")
+            key = settings.read(prefs, "key")
+            if not key:
+                raise Notice("请先连接模型。")
+            client = OpenAIClient(prefs.pipeline().ai, api_key=key)
+            try:
+                return await asyncio.wait_for(client.complete(
+                    data["instruction"], json.dumps(items, ensure_ascii=False), max_tokens=4096
+                ), timeout=90)
+            finally:
+                await client.client.close()
         if action == "test":
             check = Preferences.model_validate(data["prefs"])
             key = data.get("key", "").strip() or settings.read(check, "key")

@@ -11,7 +11,7 @@ def shared = layout.buildDirectory.dir("generated/newsradar")
 tasks.register("prepareReader", Sync) {
     into shared
     from("../desktop/ui") {
-        include "app.js", "charts.js", "style.css", "landscape.svg", "icon.svg"
+        include "app.js", "charts.js", "translate.js", "style.css", "landscape.svg", "icon.svg"
         into "assets"
     }
     from("../desktop/icon.png") {
@@ -43,6 +43,7 @@ android {
 
 dependencies {
     implementation 'androidx.core:core:1.13.1'
+    implementation 'org.jsoup:jsoup:1.21.2'
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.json:json:20240303'
 }

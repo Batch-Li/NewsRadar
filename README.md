@@ -1,6 +1,6 @@
 # NewsRadar · 全网热点观察站
 
-[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1)　·　[中文指南](docs/i18n/README.zh.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.2)　·　[中文指南](docs/i18n/README.zh.md)
 
 **简体中文** · [English](docs/i18n/README.en.md) · [日本語](docs/i18n/README.ja.md) · [Français](docs/i18n/README.fr.md)
 
@@ -35,12 +35,12 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
-| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | 打开 APK 安装 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
+| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Android.apk) | 打开 APK 安装 |
 
-[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
+[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-0.2.2-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
 
 Android 版可在「设置 → 检查更新」下载新版。打开应用时每天自动检查一次。首次更新时，按系统提示允许 NewsRadar 安装应用，再确认安装。原有订阅、密钥和简报保留在手机上。
 
@@ -91,10 +91,14 @@ Android 版可在「设置 → 检查更新」下载新版。打开应用时每�
 
 国内配置默认取 B 站前三个视频的评论，每个视频摘选三条。其余四个平台可在[命令行配置](docs/i18n/README.zh.md#评论采集)中启用 [OpenCLI](https://github.com/jackwener/opencli)。小红书日榜和其他平台的备用榜单来自 [China Trends](https://github.com/okdataapi/china-trends)。
 
+桌面版和 Android 版首次启动时，默认开启 X 全球趋势、Reddit 热门帖子、GitHub Trending 和 Hacker News。升级后保留原有订阅。在「信息源」或「订阅」中点击「开启四个热榜」，再保存设置。
+
+点击热榜顶部的翻译图标，可将当前列表的海外标题批量译为中文，随时切回原文。确认后，由已连接的模型翻译所选内容。单条详情也提供 Google 翻译入口，点击后在浏览器打开该标题。
+
 | 海外平台与订阅 | 订阅内容 |
 | --- | --- |
-| X | 账号动态、关键词、热门回复。采集使用独立的 Apify Token |
-| Reddit | 版块热帖、用户发帖和评论 |
+| X | [Trends24](https://trends24.in/) 全球趋势。Android 可订阅 RSS，桌面版可用 Apify 按账号或关键词采集，按用量计费 |
+| Reddit | 热门帖子。自定义版块，桌面版支持用户动态和评论 |
 | GitHub | Trending 热门项目、指定仓库的新版本 |
 | Hacker News | 热门文章和开发者讨论 |
 | RSS / Atom | 博客、专栏和网站更新 |
@@ -184,6 +188,7 @@ uv run newsradar
 ## 版本记录
 
 <!-- whats-new:start -->
+- **[v0.2.2 — 海外热榜与中文翻译](CHANGELOG.md)**
 - **[v0.2.1 — 应用内更新、后台分析与来源刷新](CHANGELOG.md)**
 - **[v0.2.0 — 四端安装包与本地速览](CHANGELOG.md)**
 - **[v0.1.0 — 五平台热榜与评论采集](CHANGELOG.md)**

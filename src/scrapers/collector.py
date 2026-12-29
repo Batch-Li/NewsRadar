@@ -21,6 +21,7 @@ from .google_news import GoogleNewsScraper
 from .hackernews import HackerNewsScraper
 from .mastodon import MastodonScraper
 from .openbb import OpenBBScraper
+from .public_feeds import PublicFeedScraper
 from .reddit import RedditScraper
 from .rss import RSSScraper
 from .telegram import TelegramScraper
@@ -153,16 +154,22 @@ class SourceCollector:
             match name:
                 case SourceType.GITHUB:
                     yield "GitHub", GitHubScraper(source, client)
+                case SourceType.HACKERNEWS if source.front_page:
+                    yield "Hacker News", PublicFeedScraper(SourceType.HACKERNEWS, source, client, snapshots)
                 case SourceType.HACKERNEWS:
                     yield "Hacker News", HackerNewsScraper(source, client)
                 case SourceType.RSS:
                     yield "RSS Feeds", RSSScraper(source, client, ExtractorRegistry(self.config.extractors))
+                case SourceType.REDDIT if source.public_hot:
+                    yield "Reddit", PublicFeedScraper(SourceType.REDDIT, source, client, snapshots)
                 case SourceType.REDDIT:
                     yield "Reddit", RedditScraper(source, client)
                 case SourceType.TELEGRAM:
                     yield "Telegram", TelegramScraper(source, client)
                 case SourceType.TWITTER:
-                    if source.mode == "playwright":
+                    if source.mode == "trends":
+                        yield "X", PublicFeedScraper(SourceType.TWITTER, source, client, snapshots)
+                    elif source.mode == "playwright":
                         yield "Twitter", TwitterPlaywrightScraper(source)
                     else:
                         yield "Twitter", TwitterScraper(source, client)

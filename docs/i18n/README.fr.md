@@ -1,6 +1,6 @@
 # NewsRadar · Votre revue de presse quotidienne
 
-[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1) · [Configuration](../configuration.md)
+[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.2) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **Français**
 
@@ -35,12 +35,12 @@ L’application conserve 30 jours de relevés locaux et regroupe les publication
 
 | Plateforme | Fichier | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
-| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
-| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
-| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | Ouvrez le fichier APK. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
+| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
+| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
+| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-Android.apk) | Ouvrez le fichier APK. |
 
-[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
+[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/NewsRadar-0.2.2-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.2/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
 
 Sur Android, ouvrez **Réglages → Rechercher une mise à jour** (设置 → 检查更新). L’application vérifie aussi les nouveautés une fois par jour à l’ouverture. Touchez **Télécharger et installer** (下载并安装), autorisez les installations depuis NewsRadar à la première demande, puis confirmez. Vos abonnements, clés et revues restent sur le téléphone.
 
@@ -87,10 +87,14 @@ Gérez vos abonnements dans **Sources** (信息源). Cliquez sur le nom d’une 
 
 La [configuration pour la Chine](../../data/config.cn.json) reprend jusqu’à trois commentaires pour chacune des trois premières vidéos de Bilibili. Pour les quatre autres plateformes, reliez [OpenCLI](https://github.com/jackwener/opencli) à un navigateur où votre session est ouverte et [activez les commentaires](../configuration.md#chinese-social-charts). [China Trends](https://github.com/okdataapi/china-trends) fournit le classement quotidien de Xiaohongshu et les classements de secours des autres plateformes.
 
+Sur ordinateur et Android, les tendances mondiales de X, Reddit Popular, GitHub Trending et Hacker News sont activés dès la première ouverture. La mise à jour conserve les abonnements. Pour activer les quatre classements, sélectionnez **开启四个热榜** dans les sources et enregistrez.
+
+Le bouton de traduction permet de traduire les titres internationaux en chinois avec le modèle configuré, après confirmation. Vous pouvez revenir aux originaux. Dans la fiche d’un titre, Google Traduction ouvre ce titre dans le navigateur.
+
 | Autres sources | Abonnements |
 | --- | --- |
-| X | Comptes, mots-clés et réponses populaires. La collecte utilise un jeton Apify distinct et la facturation dépend du volume traité. |
-| Reddit | Forums, comptes et commentaires |
+| X | Tendances mondiales via [Trends24](https://trends24.in/). Flux RSS sur Android. Sur ordinateur, les recherches par compte et par mot-clé sont facturées par Apify. |
+| Reddit | Publications populaires et communautés. Sur ordinateur, comptes et commentaires. |
 | GitHub | Dépôts populaires et nouvelles versions |
 | Hacker News | Articles populaires et discussions |
 | RSS et Atom | Blogs et publications, une adresse de flux public par ligne |
@@ -162,6 +166,7 @@ Vous trouverez l’édition française dans `data/summaries/newsradar-YYYY-MM-DD
 ## Historique
 
 <!-- whats-new:start -->
+- **[v0.2.2 — Classements internationaux et traduction en chinois](../../CHANGELOG.md)**
 - **[v0.2.1 — Mise à jour intégrée, analyse en arrière-plan et actualisation des sources](../../CHANGELOG.md)**
 - **[v0.2.0 — Programmes d’installation et aperçu local](../../CHANGELOG.md)**
 - **[v0.1.0 — Tendances et commentaires](../../CHANGELOG.md)**

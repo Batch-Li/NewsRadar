@@ -1,6 +1,6 @@
 [project]
 name = "newsradar"
-version = "0.2.1"
+version = "0.2.2"
 authors = [{name = "Batch-Li"}]
 description = "Personal news radar for Chinese social charts, community discussions and multilingual briefings"
 readme = "README.md"
