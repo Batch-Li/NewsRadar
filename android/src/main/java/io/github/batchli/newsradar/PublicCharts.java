@@ -57,6 +57,16 @@ final class PublicCharts {
         return text.codePointCount(0,text.length())<=360?text:text.substring(0,text.offsetByCodePoints(0,360));
     }
 
+    static String summary(String title,String raw) {
+        String text=excerpt(raw);
+        if (text.startsWith(title)) text=text.substring(title.length()).replaceFirst("^[ ：:，,。.!！?？·—-]+","");
+        if (text.length()<8 || title.contains(text)) return "";
+        if (text.codePointCount(0,text.length())<=120) return text;
+        int end=text.offsetByCodePoints(0,119);
+        int cut=Math.max(text.lastIndexOf('。',end),Math.max(text.lastIndexOf('！',end),text.lastIndexOf('？',end)));
+        return cut>=end/2?text.substring(0,cut+1):text.substring(0,end).trim()+"…";
+    }
+
     static JSONObject load(Network network, JSONArray requested) throws Exception {
         Set<String> names=new HashSet<>();
         for (int i=0; i<requested.length(); i++) names.add(requested.getString(i));
@@ -212,6 +222,7 @@ final class PublicCharts {
                     if (!row.optString("bvid").matches("BV[0-9A-Za-z]+")) continue;
                     title=row.optString("title","");
                     detail=row.optString("desc","");
+                    if (detail.isEmpty()) detail=row.optString("dynamic","");
                     url="https://www.bilibili.com/video/"+row.optString("bvid");
                 }
                 case "douyin" -> {
@@ -227,6 +238,9 @@ final class PublicCharts {
             if (url==null) url=site[3]+URLEncoder.encode(title.replaceFirst("…$",""),"UTF-8").replace("+","%20");
             if (seen.add(url)) {
                 JSONObject entry=new JSONObject().put("title",title).put("url",url).put("rank",rank);
+                for (String field:new String[]{"desc","summary","description"}) {
+                    if (detail.isEmpty() && row.opt(field) instanceof String) detail=row.getString(field);
+                }
                 String text=excerpt(detail);
                 if (!text.isEmpty()&&!title.contains(text)) entry.put("detail",text);
                 entries.put(entry);

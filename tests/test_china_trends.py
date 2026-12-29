@@ -57,7 +57,7 @@ def test_public_pages_export_only_chart_fields():
     def handler(request):
         if request.url.host == "api.bilibili.com":
             return httpx.Response(200, json={"code": 0, "data": {"list": [
-                {"bvid": "BV1ABC", "title": "标题", "desc": "正文", "owner": {"name": "作者"}},
+                {"bvid": "BV1ABC", "title": "标题", "desc": "<script>secret()</script>本周增加晚间讲解场次。 https://example.org/private", "owner": {"name": "作者"}},
             ]}})
         if str(request.url) == OKDATA_URL:
             return httpx.Response(200, json={"boards": [_board("xiaohongshu", 24)]})
@@ -74,8 +74,9 @@ def test_public_pages_export_only_chart_fields():
     assert snapshot["time"] < direct["time"]
     for board in data["boards"]:
         assert set(board) == {"platform", "time", "size", "snapshot", "entries"}
-        assert all(set(entry) == {"title", "rank", "url"} for entry in board["entries"])
-    assert direct["entries"] == [{"title": "标题", "rank": 1, "url": "https://www.bilibili.com/video/BV1ABC"}]
+        assert all(set(entry) <= {"title", "rank", "url", "detail"} for entry in board["entries"])
+    assert direct["entries"] == [{"title": "标题", "rank": 1, "url": "https://www.bilibili.com/video/BV1ABC",
+                                  "detail": "本周增加晚间讲解场次。"}]
 
 
 def test_chart_items_and_chinese_digest(monkeypatch, tmp_path):
@@ -182,3 +183,16 @@ def test_preview_filters_non_chart_sources_and_does_not_use_ai(monkeypatch, tmp_
     trends.main()
     assert requests == [OKDATA_URL]
     assert "小红书热点日榜" in capsys.readouterr().out
+
+def test_cctv_search_discards_tracking_and_malformed_results():
+    from desktop.news_search import parse_results
+
+    html = """<div class="tright"><span lanmu3="web_normal" lanmu1="https://news.cctv.com/2026/12/29/ARTI1.shtml">
+        <a href="/redirect?private">航<font>天</font>报道</a></span><p class="bre">航天报道：研究人员发布了新的测量结果。</p>
+        <span class="tim">发布时间：2026-12-29 10:00:00</span></div>"""
+    rows = parse_results(html + html.replace("news.cctv.com", "news.cctv.com.invalid"))
+    assert rows == [dict(title="航天报道", url="https://news.cctv.com/2026/12/29/ARTI1.shtml",
+                         detail="研究人员发布了新的测量结果。", published="2026-12-29 10:00:00")]
+    assert not parse_results("没有找到相关网页")
+    with pytest.raises(ValueError):
+        parse_results("<html>unavailable</html>")

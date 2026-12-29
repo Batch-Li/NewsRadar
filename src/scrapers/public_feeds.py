@@ -12,6 +12,7 @@ import httpx
 
 from ..models import ContentItem, SourceType
 from .base import BaseScraper, FetchResult
+from .excerpts import excerpt
 from .china_trends import BEIJING, USER_AGENT, TrendSnapshots
 
 URLS = {
@@ -52,7 +53,7 @@ class PublicFeedScraper(BaseScraper):
             stamp = datetime.fromtimestamp(float(heading["data-timestamp"]), BEIJING)
             if not -timedelta(minutes=5) <= now - stamp < timedelta(hours=12):
                 raise ValueError("Expired global trends")
-            return self._items([(a.get_text(strip=True), "") for a in chart.select("a.trend-link")],
+            return self._items([(a.get_text(strip=True), "", "") for a in chart.select("a.trend-link")],
                                stamp, "Trends24")
         rows = []
         for entry in feedparser.parse(r.content).entries:
@@ -64,18 +65,24 @@ class PublicFeedScraper(BaseScraper):
                 url = entry.get("link", "")
                 if not re.fullmatch(r"https://www\.reddit\.com/r/[\w]+/comments/[A-Za-z0-9]+/[^\s]*", url):
                     continue
-            rows.append((entry.get("title", ""), url))
+            title = entry.get("title", "")
+            body = entry.get("summary", "")
+            if self.source == SourceType.REDDIT:
+                content = entry.get("content") or [{}]
+                post = BeautifulSoup(content[0].get("value") or body, "html.parser").select_one(".md")
+                body = str(post) if post else ""
+            rows.append((title, url, excerpt(title, body, 360)))
         return self._items(rows, now, "Hacker News" if self.source == SourceType.HACKERNEWS else "Reddit Popular")
 
     async def _snapshot(self):
         board, hours = ("x", 12) if self.source == SourceType.TWITTER else ("reddit-popular", 48)
         rows, stamp = await self.snapshots.get_board(board, hours)
-        return self._items([(row.get("en") or row.get("zh"), "") for row in rows if isinstance(row, dict)],
+        return self._items([(row.get("en") or row.get("zh"), "", "") for row in rows if isinstance(row, dict)],
                            stamp, "okdata.online")
 
     def _items(self, rows, stamp, provider):
         items, seen = [], set()
-        for rank, (title, link) in enumerate(rows[:50], 1):
+        for rank, (title, link, description) in enumerate(rows[:50], 1):
             if not isinstance(title, str):
                 continue
             title = " ".join(title.split())
@@ -91,7 +98,7 @@ class PublicFeedScraper(BaseScraper):
             items.append(ContentItem(
                 id=self._generate_id(self.source.value, "popular", f"{stamp.date()}:{key}"),
                 source_type=self.source, url=link, title=title, published_at=stamp, profile=self.settings.profile,
-                content=f"{provider} · 第 {rank} 名 · 榜单时间 {stamp:%Y-%m-%d %H:%M} UTC+8",
+                content=f"{provider} · 第 {rank} 名 · 榜单时间 {stamp:%Y-%m-%d %H:%M} UTC+8\n{description}".rstrip(),
                 metadata={"category": self.settings.category or self.source.value, "source_name": provider,
                           "chart_provider": provider, "trend_rank": rank, "trend_metric": provider,
                           "chart_size": min(len(rows), 50)},

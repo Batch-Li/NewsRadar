@@ -6,6 +6,7 @@ from datetime import datetime
 import httpx
 
 from src.models import TrendConfig
+from src.scrapers.excerpts import excerpt
 from src.scrapers.china_trends import BEIJING, CHART_NAMES, ChinaTrendsScraper, TrendSnapshots
 
 from .heat import CHART_DEPTH
@@ -31,7 +32,8 @@ async def collect_charts(client: httpx.AsyncClient) -> dict:
             "snapshot": first.metadata["chart_provider"] == "okdata.online",
             "size": min(CHART_DEPTH, first.metadata["chart_size"]),
             "entries": [
-                {"title": item.title, "rank": item.metadata["trend_rank"], "url": str(item.url)}
+                {"title": item.title, "rank": item.metadata["trend_rank"], "url": str(item.url),
+                 **({"detail": text} if (text := excerpt(item.title, (item.content or "").partition("\n")[2])) else {})}
                 for item in result.items
             ],
         }

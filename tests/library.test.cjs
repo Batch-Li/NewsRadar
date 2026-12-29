@@ -220,3 +220,63 @@ test('Analysis state survives rereading and rank changes but expires with the st
   ingest(lib,[{...a,title:'新的标题'}],3000);
   assert.equal(lib.meta(a).analyzed,false);
 });
+
+test('An excerpt can add a match without reopening a read item or retaining stale details',()=>{
+  const lib=library();
+  lib.follow('航天');
+  ingest(lib,[a]);
+  lib.markRead(lib.meta(a).id);
+  const detail=a.title+'：航天资料室同步开放，晚间仍可向馆员借阅。';
+  ingest(lib,[{...a,detail}],1200);
+  const story=lib.list({query:'晚间'})[0];
+  assert.equal(story.excerpt,'航天资料室同步开放，晚间仍可向馆员借阅。');
+  assert.equal(story.read,true);
+  assert.equal(library(lib.export()).list()[0].excerpt,story.excerpt);
+  ingest(lib,[a],1300,'cached');
+  assert.equal(lib.list()[0].excerpt,story.excerpt);
+  ingest(lib,[{...a,title:'图书馆发布新公告'}],1400);
+  assert.equal(lib.list().length,0);
+  assert.equal(lib.get(story.id).timeline[1].excerpt,story.excerpt);
+});
+
+test('Remote results are private to active follows and persist only as bookmarks',()=>{
+  const lib=library();
+  lib.follow('航天','科技',true);
+  lib.follow('夜间');
+  assert.deepEqual([...library(lib.export()).active()],['航天']);
+  const hit={...headline('cctv','report','夜间开放'),detail:'航天资料室增设讲解，游客需提前预约。'};
+  ingest(lib,[hit,hit]);
+  assert.equal(lib.list().length,1);
+  assert.equal(lib.list(all).length,0);
+  assert.equal(lib.list({keyword:'夜间'}).length,0);
+  assert.equal(lib.export().items.length,0);
+  lib.favorite(lib.meta(hit).id);
+  lib.mute('航天');
+  assert.equal(lib.active().length,0);
+  assert.equal(lib.list().length,0);
+  lib.mute('航天',false);
+  lib.follow('航天','科技',false);
+  assert.equal(lib.active().length,0);
+  assert.equal(library(lib.export()).list({view:'saved'}).length,1);
+});
+
+test('Only enabled words leave the device and a late result cannot re-enable a muted word',async()=>{
+  const calls=[];
+  let resolve;
+  const s={items:[],prefs:{sources:[]},health:{},page:'overview'};
+  vm.runInNewContext(fs.readFileSync('desktop/ui/reader.js','utf8'),{window});
+  const api=(_,data)=>{calls.push(data.keyword);return new Promise(done=>{resolve=done;});};
+  const data={version:1,follows:[{keyword:'公开',active:true},{keyword:'静音',active:true,muted:true},{keyword:'本地'}]};
+  const web=window.newsReader({state:s,web:true,api});
+  web.init(data);
+  web.search();
+  assert.equal(calls.length,0);
+  const reader=window.newsReader({state:s,web:false,api});
+  reader.init(data);reader.search();reader.search();
+  assert.deepEqual(calls,['公开']);
+  reader.init({version:1,follows:[{keyword:'公开',muted:true,active:true}]});
+  resolve([{published:'',title:'公开',url:'https://news.cctv.com/old.shtml'}]);
+  await new Promise(r=>setImmediate(r));
+  reader.search();
+  assert.deepEqual(calls,['公开']);
+});

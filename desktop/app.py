@@ -26,6 +26,8 @@ from pydantic import ValidationError
 from rich.console import Console
 
 from desktop import reader_files
+from desktop.news_search import search_news
+from src.scrapers.excerpts import story_text
 from desktop.schedule import Schedule
 from desktop.usage import Usage
 from desktop.preferences import APP_NAME
@@ -145,14 +147,7 @@ class DesktopStorage(StorageManager):
 
 def chart_row(item):
     meta = item.metadata
-    detail = item.content or ""
-    title = item.title
-    if meta.get("trending_period"):
-        description = next((line[13:] for line in detail.splitlines() if line.startswith("Description: ")), "")
-        if description:
-            title += " · " + description[:400]
-    if "trend_rank" in meta:
-        detail = detail.partition("\n")[2]
+    title, detail = story_text(item, 1200)
     metric = meta.get("trend_metric") or meta.get("feed_name") or ""
     source = ""
     if item.source_type.value in METRICS and "trend_rank" not in meta:
@@ -267,6 +262,8 @@ class Desktop:
     def _dispatch(self, action, data):
         if action == "usage":
             return self._usage.summary()
+        if action == "searchNews":
+            return search_news(data.get("keyword"))
         if action == "readerLoad":
             return reader_files.load(self._storage)
         if action == "readerSave":

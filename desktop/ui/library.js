@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const platforms=new Set(['weibo','zhihu','bilibili','douyin','xiaohongshu','twitter','reddit',
-    'github','hackernews','rss','telegram','bluesky','mastodon','google_news','gdelt']);
+    'github','hackernews','rss','telegram','bluesky','mastodon','google_news','gdelt','cctv']);
   const statuses=new Set(['direct','snapshot','cached','published','delayed','partial']);
   const MAX_RECORDS=1600, MAX_BOOKMARKS=200, MAX_VERSIONS=8, MAX_BYTES=1900000;
   const clean=(s,n=500)=>typeof s==='string'?s.replace(/\s+/g,' ').trim().slice(0,n):'';
@@ -14,6 +14,18 @@
   const validTime=t=>Number.isSafeInteger(t)&&t>=0&&t<8640000000000000;
   const rank=n=>Number.isSafeInteger(n)&&n>0?n:null;
   const normalWord=s=>fold(clean(s,64));
+  // Keep a small text projection for offline reading and literal keyword matching.
+  function excerpt(title,value){
+    let body=clean(value,1600).replace(/https?:\/\/\S+/gi,'').trim();
+    if(body.startsWith(title))body=body.slice(title.length).replace(/^[ ：:，,。.!！?？·—-]+/,'');
+    if(body.length<8||title.includes(body)||/^\[?comments\]?$/i.test(body))return '';
+    const chars=Array.from(body);
+    if(chars.length<=120)return body;
+    const end=chars.slice(0,120).reduce((last,c,i)=>'。！？'.includes(c)?i:last,-1);
+    return end>=60?chars.slice(0,end+1).join(''):chars.slice(0,119).join('').trimEnd()+'…';
+  }
+  window.newsExcerpt=excerpt;
+  const searchable=row=>fold([row.title,row.translated,row.excerpt].join('\n'));
   function publicChart(platform,prefs){
     if(['weibo','zhihu','bilibili','douyin','xiaohongshu'].includes(platform))return true;
     const custom={twitter:prefs.xFeed||prefs.xUsers||prefs.xKeywords,reddit:prefs.reddit||prefs.redditUsers,
@@ -108,16 +120,17 @@
       records.set(row.id,row);
       byKey.set(row.key,row);
     }
-    const version=row=>({title:row.title,translated:row.translated,rank:row.rank,updatedAt:row.updatedAt,status:row.status});
+    const version=row=>({title:row.title,...(row.excerpt?{excerpt:row.excerpt}:{}),translated:row.translated,rank:row.rank,updatedAt:row.updatedAt,status:row.status});
     function validVersion(raw){
       if(!raw||!clean(raw.title)||!validTime(raw.updatedAt)||!statuses.has(raw.status))return null;
-      return {title:clean(raw.title),translated:clean(raw.translated),rank:rank(raw.rank),updatedAt:raw.updatedAt,status:raw.status};
+      const summary=excerpt(clean(raw.title),raw.excerpt);
+      return {title:clean(raw.title),...(summary?{excerpt:summary}:{}),translated:clean(raw.translated),rank:rank(raw.rank),updatedAt:raw.updatedAt,status:raw.status};
     }
     if(saved?.version===1){
       if(Number.isSafeInteger(saved.seq)&&saved.seq>=0&&saved.seq<1e12)seq=saved.seq;
       for(const term of Array.isArray(saved.follows)?saved.follows.slice(0,100):[]){
         const keyword=clean(term?.keyword,64);
-        if(keyword)follows.set(fold(keyword),{keyword,category:clean(term.category,32),muted:term.muted===true});
+        if(keyword)follows.set(fold(keyword),{keyword,category:clean(term.category,32),muted:term.muted===true,...(term.active===true?{active:true}:{})});
       }
       for(const rule of Array.isArray(saved.rules)?saved.rules.slice(0,100):[]){
         const keyword=clean(rule?.keyword,64);
@@ -143,10 +156,13 @@
     }
 
     function flags(row){
-      const text=fold(row.title+'\n'+row.translated);
+      const text=searchable(row);
       let blocked=false,reduced=false;
       const keywords=[];
-      for(const [key,term] of follows)if(matches(text,key))keywords.push(term.keyword);
+      for(const [key,term] of follows){
+        if(row.platform==='cctv'&&(!term.active||term.muted))continue;
+        if(matches(text,key))keywords.push(term.keyword);
+      }
       for(const [key,rule] of rules)if(matches(text,key)){
         if(rule.mode==='block')blocked=true;
         else reduced=true;
@@ -199,14 +215,15 @@
         const raw=batch.health?.[item.platform]?.status;
         const status=statuses.has(raw)?raw:'cached';
         const title=clean(item.title);
-        const translated=clean(translate?.(item.title));
+        const summary=excerpt(title,item.detail);
+        const translated=item.platform==='cctv'?'':clean(translate?.(item.title));
         const position=rank(item.rank);
         const direct=status==='direct';
         const observed=Number(item.timestamp)*1000;
         if(!row){
-          const at=!direct&&validTime(observed)&&observed>0&&observed<now?observed:now;
+          const at=(!direct||item.platform==='cctv')&&validTime(observed)&&observed>0&&observed<now?observed:now;
           row={key,id:'l'+(++seq).toString(36),public:shared,platform:item.platform,url:item.url,
-            title,translated,rank:position,status,firstSeen:at,updatedAt:at,read:!direct,saved:false,split:false,history:[]};
+            title,excerpt:summary,translated,rank:position,status,firstSeen:at,updatedAt:at,read:!direct,saved:false,split:false,history:[]};
           remember(row);
           dirty||=shared;
         }else{
@@ -214,22 +231,32 @@
           const changed=title!==row.title&&plain(title)!==plain(row.title);
           if(direct&&now>=row.updatedAt&&(changed||row.status!=='direct')){
             if(changed&&row.status==='direct')row.history=[version(row),...row.history].slice(0,MAX_VERSIONS);
-            Object.assign(row,{title,translated,rank:position,status,url:item.url,updatedAt:now,read:false,analyzed:false});
+            Object.assign(row,{title,excerpt:changed?summary:summary||row.excerpt,translated,rank:position,status,url:item.url,updatedAt:now,read:false,analyzed:false});
             dirty||=shared;
           }else if(changed&&['snapshot','published'].includes(status)&&row.status!=='direct'&&
                    validTime(observed)&&observed>row.updatedAt&&observed<=now){
             row.history=[version(row),...row.history].slice(0,MAX_VERSIONS);
-            Object.assign(row,{title,translated,rank:position,status,url:item.url,updatedAt:observed});
+            Object.assign(row,{title,excerpt:changed?summary:summary||row.excerpt,translated,rank:position,status,url:item.url,updatedAt:observed});
             dirty||=shared;
           }else if(!changed){
+            if(summary&&summary!==row.excerpt&&(!row.excerpt||direct&&now>=row.updatedAt)){
+              row.excerpt=summary;dirty||=shared;
+            }
             if(translated&&translated!==row.translated){row.translated=translated;dirty||=shared;}
             if(direct&&now>=row.updatedAt&&row.rank!==position){row.rank=position;dirty||=shared;}
           }
         }
         current.set(row.id,{status,rank:position});
       }
+      for(const row of records.values()){
+        if(row.platform==='cctv'&&!row.saved&&!current.has(row.id)){
+          records.delete(row.id);
+          byKey.delete(row.key);
+        }
+      }
       if(records.size>MAX_RECORDS){
-        for(const row of ordered().slice(MAX_RECORDS)){
+        // A broad search must not evict the public reading history.
+        for(const row of ordered().filter(row=>row.public||row.saved||row.platform!=='cctv').slice(MAX_RECORDS)){
           if(current.has(row.id)||row.saved)continue;
           records.delete(row.id);
           byKey.delete(row.key);
@@ -263,11 +290,12 @@
       const rows=[];
       for(const row of records.values()){
         if((active&&!current.has(row.id))||(source&&row.platform!==source))continue;
+        if(row.platform==='cctv'&&view!=='saved'&&(view!=='following'||!current.has(row.id)))continue;
         if(view==='saved'&&!row.saved)continue;
         if(view==='unread'&&row.read)continue;
         const {keywords,blocked}=flags(row);
         if(blocked&&view!=='saved')continue;
-        if(search&&!fold(row.title+'\n'+row.translated).includes(search))continue;
+        if(search&&!searchable(row).includes(search))continue;
         if((selected||category||view==='following')&&!keywords.some(word=>{
           const term=follows.get(fold(word));
           return (!selected||selected===fold(word))&&(!category||category===term.category)&&(selected||!term.muted);
@@ -287,7 +315,7 @@
       const termsByKey=new Map(terms().map(term=>[term.keyword,{...term,count:0,unread:0}]));
       for(const row of records.values()){
         const {keywords,blocked}=flags(row);
-        if(blocked)continue;
+        if(blocked||row.platform==='cctv'&&!current.has(row.id))continue;
         for(const word of keywords){
           const term=termsByKey.get(word);
           term.count++;
@@ -296,11 +324,11 @@
       }
       return [...termsByKey.values()];
     }
-    function follow(value,category=''){
+    function follow(value,category='',active=false){
       const keyword=clean(value,64),key=fold(keyword);
       if(!key)return false;
       if(!follows.has(key)&&follows.size>=100)throw new Error('最多关注 100 个关键词');
-      follows.set(key,{keyword,category:clean(category,32),muted:follows.get(key)?.muted||false});
+      follows.set(key,{keyword,category:clean(category,32),muted:follows.get(key)?.muted||false,...(active===true?{active:true}:{})});
       persist();
       return true;
     }
@@ -346,7 +374,7 @@
       if(dirty)persist();
       return changed;
     }
-    return {ingest,list,get,meta,export:backup,follow,unfollow,mute,follows:subscriptions,rule,rules:filters,
+    return {ingest,list,get,meta,export:backup,active:()=>terms().filter(t=>t.active&&!t.muted).map(t=>t.keyword),follow,unfollow,mute,follows:subscriptions,rule,rules:filters,
       markAnalyzed:ids=>set(ids,'analyzed',true),markRead:(id,value=true)=>set(id,'read',value),favorite:(id,value=true)=>set(id,'saved',value),
       split:(id,value=true)=>set(id,'split',value)};
   };

@@ -22,6 +22,7 @@ from desktop.preferences import Preferences
 from desktop.sources import CHARTS, PUBLIC_FEEDS, bounded_items
 from src.common.files import atomic_write_text
 from src.scrapers.collector import SourceCollector
+from src.scrapers.excerpts import story_text
 
 NAMES = dict(weibo="微博", zhihu="知乎", bilibili="B 站", douyin="抖音", xiaohongshu="小红书",
              twitter="X", reddit="Reddit", github="GitHub", hackernews="Hacker News")
@@ -80,6 +81,7 @@ class _Story:
     priority: int
     rank: int
     snapshot: bool
+    detail: str = ""
 
 
 def _stories(items, sources, reader):
@@ -95,19 +97,15 @@ def _stories(items, sources, reader):
         if source not in sources:
             continue
         meta = item.metadata
-        title = " ".join(item.title.split())
-        if source == "github":
-            desc = next((x[13:] for x in (item.content or "").splitlines() if x.startswith("Description: ")), "")
-            if desc:
-                title += " · " + desc[:400]
-        text = _fold(title + "\n" + translations.get(title, ""))
+        title, detail = story_text(item)
+        text = _fold(title + "\n" + translations.get(title, "") + "\n" + detail)
         identity = re.sub(r"[\W_]", "", _fold(title))
         if not identity or (block and block(text)):
             continue
         priority = 2 if reduce and reduce(text) else 0 if follow and follow(text) else 1
         rank = meta.get("trend_rank") or meta.get("chart_rank") or 50
         snapshot = meta.get("chart_provider") == "okdata.online"
-        rows.append(_Story(title, str(item.url), source, identity, priority, rank, snapshot))
+        rows.append(_Story(title, str(item.url), source, identity, priority, rank, snapshot, detail))
     return sorted(rows, key=lambda row: (row.priority, row.rank))
 
 
@@ -129,7 +127,9 @@ def _edition(rows, limit: int, label: str, day: str) -> str:
         link = "相关搜索" if search else "原文"
         source = NAMES[row.platform] + (" · 快照" if row.snapshot else "")
         url = row.url.replace("(", "%28").replace(")", "%29")
-        body.append(f"### {title}\n\n- [{source} · {link}]({url})")
+        detail = re.sub(r"([\\\[\]*_<>#\x60])", r"\\\1", row.detail)
+        summary = f"{detail}\n\n" if detail else ""
+        body.append(f"### {title}\n\n{summary}- [{source} · {link}]({url})")
     if not body:
         return ""
     header = f"# {label}\n\n> {day} · 本地整理 · {len(seen)} 条"

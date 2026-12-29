@@ -104,6 +104,23 @@ public class BackgroundReaderTest {
         assertEquals("",PublicCharts.excerpt("<p>Comments</p>"));
     }
 
+    @Test public void searchesOnlyPublicArticlesAndPreservesInlineExcerpts() throws Exception {
+        String html="<div class='tright'><span lanmu1='https://news.cctv.com/2026/12/29/ARTI123.shtml' "
+                +"lanmu3='web_normal'><a href='link_p.php?ref=private'>展<font>览</font>开幕</a></span>"
+                +"<p class='bre'>展览开幕：航天馆增设夜间讲解，游客需提前预约。</p>"
+                +"<span class='tim'>发布时间：2026-12-29 12:00:00</span></div>";
+        JSONArray hits=NewsSearch.parse(html+html.replace("news.cctv.com","news.cctv.com.invalid"));
+        assertEquals(1,hits.length());
+        assertEquals("航天馆增设夜间讲解，游客需提前预约。",hits.getJSONObject(0).getString("detail"));
+        assertEquals("2026-12-29 12:00:00",hits.getJSONObject(0).getString("published"));
+        assertFalse(hits.toString().contains("private"));
+        assertThrows(IllegalArgumentException.class,()->NewsSearch.parse("<html>error</html>"));
+        assertEquals(0,NewsSearch.parse("没有找到相关网页").length());
+        JSONObject data=backup();
+        data.getJSONObject("library").getJSONArray("follows").put(new JSONObject().put("keyword","航天").put("active",true));
+        assertTrue(parse(data).has("library"));
+    }
+
     private static JSONObject backup() throws Exception {
         return new JSONObject().put("format","NewsRadar-1")
                 .put("library",new JSONObject().put("version",1).put("items",new JSONArray())

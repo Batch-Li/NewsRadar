@@ -68,7 +68,10 @@
       const url=safeUrl(link?.getAttribute('href')||link?.textContent);
       if(!title||!url)continue;
       const ts=Date.parse(node.querySelector('published,pubDate,updated')?.textContent)||0;
-      const detail=(node.querySelector('description,summary,content')?.textContent||'').slice(0,2000).replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,600);
+      const detail=(node.querySelector('description,summary,content')?.textContent||'').slice(0,4000)
+        .replace(/<(script|style|noscript|iframe|form)\b[^>]*>[\s\S]*?<\/\1>/gi,' ')
+        .replace(/<[^>]*>/g,' ').replace(/&nbsp;|&#160;/gi,' ').replace(/&amp;/gi,'&')
+        .replace(/https?:\/\/\S+/gi,' ').replace(/\s+/g,' ').trim().slice(0,600);
       items.push({title,url,platform,detail,author:name,metric:name,rank:null,timestamp:ts/1000,
         time:ts?new Date(ts).toLocaleString('zh-CN'):'',comments:[]});
       if(items.length>=prefs.take)break;

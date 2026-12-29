@@ -85,6 +85,7 @@ final class ReaderFiles {
     private static void version(JSONObject row) throws Exception {
         require(!text(row,"title",500).trim().isEmpty());
         if (row.has("translated")) text(row,"translated",500);
+        if (row.has("excerpt")) text(row,"excerpt",240);
         integer(row,"updatedAt",0,8640000000000000L);
         if (!row.isNull("rank")) integer(row,"rank",1,Integer.MAX_VALUE);
         require(text(row,"status",16).matches("direct|snapshot|cached|published|delayed|partial"));
@@ -103,7 +104,8 @@ final class ReaderFiles {
                     fields(row,"keyword","mode");
                     require(text(row,"mode",6).matches("block|reduce"));
                 } else {
-                    fields(row,"keyword","category","muted");
+                    fields(row,"keyword","category","muted","active");
+                    if (row.has("active")) require(row.opt("active") instanceof Boolean);
                     if (row.has("category")) text(row,"category",32);
                     if (row.has("muted")) require(row.opt("muted") instanceof Boolean);
                 }
@@ -113,7 +115,7 @@ final class ReaderFiles {
         Set<String> ids=new HashSet<>();
         for (int i=0;i<items.length();i++) {
             JSONObject row=items.getJSONObject(i);
-            fields(row,"id","platform","url","public","firstSeen","read","saved","split","analyzed","title","translated","rank","updatedAt","status","history");
+            fields(row,"id","platform","url","public","firstSeen","read","saved","split","analyzed","title","translated","excerpt","rank","updatedAt","status","history");
             String id=text(row,"id",9);
             require(id.matches("l[0-9a-z]{1,8}")&&ids.add(id));
             require(text(row,"platform",40).matches("[a-z_]+"));
@@ -128,7 +130,7 @@ final class ReaderFiles {
                 JSONArray entries=array(row,"history",8);
                 for (int j=0;j<entries.length();j++) {
                     JSONObject prior=entries.getJSONObject(j);
-                    fields(prior,"title","translated","rank","updatedAt","status");
+                    fields(prior,"title","translated","excerpt","rank","updatedAt","status");
                     version(prior);
                 }
             }
@@ -267,7 +269,10 @@ final class ReaderFiles {
                     added.add(new File(history,id));
                 }
                 store.restorePreferences(data.getJSONObject("preferences"));
-                save(data.getJSONObject("library"));
+                JSONObject restored=data.getJSONObject("library");
+                JSONArray follows=restored.getJSONArray("follows");
+                for (int i=0;i<follows.length();i++) follows.getJSONObject(i).remove("active");
+                save(restored);
             } catch (Exception failure) {
                 // Only remove files that this failed transaction created.
                 for (File entry:added) new AtomicFile(entry).delete();

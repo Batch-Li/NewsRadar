@@ -70,7 +70,7 @@
         const relative=rank<=size?{place:rank,total:size,basis:`原榜第 ${rank} 名 · 参照前 ${size} 条`}:null;
         const provider=snapshot?'okdata.online':({twitter:'Trends24',reddit:'Reddit Popular',github:'GitHub Trending',hackernews:'Hacker News'})[platform];
         items.push({
-          author:provider||'',...(board===direct&&typeof detail==='string'?{detail:detail.slice(0,600)}:{}),
+          author:provider||'',...(typeof detail==='string'?{detail:detail.slice(0,600)}:{}),
           title,platform,rank,url,relative,comments:[],timestamp:Date.parse(time)/1000,
           metric:stamp(time),time:(snapshot?'快照':'采集')+' · 北京时间',
         });

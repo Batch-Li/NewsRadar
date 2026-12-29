@@ -2,7 +2,7 @@ name: Interactive preview
 on:
   push:
     branches: [main]
-    paths: ['desktop/ui/**', 'desktop/build.py', 'desktop/charts.py', 'desktop/heat.py', 'src/scrapers/china_trends.py', '.github/workflows/preview.yml']
+    paths: ['desktop/ui/**', 'desktop/build.py', 'desktop/charts.py', 'desktop/heat.py', 'src/scrapers/china_trends.py', 'src/scrapers/excerpts.py', '.github/workflows/preview.yml']
   schedule:
     - cron: '12,42 * * * *'
   workflow_dispatch:

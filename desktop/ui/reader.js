@@ -4,7 +4,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
 
   const $=q=>document.querySelector(q);
   const title=i=>i.translated||i.title;
-  const name=i=>brands[i.platform]||i.platform;
+  const name=i=>i.platform==='cctv'?'央视网':brands[i.platform]||i.platform;
   const time=i=>new Date(i.updatedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
   const byId=i=>i.id;
   const btn=(action,label,value='',style='text')=>`<button type="button" class="${style}" data-reader="${action}" data-value="${esc(value)}">${label}</button>`;
@@ -31,14 +31,72 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     }
     writing=writing.then(()=>api('readerSave',data)).catch(()=>notify('阅读记录保存失败'));
   }
+  // Search results stay outside the chart, model and translation queues.
+  const reports=new Map(),failed=new Set(),pending=new Map();
+  function searchRows(){
+    const unique=new Map();
+    for(const word of lib.active())for(const row of reports.get(word)||[]){
+      if(!unique.has(row.url))unique.set(row.url,row);
+    }
+    return [...unique.values()];
+  }
+  function searchStatus(terms,list){
+    const words=terms.filter(t=>t.active&&!t.muted&&(!keyword||keyword===t.keyword)).map(t=>t.keyword);
+    if(web||!words.length)return '';
+    const busy=words.some(w=>pending.has(w));
+    const misses=words.filter(w=>failed.has(w)).length;
+    const message=busy?'正在检索公开新闻':misses?misses+' 个关键词未更新':'公开新闻 · '+list.filter(g=>g.items.some(i=>i.platform==='cctv')).length+' 个事件';
+    return `<div class="searchStatus" role="status">${icon('search',15)}${message}<span class="spacer"></span>${busy?'':btn('lookup',misses?'重试':'重新检索')}</div>`;
+  }
+  function search(only){
+    if(web)return;
+    const words=new Set(lib.active());
+    for(const map of [reports,pending,failed])for(const w of map.keys())if(!words.has(w))map.delete(w);
+    for(const w of words)if((!only||only===w)&&!pending.has(w))pending.set(w,{started:false});
+    if(only)ingest();
+    run();
+  }
+  let running=0;
+  async function run(){
+    const job=[...pending].find(([,token])=>!token.started);
+    if(!job||running>=2)return;
+    const [word,token]=job;
+    token.started=true;
+    running++;
+    run();
+    try{
+      const rows=await api('searchNews',{keyword:word});
+      if(pending.get(word)!==token)return;
+      reports.set(word,rows.slice(0,10).map(row=>({
+        platform:'cctv',url:row.url,title:row.title,detail:row.detail,
+        timestamp:Date.parse(row.published.replace(' ','T')+'+08:00')/1000
+      })));
+      failed.delete(word);
+    }catch{
+      if(pending.get(word)===token)failed.add(word);
+    }finally{
+      running--;
+      if(pending.get(word)===token){
+        pending.delete(word);
+        ingest();
+        if(s.page==='following'&&!s.busy&&!$('#modal').childElementCount)redraw();
+      }
+      run();
+    }
+  }
   function init(data){
+    reports.clear();pending.clear();failed.clear();
     if(web&&!window.previewApi)try{data=JSON.parse(localStorage.getItem('newsradar.library.v1'));}catch{}
     lib=window.newsLibrary(data||{},save);
     ingest();
   }
   function ingest(){
     if(!lib)return;
-    lib.ingest(s,s.prefs,translate);
+    const extra=web?[]:searchRows();
+    if(extra.length){
+      lib.ingest({items:[...s.items,...extra],health:{...s.health,cctv:{status:'direct'}}},
+        {...s.prefs,sources:[...s.prefs.sources,'cctv']},translate);
+    }else lib.ingest(s,s.prefs,translate);
     const live=new Set(s.items.map(i=>lib.meta(i).id));
     selected=new Set([...selected].filter(id=>live.has(id)));
   }
@@ -51,7 +109,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     const checked=selected.has(g.id);
     return `<div class="eventRow ${g.read?'read':''}">
       <button class="eventMain" data-reader="${picking?'choose':'event'}" data-value="${g.id}">
-      <span class="eventMeta">${badge(g.platform)}${esc(label)}</span><strong>${esc(title(g))}</strong>${note?'<small>'+esc(note)+'</small>':''}</button>
+      <span class="eventMeta">${badge(g.platform)}${esc(label)}</span><strong>${esc(title(g))}</strong>${g.excerpt?'<span class="storyExcerpt">'+esc(g.excerpt)+'</span>':''}${note?'<small>'+esc(note)+'</small>':''}</button>
       <button class="star" aria-label="${picking?'选择':g.saved?'取消收藏':'收藏'}" aria-pressed="${picking?checked:g.saved}" data-reader="${picking?'choose':'star'}" data-value="${g.id}">${icon(picking?(checked?'check':'plus'):'star',20)}</button></div>`;
   }
   function rows(list,none){
@@ -91,9 +149,10 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     const cats=[...new Set(follows.map(f=>f.category).filter(Boolean))];
     const terms=follows.filter(f=>!category||f.category===category);
     const list=lib.list({keyword,category});
-    return `<div class="pagehead"><h1>关注</h1>${btn('manage','管理')}</div>
+    return `<div class="pagehead"><h1>关注</h1><div><button class="text" data-act="refresh" aria-label="刷新关注">${icon('refresh',18)}</button>${btn('manage','管理')}</div></div>
       ${cats.length?'<div class="readerTools">'+['',...cats].map(c=>chip('cat',c||'全部分组',c,category===c)).join('')+'</div>':''}
       <div class="readerTools">${btn('follow','＋ 关注')}${chip('term','全部','',!keyword)}${terms.map(f=>chip('term',f.keyword+(f.muted?' · 静音':f.unread?' · '+f.unread:''),f.keyword,keyword===f.keyword)).join('')}</div>
+      ${searchStatus(terms,list)}
       <div class="readerHeading"><h2>${esc(keyword||category||'关注动态')}</h2>${list.some(i=>!i.read)?btn('markPage','本页已读'):''}</div>
       ${rows(list,empty(follows.length?'暂无新动态':'关注关键词','按人物、产品或话题追踪后续报道。',btn('follow','添加关注','','primary')))}`;
   }
@@ -130,17 +189,18 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     if(!g)return;
     lib.markRead(g.items?.map(byId)||id);
     redraw();
-    const raw=s.items.find(i=>lib.meta(i).id===id);
+    const raw=s.items.find(i=>i.title===g.title&&lib.meta(i).id===id);
+    const detail=raw?.detail||g.excerpt;
     sheet('事件详情',`<h2>${esc(title(g))}</h2>${g.translated?'<p>'+esc(g.title)+'</p>':''}
-      ${raw?.detail?'<p>'+esc(raw.detail)+'</p>':''}${controls(id)}
+      ${detail?'<p>'+esc(detail)+'</p>':''}${controls(id)}
       <h3>进展与来源</h3><div class="timeline">${g.timeline.map(i=>`<div><small>${esc([time(i),name(i),i.historical?'历史记录':healthLabels[i.status]].filter(Boolean).join(' · '))}</small>
         <p>${esc(title(i))}</p><button class="text" data-link="${esc(i.url)}">${/\/(?:search|weibo)(?:\/|\?|_)/.test(i.url)?'相关搜索':'打开来源'} ${icon('open',15)}</button>
         ${!i.historical&&g.items?.length>1?btn('split',i.split?'恢复合并':'拆分此条',i.id):''}</div>`).join('')}</div>`);
   }
   function manage(){
     sheet('关注与过滤',`<div class="storyActions">${btn('follow','添加关注','','secondary')}${btn('rule','添加过滤词','','secondary')}</div>
-      <div class="compactList">${lib.follows().map(f=>`<div><span>${esc(f.keyword)}<small>${esc(f.category)}</small></span>
-      ${btn('edit','分组',f.keyword)}${btn('mute',f.muted?'取消静音':'静音',f.keyword)}${btn('unfollow','取消关注',f.keyword)}</div>`).join('')}
+      <div class="compactList">${lib.follows().map(f=>`<div><span>${esc(f.keyword)}<small>${esc([f.category,!web&&f.active?(f.muted?'检索暂停':'主动检索'):''].filter(Boolean).join(' · '))}</small></span>
+      ${btn('edit','编辑',f.keyword)}${btn('mute',f.muted?'取消静音':'静音',f.keyword)}${btn('unfollow','取消关注',f.keyword)}</div>`).join('')}
       ${lib.rules().map(f=>`<div><span>${esc(f.keyword)} · ${f.mode==='block'?'屏蔽':'减少推荐'}</span>${btn('off','恢复',f.keyword)}</div>`).join('')}</div>`);
   }
   function preferences(){
@@ -217,27 +277,35 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
       case 'favorite':lib.favorite(v,!item.saved);redraw();return;
       case 'read':lib.markRead(v,!item.read);redraw();return;
       case 'split':lib.split(v,!item.split);redraw();return;
+      case 'lookup':search(keyword);redraw();return;
       case 'manage':manage();return;
       case 'follow':case 'edit':case 'rule':{
         const rule=a==='rule';
         editing=a==='edit'?v:'';
-        const cat=lib.follows().find(f=>f.keyword===editing)?.category||category;
-        sheet(rule?'过滤内容':editing?'调整分组':'添加关注',`${item?'<p>'+esc(title(item))+'</p>':''}
+        const term=lib.follows().find(f=>f.keyword===editing);
+        const cat=term?.category??category;
+        const active=web?'':`<label class="searchChoice"><span>主动检索公开新闻<small>开启后，每次刷新将此关键词发送至央视网搜索。静音时暂停。</small></span><input type="checkbox" id="activeNews" ${term?.active?'checked':''}></label>`;
+        sheet(rule?'过滤内容':editing?'编辑关注':'添加关注',`${item?'<p>'+esc(title(item))+'</p>':''}
           ${editing?'<h3>'+esc(editing)+'</h3>':input('keyword','关键词')}
           ${rule?'<div class="storyActions">'+btn('reduce','减少推荐','','secondary')+btn('block','屏蔽','','secondary')+'</div>':
-          input('category','分组（选填）',cat,32)+btn('add','保存','','primary')}`);
+          input('category','分组（选填）',cat,32)+active+btn('add','保存','','primary')}`);
         ($('#keyword')||$('#category')).focus();return;
       }
       case 'add':case 'reduce':case 'block':{
         const word=editing||$('#keyword').value.trim();
         if(!word)return notify('请填写关键词');
-        if(a==='add')lib.follow(word,$('#category').value.trim());else lib.rule(word,a);
+        if(a==='add'){
+          const active=!web&&$('#activeNews').checked;
+          lib.follow(word,$('#category').value.trim(),active);
+          search(word.replace(/\s+/g,' '));
+        }else lib.rule(word,a);
         category=keyword='';
         redraw();notify(a==='add'?'已保存关注':'已应用过滤规则');return;
       }
       case 'mute':case 'off':case 'unfollow':
         if(a==='mute')lib.mute(v,!lib.follows().find(f=>f.keyword===v).muted);
         else if(a==='unfollow')lib.unfollow(v);else lib.rule(v,'off');
+        if(a!=='off')search(v);
         category=keyword='';redraw();manage();return;
       case 'health':
         sheet('来源状态',`${sourceStatus()||'<p>等待读取榜单</p>'}<button class="primary" data-act="refresh">刷新榜单</button>`);
@@ -262,7 +330,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
       case 'remove':confirm('删除','永久删除当前这份本地简报。','delete',s.digest.id);return;
       case 'delete':s.history=await api('removeEntry',{id:v});s.digest=null;await navigate('history');return;
       case 'backup':sheet('备份与恢复',`<p class="readerNote">备份包含阅读记录、关注、收藏、过滤规则、阅读偏好和本地简报。请妥善保管文件。密钥和订阅配置留在本机。</p>${btn('export','导出备份','','primary')}${btn('restore','恢复备份','','secondary')}`);return;
-      case 'restore':confirm('恢复','用备份替换阅读记录和阅读偏好，合并简报历史。保留本机账号、模型和推送设置。','import','');return;
+      case 'restore':confirm('恢复','用备份替换阅读记录和阅读偏好，合并简报历史。保留本机账号、模型和推送设置。恢复后需重新开启主动检索。','import','');return;
       case 'import':case 'export':{
         await writing;
         const result=await api(a==='import'?'readerImport':'readerExport');
@@ -286,7 +354,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     }
     draw();
   }
-  return {init,ingest,click,overview,following,me,saved,controls,plan,request,analyzed,preferences,redraw,
+  return {init,ingest,search,click,overview,following,me,saved,controls,plan,request,analyzed,preferences,redraw,
     mark:item=>lib.markRead(lib.meta(item).id),blocked:item=>!!lib?.meta(item).blocked,
     issueTools:()=>`<div class="readerTools">${btn('preview','预览推送')}<span class="spacer"></span>${s.digest.id?btn('remove','删除此份'):''}</div>`};
 };

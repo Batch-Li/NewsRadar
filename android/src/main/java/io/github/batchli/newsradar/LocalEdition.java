@@ -76,12 +76,14 @@ final class LocalEdition {
     static boolean hasFollows(JSONObject snapshot) { return applies(snapshot.optJSONArray("follows"),null,null); }
 
     private static final class Item {
-        final String title,url,source,identity;
+        final String title,url,source,identity,detail;
         final int rank,priority;
         Item(JSONObject row,String source,String text,int priority) throws Exception {
             this.source=source;
             this.priority=priority;
             title=row.getString("title").replaceAll("[\\r\\n\\[\\]<>]"," ");
+            detail=PublicCharts.summary(row.getString("title"),row.optString("detail",""))
+                    .replaceAll("[\\r\\n\\[\\]<>#*_\u0060]"," ");
             url=row.getString("url").replace("(","%28").replace(")","%29");
             rank=row.optInt("rank",50);
             identity=text.replaceAll("[^\\p{L}\\p{N}]","");
@@ -102,10 +104,11 @@ final class LocalEdition {
             JSONArray rows=board.getJSONArray("entries");
             for (int j=0;j<Math.min(rows.length(),take);j++) {
                 JSONObject row=rows.getJSONObject(j);
-                String text=fold(row.getString("title"));
+                String title=fold(row.getString("title"));
+                String text=title+"\n"+fold(PublicCharts.summary(row.getString("title"),row.optString("detail","")));
                 if (applies(rules,text,"block")) continue;
                 int priority=applies(rules,text,"reduce")?2:applies(follows,text,null)?0:1;
-                Item item=new Item(row,NAMES[java.util.Arrays.asList(IDS).indexOf(id)],text,priority);
+                Item item=new Item(row,NAMES[java.util.Arrays.asList(IDS).indexOf(id)],title,priority);
                 if (!item.identity.isEmpty()) result.items.add(item);
             }
         }
@@ -124,7 +127,9 @@ final class LocalEdition {
             int section=item.priority==0?0:1;
             if (section!=last) body.append(section==0?"## 关注动态\n\n":"## 热榜速览\n\n");
             last=section;
-            body.append("### ").append(item.title).append("\n\n- [").append(item.source)
+            body.append("### ").append(item.title).append("\n\n");
+            if (!item.detail.isEmpty()) body.append(item.detail).append("\n\n");
+            body.append("- [").append(item.source)
                 .append(PublicCharts.isSearch(item.url)?" · 相关搜索":" · 原文")
                 .append("](").append(item.url).append(")\n\n");
         }

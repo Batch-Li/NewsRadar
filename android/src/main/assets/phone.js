@@ -13,7 +13,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
       <span class="spacer"></span>${translateButton()}${action('focus-search','search','搜索热点')}${action('refresh','refresh','刷新热榜')}</header>`;
   }
   function search(){
-    $('.phoneTop').innerHTML=`<label class="phoneSearch">${icon('search')}<input type="search" id="query" placeholder="搜索标题、平台或作者" value="${esc(state.query)}"></label><button data-act="stop-search">取消</button>`;
+    $('.phoneTop').innerHTML=`<label class="phoneSearch">${icon('search')}<input type="search" id="query" placeholder="搜索标题、摘要、平台或作者" value="${esc(state.query)}"></label><button data-act="stop-search">取消</button>`;
     $('#query').focus();
   }
   function health(){
@@ -31,7 +31,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     const stale=['partial','cached','snapshot','delayed','published'].includes(info?.status);
     const caption=[brands[platform],stale?healthLabels[info.status]:'',info?.time||time||metric||author].filter(Boolean);
     return `<button class="story" data-item="${index}">
-      ${badge(platform)}<span class="storyBody"><span>${esc(title)}</span><small>${mark(item,!compare)}${esc(caption.join('  ·  '))}</small></span>
+      ${badge(platform)}<span class="storyBody"><span>${esc(title)}</span>${item.excerpt?'<span class="storyExcerpt">'+esc(item.excerpt)+'</span>':''}<small>${mark(item,!compare)}${esc(caption.join('  ·  '))}</small></span>
       ${label?`<span class="position ${compare?'percent':''}">${compare?esc(label):'#'+rank}</span>`:icon('next',15)}
     </button>`;
   }

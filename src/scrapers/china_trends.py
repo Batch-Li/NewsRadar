@@ -86,13 +86,14 @@ def _native_rows(source: SourceType, payload: dict) -> list:
 
 
 def _parse_entry(source: SourceType, row: dict, position: int, snapshot: bool) -> _Entry | None:
+    description = _text(row.get("desc")) or _text(row.get("summary")) or _text(row.get("description"))
     if snapshot:
-        return _Entry(_text(row.get("zh")), row.get("rank"), _metric(row.get("heat")))
+        return _Entry(_text(row.get("zh")), row.get("rank"), _metric(row.get("heat")), description=description)
     if source == SourceType.WEIBO:
         if row.get("is_ad") in (1, "1"):
             return None
         title = _text(row.get("note")) or _text(row.get("word"))
-        return _Entry(title, row.get("realpos", position), _metric(row.get("num")))
+        return _Entry(title, row.get("realpos", position), _metric(row.get("num")), description=description)
     if source == SourceType.ZHIHU:
         target = row.get("target")
         if not isinstance(target, dict) or target.get("type", "question") != "question":
@@ -102,7 +103,7 @@ def _parse_entry(source: SourceType, row: dict, position: int, snapshot: bool) -
             return None
         return _Entry(
             _text(target.get("title")), position, _text(row.get("detail_text")),
-            f"https://www.zhihu.com/question/{question}", _text(target.get("excerpt")),
+            f"https://www.zhihu.com/question/{question}", _text(target.get("excerpt")) or description,
         )
     if source == SourceType.BILIBILI:
         bvid = _text(row.get("bvid"))
@@ -112,7 +113,7 @@ def _parse_entry(source: SourceType, row: dict, position: int, snapshot: bool) -
         return _Entry(
             _text(row.get("title")), position,
             _metric(stat.get("view"), "播放") if isinstance(stat, dict) else "",
-            f"https://www.bilibili.com/video/{bvid}", _text(row.get("desc")),
+            f"https://www.bilibili.com/video/{bvid}", description or _text(row.get("dynamic")),
             _text(owner.get("name")) if isinstance(owner, dict) else "",
         )
     if source == SourceType.DOUYIN:
@@ -120,6 +121,7 @@ def _parse_entry(source: SourceType, row: dict, position: int, snapshot: bool) -
         return _Entry(
             _text(row.get("word")), row.get("position", position), _metric(row.get("hot_value")),
             f"https://www.douyin.com/hot/{topic}" if re.fullmatch(r"[0-9]+", topic) else "",
+            description,
         )
     return None
 

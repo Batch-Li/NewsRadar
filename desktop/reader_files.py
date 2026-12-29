@@ -65,6 +65,10 @@ def restore(path, storage, settings):
         obj = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(obj, dict) or obj.get("format") != "NewsRadar-1":
             raise ValueError
+        # Imported keywords require fresh, per-device permission for remote search.
+        for term in obj["library"].get("follows", []):
+            if isinstance(term, dict):
+                term.pop("active", None)
         data = library(obj["library"])
         fields = obj["preferences"]
         for key, (lo, hi) in FIELDS.items():
@@ -88,7 +92,7 @@ def restore(path, storage, settings):
             digest = _fingerprint(text)
             filename = f"newsradar-{when:%Y-%m-%d_%H%M%S%f}-{digest[:12]}-{suffix}.md"
             prepared.append((digest, storage.summaries_dir / filename, text, ms / 1000))
-    except (ValueError, KeyError, TypeError, OverflowError):
+    except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
         raise Notice("请选择有效的 NewsRadar 备份。") from None
     existing = {_fingerprint((storage.summaries_dir / item["id"]).read_text(encoding="utf-8"))
                 for item in storage.history()}

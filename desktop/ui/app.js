@@ -38,6 +38,7 @@
   };
   const icon = (name,size=18) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
   function badge(id) {
+    if(id==='cctv')return icon('search',16);
     return Object.hasOwn(brands,id)?`<span class="badge ${id}" aria-hidden="true"></span>`:'';
   }
   const ids=Object.keys(brands).filter((id,i)=>!mobile||i<10);
@@ -205,7 +206,9 @@
         const safe=url.replaceAll('(','%28').replaceAll(')','%29');
         const title=displayText(item,item.title);
         markdown.push('- ['+mdText(title)+']('+safe+')');
-        return `<li><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(title)}</a></li>`;
+        const summary=snippet(item);
+        if(summary)markdown.push('  '+mdText(summary));
+        return `<li><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(title)}${summary?'<span class="storyExcerpt">'+esc(summary)+'</span>':''}</a></li>`;
       }).join('');
       markdown.push('');
       blocks.push(`<h2>${badge(name)}${title}<small>${esc(stamp)}</small></h2><ul>${links}</ul>`);
@@ -224,11 +227,12 @@
   function percentile(relative) {
     return `前 ${Math.ceil(relative.place * 100 / relative.total)}%`;
   }
+  const snippet=item=>window.newsExcerpt(item.title,item.detail?displayText(item,item.detail):'');
   function matchingItems(){
     const query=state.query.trim().toLowerCase();
     return state.items.map((item,i)=>({...item,index:i})).filter(item=>
       !reader.blocked(item)&&(!state.source||item.platform===state.source) &&
-      [item.title,overseas(item.platform)&&translation?.read(item.title)||'',item.author,brands[item.platform],item.metric].join(' ').toLowerCase().includes(query));
+      [item.title,snippet(item),overseas(item.platform)&&translation?.read(item.title)||'',item.author,brands[item.platform],item.metric].join(' ').toLowerCase().includes(query));
   }
   function visibleItems(){
     return matchingItems().filter(item=>!state.onlyNew||item.added);
@@ -250,7 +254,7 @@
   }
   function rows() {
     const query=state.query.trim();
-    const items=visibleItems().map(item=>({...item,title:displayText(item,item.title)}));
+    const items=visibleItems().map(item=>({...item,title:displayText(item,item.title),excerpt:snippet(item)}));
     if(!items.length&&state.onlyNew)return blank('today',query?'没有匹配的新增热点':'暂无新增热点','only-new','查看全部');
     if(!items.length) return query?blank('search','没有匹配的热点','clear','清空搜索'):blank('refresh','暂无动态','refresh','刷新热榜');
     const compare=!state.source && state.sort==='rank';
@@ -268,7 +272,7 @@
       return section+`<button class="row ${compare&&relative?'ratio':''}" data-item="${index}">
        <span class="num ${compare&&relative?(share(items[i])<=0.1?'hot':''):rank&&rank<=3?'top':''}">${label||icon('history',15)}</span>
        <span class="source">${badge(platform)}<span>${brands[platform]}</span></span>
-       <span class="headline">${mark(items[i],!compare)}${esc(title)}</span>
+       <span class="headline">${mark(items[i],!compare)}${esc(title)}${items[i].excerpt?'<span class="storyExcerpt">'+esc(items[i].excerpt)+'</span>':''}</span>
        ${comments.length?`<span class="comment">${icon('chat',14)}${comments.length}</span>`:''}
        <span class="metric">${esc(metric)}</span>${icon('next',15)}
       </button>`;
@@ -633,6 +637,7 @@
   function closeModal(){
     if($('.translationMenu')){showTranslation(showChinese);return;}
     $('#modal').innerHTML='';
+    if(state.page==='following')reader.redraw();
     if(autoDue)queueMicrotask(maybeTranslate);
     if(pendingCharts&&['today','overview','following'].includes(state.page)){
       const place=readingPlace();
@@ -677,6 +682,7 @@
   async function refresh() {
     const place=readingPlace();
     applyCharts();
+    reader.search();
     try{
       const result=await task('正在读取热点','refresh');
       receive(result);
@@ -1021,6 +1027,7 @@
     if(window.pendingNotice)window.newsNotice(window.pendingNotice);
     if(state.warning)notify(state.warning);
     if(!mobile)return refresh();
+    reader.search();
     if(state.openFollows)await navigate('following');
     if(state.openDigest)await openLatestDigest();
     watchAnalysis();

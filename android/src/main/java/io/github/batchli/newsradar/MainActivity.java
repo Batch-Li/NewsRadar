@@ -29,6 +29,8 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://reader.newsradar.invalid/";
     private final ExecutorService tasks = Executors.newSingleThreadExecutor();
+    private final Network searchNetwork = new Network();
+    private final ExecutorService searches = Executors.newFixedThreadPool(2);
     private final ExecutorService updates = Executors.newSingleThreadExecutor();
     private final ExecutorService translations = Executors.newSingleThreadExecutor();
     private final Network translationNetwork = new Network();
@@ -163,11 +165,12 @@ public final class MainActivity extends Activity {
             }
             boolean update="checkUpdate".equals(action) || "installUpdate".equals(action);
             boolean automatic="autoTranslate".equals(action);
-            (update?updates:automatic?translations:tasks).execute(() -> {
+            ("searchNews".equals(action)?searches:update?updates:automatic?translations:tasks).execute(() -> {
                 JSONObject result = new JSONObject();
                 try {
                     JSONObject args = new JSONObject(payload);
                     Object value = switch (action) {
+                        case "searchNews" -> NewsSearch.query(searchNetwork,args.getString("keyword"));
                         case "readerLoad" -> files.load();
                         case "readerSave" -> { files.save(args); yield true; }
                         case "deliver" -> {
@@ -295,6 +298,8 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        searches.shutdownNow();
+        searchNetwork.cancel();
         tasks.shutdownNow();
         translations.shutdownNow();
         translationNetwork.cancel();
