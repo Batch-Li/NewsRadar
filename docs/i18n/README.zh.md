@@ -1,28 +1,77 @@
-# NewsRadar 中文使用指南
+# NewsRadar 中文指南
 
-在[项目根目录](../../README.md)运行 `uv run newsradar-trends` 可预览各平台热榜。运行 `uv run newsradar -c data/config.cn.json` 生成中文 AI 简报，默认使用付费的 DeepSeek 模型，需在本地设置 `DEEPSEEK_API_KEY`。
+[在线预览](https://batch-li.github.io/NewsRadar/) · [桌面测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [项目首页](../../README.md)
 
-## 支持的信息源
+## 桌面阅读
 
-| 信息源 | 抓取内容 | 评论收集 |
+打开「今日热榜」，在侧栏选择一个平台，点开标题就能看到正文和评论。想跟踪同一件事，在右上角输入关键词。切回「今日热榜」可以浏览全部订阅。
+
+[![今日热榜与国内外平台侧栏](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
+
+第一次使用时，先到「偏好设置」选好模型服务，粘贴 API Key，测试连接后保存。回到首页点「生成简报」。在「历史记录」里按时间打开之前的版本，点「复制 Markdown」可以把整份简报贴到笔记里。
+
+| 功能 | 入口 |
+| --- | --- |
+| 切换模型、设定评分门槛与入选条数 | 偏好设置 |
+| 添加社区、账号、频道和 RSS | 信息源 |
+| 配置微信、邮件和群机器人 | 消息推送 |
+| 打开本地简报文件夹 | 历史记录 |
+
+## 信息源
+
+| 平台 | 内容 | 评论采集 |
 | --- | --- | --- |
-| **微博** `weibo` | 热搜词、排名和热度，链接到相关微博。过滤标记为广告的条目 | OpenCLI 选取一条含完整热词的微博，读取一级评论 |
-| **知乎** `zhihu` | 热榜问题、问题摘录和热度，链接到问题页 | OpenCLI 读取默认排序下首个回答的一级评论，答文本身不算评论 |
-| **哔哩哔哩（B 站）** `bilibili` | 全站热门视频、UP 主、简介和播放量，链接到视频页 | 默认从榜单前三个视频各取最多 3 条公开评论。备用热搜榜不直接附带视频评论 |
-| **抖音** `douyin` | 热榜话题、排名和热度，优先链接到话题页 | OpenCLI 搜索相关视频，核对文案后读取一级评论 |
-| **小红书** `xiaohongshu` | 热点日榜的话题、排名和热度，链接到相关笔记搜索页 | OpenCLI 搜索相关笔记，核对标题后读取一级评论 |
-| Hacker News | 热门文章及讨论链接 | 支持按条数限制 |
-| RSS / Atom | 订阅更新，可选全文提取 | — |
-| Reddit | 版块帖子和用户动态 | 支持按条数限制 |
-| Telegram | 公开频道消息 | — |
-| X / Twitter | 用户动态和关键词搜索 | Apify 模式可选热门回复 |
-| Bluesky / Mastodon | 公开账号、关键词或话题标签 | — |
-| GitHub | 用户动态、仓库发布和热门项目 | — |
-| OpenBB / GDELT / Google News | 自选股资讯和关键词新闻 | — |
+| 微博 `weibo` | 热搜词、名次、热度 | OpenCLI 读取含完整热词的微博评论 |
+| 知乎 `zhihu` | 热榜问题、摘录、热度 | OpenCLI 读取首个回答的一级评论 |
+| B 站 `bilibili` | 全站视频、作者、简介和播放量 | 默认从前三个视频各取三条公开评论 |
+| 抖音 `douyin` | 热点话题、名次和热度 | OpenCLI 按文案匹配视频，读取一级评论 |
+| 小红书 `xiaohongshu` | 日榜话题、名次和热度 | OpenCLI 按标题匹配笔记，读取一级评论 |
+
+榜单使用北京时间。小红书日榜来自 [China Trends](https://github.com/okdataapi/china-trends)，其余四个平台优先读取公开接口。
+
+### 海外与订阅
+
+同一个开源项目，可以从好几个地方跟进。GitHub 订阅新版本，X 追踪开发者动态，Reddit 看用户的使用反馈。把维护者的博客也加进来，等技术复盘发布时，就能在简报里读到具体的实现过程。
+
+| 平台 | 桌面端填写示例 |
+| --- | --- |
+| X | 账号和关键词可分别填写，多项用逗号分隔。填入 Apify Token 后可开启热门回复，采集按 Apify 用量计费 |
+| Reddit | 版块填 `technology, LocalLLaMA`，也可以另填用户名称 |
+| GitHub | 仓库填 `astral-sh/uv`，留空读取 Trending |
+| Hacker News | 打开开关，读取热门文章和评论 |
+| RSS / Atom | 每行填一个公开订阅地址，例如 `https://simonwillison.net/atom/everything/` |
+| Telegram | 填公开频道的用户名 |
+| Bluesky | 填账号标识，例如 `bsky.app` |
+| Mastodon | 填完整账号，例如 `mastodon@mastodon.social` |
+| Google News、GDELT | 填新闻关键词，例如 `artificial intelligence` |
+
+## 通用接口
+
+桌面端的「自定义」支持 OpenAI 兼容的 Chat Completions 接口。填写服务商给出的 Base URL、模型名和 API Key。Key 按接口地址分别保存在系统凭据库里。
+
+![服务预设与简报规则](../assets/readme/settings.png)
+
+命令行用户可以把 [国内配置](../../data/config.cn.json) 复制为 `data/config.json`，将其中的 `ai` 替换为以下内容。已有个人配置时，直接编辑对应字段。
+
+```json
+{
+  "ai": {
+    "provider": "openai",
+    "base_url": "https://api.example.com/v1",
+    "model": "your-model-id",
+    "api_key_env": "NEWSRADAR_API_KEY",
+    "languages": ["zh"]
+  }
+}
+```
+
+把地址和模型名换成服务商提供的值。在项目根目录的 `.env` 中设置 `NEWSRADAR_API_KEY`，运行 `uv run newsradar`。候选内容和评论交给选定的模型处理。将 `languages` 改为 `["zh", "en"]` 可同时生成中英文简报。
 
 ## 评论采集
 
-先复制[国内配置](../../data/config.cn.json)到 `data/config.json`，已有个人配置时直接编辑相应平台。在 `sources` 下修改目标平台。以下示例从微博热搜的前两条中各尝试读取最多 3 条评论。
+桌面端可以在「偏好设置」里开关 B 站和 Reddit 的评论。X 的热门回复开关位于「信息源」的 X 账号设置中。
+
+命令行用户安装 [OpenCLI](https://github.com/jackwener/opencli)，连接已登录的浏览器后，可在个人配置的 `sources` 中为各平台分别开启评论。下面的配置从微博热搜前两条中各选一条相关微博，摘选三条评论。
 
 ```json
 {
@@ -37,18 +86,46 @@
 }
 ```
 
-- `fetch_limit` 限制每个平台读取的榜单条数，范围为 1 至 100。实际条数取决于数据源。
-- `fetch_comments` 限制每条作品的评论数，范围为 0 至 20，设为 0 即关闭。启用后，`comment_item_limit` 指定从榜首开始处理的条目数，范围为 1 至 10。
-- `public` 仅用于 B 站公开视频。其他平台需先安装 [OpenCLI](https://github.com/jackwener/opencli)，连接已登录的浏览器，确认允许访问相应平台后，再为该平台设置 `opencli`。配置文件无需保存 Cookie。
-- 用 `uv run newsradar-trends -c data/config.json` 检查结果。每个热词最多关联一条作品，未匹配或访问受限时保留热榜。摘选的评论仅反映该作品下的部分观点。AI 简报会把评论交给所配置的模型处理。
+| 字段 | 用途 |
+| --- | --- |
+| `fetch_limit` | 每个平台读取的榜单条数，1 至 100 |
+| `comment_provider` | `public` 读取 B 站公开评论，`opencli` 通过浏览器访问所选平台 |
+| `comment_item_limit` | 从榜首开始读取评论的条目数，1 至 10 |
+| `fetch_comments` | 每条作品的评论数，0 至 20，填 0 关闭 |
 
-## 榜单时间与简报筛选
+用 `uv run newsradar-trends -c data/config.json` 预览新的榜单与评论。
 
-小红书采用 [okdata.online 的每日榜单](https://github.com/okdataapi/china-trends)。其余平台直连失败时读取同一项目的公开快照，B 站此时显示热搜词。超过 48 小时的小红书日榜和超过 12 小时的其他备用榜单会被跳过。榜单按北京时间标记采集时刻，`--hours` 不回溯历史排名。
+## 八条简报
 
-[国内配置](../../data/config.cn.json)将评分门槛设为 5 分，同一事件跨平台合并，单个平台最多入选 3 条。调整 `processing.profile_settings.social-trends.threshold` 可改变门槛，调整 `digest.category_groups` 可改变平台配额。
+假设最近在准备一次摄影旅行，想多看实拍视频和旅行笔记。把 `data/config.json` 中的 `digest` 换成下面这一段，五个平台加起来最多八条。
 
-[完整配置参考](../configuration.md) · [自定义处理规则](../profiles.md) · [消息投递](../configuration.md#webhook-notification) · [第三方许可](../../third_party/licenses/)
+```json
+{
+  "digest": {
+    "max_items": 8,
+    "profile_order": ["social-trends"],
+    "category_groups": {
+      "weibo": {"categories": ["weibo"], "limit": 1},
+      "zhihu": {"categories": ["zhihu"], "limit": 1},
+      "bilibili": {"categories": ["bilibili"], "limit": 3},
+      "douyin": {"categories": ["douyin"], "limit": 1},
+      "xiaohongshu": {"categories": ["xiaohongshu"], "limit": 2}
+    }
+  }
+}
+```
+
+`fetch_limit` 控制读进来的篇数，`limit` 控制最后留几篇。比如 B 站读入十条，合并同一话题后，取分数最高的三条。评分门槛在 `processing.profile_settings.social-trends.threshold` 中设置。
+
+## 消息推送
+
+在桌面端的「消息推送」中保存常用渠道。生成简报时可选「仅保存到本地」或「生成并推送」。
+
+- **微信**　点击「扫码连接」，在手机上确认登录，再给机器人发送一条消息。打开微信推送并保存。
+- **邮箱**　填写 SMTP 服务器、端口、发件邮箱、授权码和收件邮箱。QQ 邮箱可使用 `smtp.qq.com` 和端口 `465`。
+- **群机器人**　选择飞书、企业微信、钉钉、Slack、Discord、Lark 或通用 Webhook，粘贴机器人地址并保存。
+
+[完整配置](../configuration.md) · [自定义栏目](../profiles.md) · [投递模板](../configuration.md#webhook-notification) · [第三方许可](../../third_party/licenses/)
 
 <!-- whats-new:start -->
 - **[v0.1.0 — 五平台热榜与评论采集](../../CHANGELOG.md)**
