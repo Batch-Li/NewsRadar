@@ -16,6 +16,7 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
@@ -45,18 +46,26 @@ final class AppUpdater {
         if (automatic && !cached.isEmpty() && age>=0 && age<TimeUnit.DAYS.toMillis(1)) {
             candidate=new ReleaseInfo(new JSONObject(cached),BuildConfig.VERSION_NAME);
         } else {
-            String response;
-            try {
-                response=network.get(ReleaseInfo.LATEST);
-                candidate=new ReleaseInfo(new JSONObject(response),BuildConfig.VERSION_NAME);
-            } catch (IOException | org.json.JSONException unavailable) {
-                response=network.get(ReleaseInfo.DOWNLOADS+"latest.json");
-                candidate=new ReleaseInfo(new JSONObject(response),BuildConfig.VERSION_NAME);
+            String response=null;
+            for (String location:new String[]{ReleaseInfo.LATEST,ReleaseInfo.DOWNLOADS+"latest.json",
+                    ReleaseInfo.CDN+"latest.json",ReleaseInfo.RAW+"latest.json"}) {
+                if (Thread.currentThread().isInterrupted()) throw new IOException();
+                try {
+                    String data=network.chart(location,null);
+                    ReleaseInfo parsed=new ReleaseInfo(new JSONObject(data),BuildConfig.VERSION_NAME);
+                    response=data;
+                    candidate=parsed;
+                    if (parsed.newer || location.equals(ReleaseInfo.LATEST)) break;
+                } catch (IOException | org.json.JSONException | ReaderStore.Notice unavailable) {
+                    // Continue with an independently reachable origin.
+                }
             }
+            if (response==null) throw new ReaderStore.Notice("更新站点暂时无法连接");
             cache.edit().putString("metadata",response).putLong("checked",now).apply();
         }
         return new JSONObject().put("available",candidate.newer).put("version",candidate.version)
-                .put("size",candidate.size).put("notes",candidate.notes).put("mirror",candidate.mirror);
+                .put("size",candidate.size).put("notes",candidate.notes).put("mirror",candidate.mirror)
+                .put("download",candidate.url).put("browser",candidate.downloadUrls()[0]);
     }
 
     void close() {
@@ -72,13 +81,27 @@ final class AppUpdater {
     }
 
     private void download(ReleaseInfo info,File output) throws Exception {
-        try {
-            downloadFrom(info,info.mirror,output);
-        } catch (IOException | ReaderStore.Notice unavailable) {
-            if (Thread.currentThread().isInterrupted()) throw unavailable;
-            progress("正在切换至 GitHub…");
-            downloadFrom(info,info.url,output);
+        String[] urls=info.downloadUrls();
+        if (output.length()==info.size && verified(info,output)) return;
+        for(int i=0;i<urls.length;i++){
+            progress("下载线路 "+(i+1)+" / "+urls.length);
+            try {
+                downloadFrom(info,urls[i],output);
+                return;
+            } catch (IOException | ReaderStore.Notice unavailable) {
+                if(Thread.currentThread().isInterrupted() || i==urls.length-1)throw unavailable;
+            }
         }
+    }
+
+    private static boolean verified(ReleaseInfo info, File file) throws Exception {
+        if(file.length()!=info.size)return false;
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try(FileInputStream input=new FileInputStream(file)){
+            byte[] block=new byte[32768];
+            for(int n;(n=input.read(block))!=-1;)digest.update(block,0,n);
+        }
+        return info.matches((int)file.length(),digest.digest());
     }
 
     private void downloadFrom(ReleaseInfo info,String source,File output) throws Exception {
@@ -89,7 +112,9 @@ final class AppUpdater {
             transfer=conn;
             try {
                 conn.setConnectTimeout(8000);
-                conn.setReadTimeout(15000);
+                conn.setReadTimeout(25000);
+                long offset=output.length();
+                if(offset>0 && offset<info.size)conn.setRequestProperty("Range","bytes="+offset+"-");
                 conn.setUseCaches(false);
                 conn.setRequestProperty("Accept-Encoding","identity");
                 conn.setInstanceFollowRedirects(false);
@@ -102,16 +127,17 @@ final class AppUpdater {
                     if (!ReleaseInfo.allowedRedirect(target)) throw new ReaderStore.Notice("下载地址校验失败");
                     continue;
                 }
-                if (status!=200) throw new ReaderStore.Notice("下载服务异常（HTTP "+status+"）");
-                MessageDigest digest=MessageDigest.getInstance("SHA-256");
-                int count=0,reported=-1;
-                try (InputStream input=conn.getInputStream(); FileOutputStream stream=new FileOutputStream(output)) {
+                boolean append=status==206&&ReleaseInfo.canAppend(conn.getHeaderField("Content-Range"),offset,info.size);
+                if (status!=200&&!append) throw new ReaderStore.Notice("下载服务异常（HTTP "+status+"）");
+                if(conn.getContentType()!=null&&conn.getContentType().startsWith("text/html"))
+                    throw new ReaderStore.Notice("下载站点未返回安装包");
+                int count=append?(int)offset:0,reported=-1;
+                try (InputStream input=conn.getInputStream(); FileOutputStream stream=new FileOutputStream(output,append)) {
                     byte[] bytes=new byte[32768];
                     for (int n;(n=input.read(bytes))!=-1;) {
                         count+=n;
                         if (Thread.currentThread().isInterrupted()) throw new IOException();
                         if (count>info.size) throw new ReaderStore.Notice("安装包大小不符");
-                        digest.update(bytes,0,n);
                         stream.write(bytes,0,n);
                         int percent=(int)(count*100L/info.size);
                         if (percent>=reported+5) {
@@ -122,7 +148,7 @@ final class AppUpdater {
                 }
                 if (count!=info.size) throw new ReaderStore.Notice("下载中断，安装包不完整");
                 progress("正在校验安装包…");
-                if (!info.matches(count,digest.digest())) throw new ReaderStore.Notice("安装包校验失败");
+                if (!verified(info,output)) throw new ReaderStore.Notice("安装包校验失败");
                 return;
             } finally {
                 conn.disconnect();
@@ -180,7 +206,7 @@ final class AppUpdater {
         File folder=new File(activity.getCacheDir(),"updates");
         if (!folder.isDirectory() && !folder.mkdirs()) throw new ReaderStore.Notice("无法创建下载目录");
         if (folder.getUsableSpace()<info.size) throw new ReaderStore.Notice("存储空间不足");
-        File file=new File(folder,"NewsRadar.apk");
+        File file=new File(folder,"NewsRadar-"+info.version+".apk");
         download(info,file);
         if (!compatible(info,file)) throw new ReaderStore.Notice("安装包版本或签名不匹配");
         Uri uri=FileProvider.getUriForFile(activity,activity.getPackageName()+".updates",file);

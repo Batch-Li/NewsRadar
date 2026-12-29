@@ -33,6 +33,7 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
     configure(prefs);
     const marks=new Map();
     let dirty=false,compared=false;
+    const comparedSources=[];
     for(const id of prefs.sources){
       const info=health[id];
       if(info?.status!=='direct')continue;
@@ -56,6 +57,7 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
       boards.set(id,next);
       dirty||=shared&&reordered;
       compared||=!!previous;
+      if(previous)comparedSources.push(id);
       const byKey=new Map(rows.map(row=>[row[0],row]));
       for(const item of group){
         const key=item.boardId||item.url;
@@ -66,7 +68,7 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
       }
     }
     if(dirty)write();
-    return {compared,items:items.map(item=>({...item,added:false,move:0,...marks.get(item)}))};
+    return {compared,comparedSources,items:items.map(item=>({...item,added:false,move:0,...marks.get(item)}))};
   }
   return {configure,update,publicChart};
 };

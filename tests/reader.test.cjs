@@ -219,3 +219,20 @@ test('Automatic translation only selects new foreign titles on enabled public bo
   prefs.xFeed='https://example.org/custom';
   assert.deepEqual([...reader.publicTitles(items,prefs,health,publicChart)],['hackernews']);
 });
+
+test('Analysis scope keeps the chosen headline, optional public excerpt and translation only',async()=>{
+  const r=reader(['weibo'],{includeDetails:true});
+  const data=board('公开标题');
+  data.entries[0].detail='补充信息';
+  data.entries.push({rank:2,title:'未选条目',url:'https://s.weibo.com/weibo?q=other'});
+  r.direct(data);
+  await r.mobile('state');
+  const live=await r.mobile('initial');
+  const chosen={...live.items[0],translated:'已翻译'};
+  await r.mobile('generate',{selection:[chosen]});
+  const {items}=r.calls.find(e=>e.action==='startAnalysis').data;
+  assert.equal(items.length,1);
+  assert.equal(items[0].detail,'补充信息');
+  assert.equal(items[0].translated,'已翻译');
+  await assert.rejects(r.mobile('generate',{selection:[{...chosen,title:'已过期'}]}),/已变化/);
+});

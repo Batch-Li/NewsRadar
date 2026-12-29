@@ -48,6 +48,16 @@ class Preferences(BaseModel):
     endpoint: str = "https://api.deepseek.com"
     model: str = Field("deepseek-flash", min_length=1, max_length=200)
     autoTranslate: Literal["ask", "on", "off"] = "ask"
+    morning: bool = False
+    evening: bool = False
+    alerts: bool = False
+    includeDetails: bool = False
+    morningTime: str = Field("08:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    eveningTime: str = Field("18:00", pattern=r"^(?:[01][0-9]|2[0-3]):[0-5][0-9]$")
+    dailyCalls: int = Field(0, ge=0)
+    dailyBudget: float = Field(0.0, ge=0, allow_inf_nan=False)
+    inputPrice: float = Field(0.0, ge=0, allow_inf_nan=False)
+    outputPrice: float = Field(0.0, ge=0, allow_inf_nan=False)
     sources: list[str] = Field(default_factory=lambda: CHARTS + PUBLIC_FEEDS)
     publicFeeds: list[Literal["twitter","reddit","github","hackernews"]] | None = None
     xUsers: str = ""
@@ -166,6 +176,8 @@ class Settings:
 
     def save(self, data: dict, credentials: dict) -> None:
         prefs = Preferences.model_validate(data)
+        if prefs.dailyBudget and not (prefs.inputPrice and prefs.outputPrice):
+            raise Notice("请填写每百万输入和输出 Token 的价格后再设置每日预算。")
         if prefs.email:
             if not re.fullmatch(r"[\w.-]+", prefs.smtp) or not all(
                 re.fullmatch(r"[^\s,@<>]+@[^\s,@<>]+", addr) for addr in (prefs.sender, prefs.recipient)
@@ -228,15 +240,15 @@ class Settings:
                 os.environ[APIFY_ENV] = previous
 
     @contextmanager
-    def credentials(self, *, deliver: bool):
+    def credentials(self, *, deliver: bool, model: bool = True):
         prefs = self.prefs
-        required = ["key"]
+        required = ["key"] if model else []
         if deliver and prefs.webhook:
             required.append("hook")
         if deliver and prefs.email:
             required.append("password")
         values = {ENV[k]: self.read(prefs, k) for k in required}
-        if not values[ENV["key"]]:
+        if model and not values[ENV["key"]]:
             raise Notice("请先为当前接口填写 API Key。")
         if not all(values.values()):
             raise Notice("请先补全推送设置中的凭据。")

@@ -25,6 +25,10 @@ import markdown
 from pydantic import ValidationError
 from rich.console import Console
 
+from desktop import reader_files
+from desktop.schedule import Schedule
+from desktop.usage import Usage
+from desktop.preferences import APP_NAME
 from desktop.heat import METRICS, relative_positions
 from desktop.sources import CHARTS, PUBLIC_FEEDS, bounded_items
 from desktop.preferences import ROOT, Notice, Preferences, Settings, data_directory, system_vault
@@ -45,8 +49,12 @@ UI = Path(__file__).parent / "ui"
 
 def document() -> str:
     html = (UI / "index.html").read_text(encoding="utf-8")
-    scripts = "\n".join((UI / name).read_text(encoding="utf-8") for name in ("translate.js", "changes.js", "app.js"))
-    html = html.replace("/*STYLE*/", (UI / "style.css").read_text(encoding="utf-8")).replace("/*SCRIPT*/", scripts)
+    scripts = "\n".join((UI / name).read_text(encoding="utf-8") for name in ("translate.js", "changes.js", "library.js", "reader.js", "app.js"))
+    html = html.replace("/*STYLE*/", "\n".join((UI / name).read_text(encoding="utf-8") for name in ("style.css", "reader.css"))).replace("/*SCRIPT*/", scripts)
+    for file in (UI / "brands").iterdir():
+        if file.suffix in (".png", ".svg"):
+            mime = "image/png" if file.suffix == ".png" else "image/svg+xml"
+            html = html.replace(f"brands/{file.name}", f"data:{mime};base64," + base64.b64encode(file.read_bytes()).decode())
     for asset in ("landscape.svg", "icon.svg"):
         art = base64.b64encode((UI / asset).read_bytes()).decode()
         html = html.replace(asset, "data:image/svg+xml;base64," + art)
@@ -112,6 +120,10 @@ class DesktopStorage(StorageManager):
                 continue
             quick = path.name.endswith("-quick-zh.md")
             title = "本地速览" if quick else "每日简报"
+            if path.name.endswith("-morning-zh.md"):
+                title = "晨报"
+            elif path.name.endswith("-evening-zh.md"):
+                title = "晚报"
             try:
                 stamp = datetime.fromtimestamp(path.stat().st_mtime)
                 if query and query not in f"{stamp:%Y-%m-%d} {title}":
@@ -199,6 +211,7 @@ class Desktop:
     def __init__(self, directory: Path, vault):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._settings = Settings(directory, vault)
+        self._usage = Usage(directory)
         self._storage = DesktopStorage(str(directory))
         self._console = Console(file=io.StringIO(), color_system=None)
         self._busy = threading.Lock()
@@ -233,7 +246,8 @@ class Desktop:
         """Only expose fixed operations. Never return provider exceptions to JS."""
         data = data or {}
         try:
-            return {"ok": True, "value": self._dispatch(action, data)}
+            with self._usage.track(self._settings.prefs):
+                return {"ok": True, "value": self._dispatch(action, data)}
         except Notice as exc:
             message = str(exc)
         except asyncio.CancelledError:
@@ -251,6 +265,13 @@ class Desktop:
         return {"ok": False, "error": message}
 
     def _dispatch(self, action, data):
+        if action == "usage":
+            return self._usage.summary()
+        if action == "readerLoad":
+            return reader_files.load(self._storage)
+        if action == "readerSave":
+            atomic_write_text(self._storage.data_dir / "reader.json", reader_files.library(data))
+            return True
         if action == "progress":
             return self._progress.copy()
         if action == "cancel":
@@ -303,6 +324,31 @@ class Desktop:
             if action == "state":
                 return {**self._state(), "boardHistory": self._storage.board_history(),
                         "publicTranslations": self._storage.board_history("public-translations.json")}
+            if action in ("readerImport", "readerExport"):
+                ok = reader_files.dialog(action == "readerExport", self._storage, self._settings)
+                if ok and action == "readerImport":
+                    self._cache = None
+                return ok
+            if action == "removeEntry":
+                self._storage.read_digest(data["id"])
+                (self._storage.summaries_dir / data["id"]).unlink()
+                return self._storage.history()
+            if action == "forget":
+                field = data["field"]
+                settings = self._settings
+                changes = {"hook": {"webhook": False}, "password": {"email": False},
+                           "key": {"autoTranslate": "ask"}, "apify": {}}
+                if field not in changes or not settings.read(settings.prefs, field):
+                    raise Notice("请选择已保存的凭据。")
+                if field == "apify" and not settings.prefs.public_feed("twitter"):
+                    changes[field]["publicFeeds"] = [n for n in PUBLIC_FEEDS if n == "twitter" or settings.prefs.public_feed(n)]
+                previous = settings.prefs
+                settings.save({**previous.model_dump(), **changes[field]}, {})
+                settings.vault.delete_password(APP_NAME, previous.account(field))
+                self._cache = None
+                return self._state()
+            if action == "deliver":
+                return asyncio.run(self._deliver(data.get("text", "")))
             if action == "archive":
                 text = data.get("markdown")
                 if not isinstance(text, str) or not text.startswith("# 本地速览\n") or len(text) > 1_000_000:
@@ -323,6 +369,34 @@ class Desktop:
             self._console.file.seek(0)
             self._console.file.truncate()
             self._busy.release()
+
+    async def _deliver(self, text):
+        if not isinstance(text, str) or not text.strip() or len(text) > 100_000:
+            raise Notice("请检查推送正文。")
+        prefs = self._settings.prefs
+        cfg = prefs.pipeline(deliver=True)
+        if cfg.webhook:
+            cfg.webhook.delivery = "summary"
+            cfg.webhook.layout = "markdown"
+        with self._settings.credentials(deliver=True, model=False):
+            pub = NewsRadarOrchestrator(cfg, self._storage, console=self._console, base_dir=ROOT).publisher
+        date = datetime.now().date().isoformat()
+        sent = []
+        self._progress = {"label": "正在推送", "publishing": True}
+        if pub.webhook:
+            results = await pub.webhook.send_daily_summary(
+                summary=text, important_items=[], all_items_count=0, date=date, lang="zh", summarizer=pub.summarizer,
+            )
+            sent.append(f"群机器人 {sum(r.sent for r in results)}/{len(results)}")
+        if pub.email:
+            count = pub.email.send_daily_summary(text, f"NewsRadar · {date}", [prefs.recipient], language="zh")
+            sent.append(f"邮件 {count}/1")
+        if pub.wechat:
+            result = await pub.wechat.send_daily_summary(text, "zh")
+            sent.append(f"微信 {int(result.sent)}/1")
+        if not sent:
+            raise Notice("请选择推送渠道。")
+        return " · ".join(sent)
 
     async def _translate(self, prefs, data):
         items = data.get("items", [])
@@ -390,6 +464,12 @@ class Desktop:
             result = self._cache.view()
             if not generate:
                 return result
+            if "selection" in data:
+                allowed = {(i["platform"], i["url"], i["title"]) for i in data["selection"]}
+                items = [item for item, row in zip(items, result["items"])
+                         if (row["platform"], row["url"], row["title"]) in allowed]
+                if not items or len(items) != len(allowed):
+                    raise Notice("所选内容已变化，请刷新后重新选择。")
             self._progress = {"label": f"正在评选 {len(items)} 条热点"}
             merged = worker.merge_cross_source_duplicates([item.model_copy(deep=True) for item in items])
             scored = await worker.analyze_items(merged)
@@ -487,8 +567,13 @@ def main(*, smoke=False):
             assert "pywebviewready" in document()
             assert system_vault() is not None
         return
-    webview.create_window(
-        "NewsRadar", html=document(), js_api=Desktop(data_directory(), system_vault()),
+    bridge = Desktop(data_directory(), system_vault())
+    window = webview.create_window(
+        "NewsRadar", html=document(), js_api=bridge,
         width=1220, height=820, min_size=(860, 615), text_select=True, background_color="#F6F7FA",
     )
+    schedule = Schedule(bridge._storage, lambda: bridge._settings.prefs,
+                        lambda message: window.evaluate_js(f"(window.newsNotice || (x=>window.pendingNotice=x))({json.dumps(message)})"))
+    window.events.loaded += schedule.start
+    window.events.closed += schedule.stop
     webview.start(gui="edgechromium" if sys.platform == "win32" else "cocoa")

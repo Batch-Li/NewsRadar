@@ -267,3 +267,42 @@ def test_public_chart_history_excludes_raw_links_and_private_feeds(tmp_path):
     assert ui.invoke("rememberBoards", {"weibo": board, "zhihu": unsafe, "twitter": board})["ok"]
     state = Desktop(tmp_path, MemoryVault()).invoke("state")["value"]
     assert state["boardHistory"] == {"weibo": board}
+
+def test_reading_backup_is_portable_and_uses_only_reading_preferences(tmp_path):
+    from desktop import reader_files
+    source = Desktop(tmp_path / "source", MemoryVault())
+    destination = Desktop(tmp_path / "destination", MemoryVault())
+    prefs = Preferences(take=17, model="private-model", rss="https://example.org/private")
+    assert source.invoke("save", {"prefs": prefs.model_dump(), "secrets": {"key": "private-secret"}})["ok"]
+    lib = dict(version=1, seq=2, items=[], rules=[], follows=[dict(keyword="科学", muted=False, category="阅读")])
+    assert source.invoke("readerSave", lib)["ok"]
+    assert source.invoke("archive", {"markdown": "# 本地速览\n\n# 今日"})["ok"]
+    path = tmp_path / "transfer.json"
+    reader_files.backup(path, source._storage, prefs)
+    text = path.read_text(encoding="utf-8")
+    assert "private" not in text and "endpoint" not in text
+    for _ in range(2):
+        reader_files.restore(path, destination._storage, destination._settings)
+    assert destination.invoke("readerLoad")["value"] == lib
+    assert destination._settings.prefs.take == 17 and destination._settings.prefs.model != prefs.model
+    entries = destination.invoke("history")["value"]
+    assert len(entries) == 1
+    assert not destination.invoke("removeEntry", {"id": "../reader.json"})["ok"]
+    assert destination.invoke("readerLoad")["value"] == lib
+
+
+def test_reviewed_delivery_preserves_edits_without_model_credentials(tmp_path, monkeypatch):
+    ui = Desktop(tmp_path, MemoryVault())
+    prefs = Preferences(webhook=True, platform="feishu")
+    assert ui.invoke("save", {"prefs": prefs.model_dump(), "secrets": {"hook": "https://example.org/hook"}})["ok"]
+    sent = []
+
+    async def capture(self, **data):
+        messages = self.build_daily_summary_messages(**data)
+        sent.extend(m["summary"] for m in messages)
+        return [SimpleNamespace(sent=True)]
+
+    monkeypatch.setattr(WebhookNotifier, "send_daily_summary", capture)
+    assert ui.invoke("deliver", {"text": "已编辑正文"})["ok"]
+    assert sent == ["已编辑正文"]
+    assert ui.invoke("usage")["value"]["calls"] == 0

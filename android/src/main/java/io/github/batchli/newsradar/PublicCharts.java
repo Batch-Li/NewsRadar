@@ -42,6 +42,21 @@ final class PublicCharts {
         {"hackernews","https://news.ycombinator.com/rss",null,null}
     };
 
+    static boolean isSearch(String url) {
+        for (String[] site:SITES) if (site[3]!=null&&url.startsWith(site[3])) return true;
+        return false;
+    }
+
+    // Keep only the publisher's inline description. Never request article pages or retain markup.
+    static String excerpt(String raw) {
+        if (raw.isEmpty()) return "";
+        Document doc=Jsoup.parseBodyFragment(raw);
+        doc.select("script,style,noscript,iframe,form").remove();
+        String text=doc.text().replaceAll("(?i)https?://\\S+"," ").replaceAll("\\s+"," ").trim();
+        if (text.length()<8 || text.equalsIgnoreCase("comments") || text.equalsIgnoreCase("[comments]")) return "";
+        return text.codePointCount(0,text.length())<=360?text:text.substring(0,text.offsetByCodePoints(0,360));
+    }
+
     static JSONObject load(Network network, JSONArray requested) throws Exception {
         Set<String> names=new HashSet<>();
         for (int i=0; i<requested.length(); i++) names.add(requested.getString(i));
@@ -143,13 +158,16 @@ final class PublicCharts {
             for (Element post:doc.select("entry")) {
                 String link=post.select("link[href]").attr("href");
                 if (!link.matches("https://www\\.reddit\\.com/r/\\w+/comments/[A-Za-z0-9]+/[^\\s]*")) continue;
-                rows.put(new JSONObject().put("title",post.select("title").text()).put("url",link));
+                Element content=Jsoup.parseBodyFragment(post.select("content").text()).selectFirst(".md");
+                rows.put(new JSONObject().put("title",post.select("title").text()).put("url",link)
+                        .put("detail",content==null?"":content.html()));
             }
         } else if (name.equals("hackernews")) {
             for (Element post:doc.select("item")) {
                 String link=post.select("comments").text();
                 if (!link.matches("https://news\\.ycombinator\\.com/item\\?id=\\d+")) continue;
-                rows.put(new JSONObject().put("title",post.select("title").text()).put("url",link));
+                rows.put(new JSONObject().put("title",post.select("title").text()).put("url",link)
+                        .put("detail",post.select("description").text()));
             }
         }
         for (String[] site:SITES) if (site[0].equals(name)) return parse(site,rows,at,false);
@@ -163,7 +181,7 @@ final class PublicCharts {
         for (int i=0; i<rows.length() && entries.length()<50; i++) {
             JSONObject row=rows.optJSONObject(i);
             if (row==null) continue;
-            String title, url=null;
+            String title, url=null, detail="";
             int rank=i+1;
             if (snapshot) {
                 title=row.optString("zh","");
@@ -174,6 +192,7 @@ final class PublicCharts {
                 case "github","reddit","hackernews" -> {
                     title=row.optString("title","");
                     url=row.getString("url");
+                    detail=row.optString("detail","");
                 }
                 case "weibo" -> {
                     if (row.optInt("is_ad")==1) continue;
@@ -186,11 +205,13 @@ final class PublicCharts {
                     if (target==null || !"question".equals(target.optString("type","question"))
                         || !target.optString("id").matches("[0-9]+")) continue;
                     title=target.optString("title","");
+                    detail=target.optString("excerpt","");
                     url="https://www.zhihu.com/question/"+target.optString("id");
                 }
                 case "bilibili" -> {
                     if (!row.optString("bvid").matches("BV[0-9A-Za-z]+")) continue;
                     title=row.optString("title","");
+                    detail=row.optString("desc","");
                     url="https://www.bilibili.com/video/"+row.optString("bvid");
                 }
                 case "douyin" -> {
@@ -204,7 +225,12 @@ final class PublicCharts {
             title=title.replaceAll("\\s+"," ").trim();
             if (rank<1 || title.isEmpty() || title.equals("null") || title.length()>500) continue;
             if (url==null) url=site[3]+URLEncoder.encode(title.replaceFirst("…$",""),"UTF-8").replace("+","%20");
-            if (seen.add(url)) entries.put(new JSONObject().put("title",title).put("url",url).put("rank",rank));
+            if (seen.add(url)) {
+                JSONObject entry=new JSONObject().put("title",title).put("url",url).put("rank",rank);
+                String text=excerpt(detail);
+                if (!text.isEmpty()&&!title.contains(text)) entry.put("detail",text);
+                entries.put(entry);
+            }
         }
         if (entries.length()==0) return null;
         return new JSONObject().put("platform",site[0]).put("time",FORMAT.format(at))

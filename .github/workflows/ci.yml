@@ -49,7 +49,8 @@ jobs:
         run: |
           node --check desktop/ui/app.js
           node --check android/src/main/assets/phone.js
-          node --test tests/reader.test.cjs
+          node --check desktop/ui/reader.js
+          node --test tests/*.test.cjs
 
       - name: Run tests
         run: uv run --locked --extra dev pytest

@@ -12,6 +12,8 @@ final class ReleaseInfo {
     static final String LATEST="https://api.github.com/repos/Batch-Li/NewsRadar/releases/latest";
     static final String PAGE="https://github.com/Batch-Li/NewsRadar/releases";
     static final String DOWNLOADS="https://batch-li.github.io/NewsRadar/downloads/";
+    static final String CDN="https://cdn.jsdelivr.net/gh/Batch-Li/NewsRadar@android-download/";
+    static final String RAW="https://raw.githubusercontent.com/Batch-Li/NewsRadar/android-download/";
     private static final String APK="NewsRadar-Android.apk";
     final String version, notes, url, digest, mirror;
     final int size;
@@ -59,6 +61,14 @@ final class ReleaseInfo {
         return "https".equals(target.getProtocol()) && target.getUserInfo()==null && target.getPort()==-1
                 && target.getRef()==null && ("release-assets.githubusercontent.com".equals(target.getHost())
                 || "objects.githubusercontent.com".equals(target.getHost()));
+    }
+
+    String[] downloadUrls() {
+        return new String[]{CDN+APK+"?v="+version,mirror,url,RAW+APK};
+    }
+
+    static boolean canAppend(String range,long offset,int size) {
+        return offset>0 && offset<size && ("bytes "+offset+"-"+(size-1)+"/"+size).equals(range);
     }
 
     boolean matches(int length,byte[] hash) {

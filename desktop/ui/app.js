@@ -9,13 +9,18 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const brands = {
-    weibo:['微博','#ea483c','微'], zhihu:['知乎','#1675ef','知'], bilibili:['B 站','#f2709a','▣'],
-    douyin:['抖音','#17181c','♪'], xiaohongshu:['小红书','#ff2846','小红书'],
-    twitter:['X','#111216','𝕏'], reddit:['Reddit','#ff5700','r'], github:['GitHub','#282a31','GH'],
-    hackernews:['Hacker News','#f56d16','Y'], rss:['RSS','#f79320','◔'], telegram:['Telegram','#24a7e7','➤'],
-    bluesky:['Bluesky','#1586fa','B'], mastodon:['Mastodon','#655ee7','m'], google_news:['Google News','#457df4','G'],gdelt:['GDELT','#408a88','D']
+    weibo:'微博', zhihu:'知乎', bilibili:'B 站',
+    douyin:'抖音', xiaohongshu:'小红书',
+    twitter:'X', reddit:'Reddit', github:'GitHub',
+    hackernews:'Hacker News', rss:'RSS', telegram:'Telegram',
+    bluesky:'Bluesky', mastodon:'Mastodon', google_news:'Google News',gdelt:'GDELT'
   };
   const paths = {
+    overview:'M3 12 12 3l9 9M5 10v11h5v-7h4v7h5V10',
+    following:'M5 4a1 1 0 0 1 1-1h12a1 1 0 0 1 1 1v17l-7-5-7 5z',
+    star:'M12 2 15 9l7 .5-5.5 5 2 7L12 18l-6.5 3.5 2-7-5.5-5L9 9z',
+    me:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0M4 21a8 7 0 0 1 16 0',
+    plus:'M4 12h16M12 4v16',
     languages:'M3 5h12M9 3v2M12 5c-1 6-4 9-9 12m2-9c1 4 4 7 7 8m0 5 5-12 5 12m-8-4h6',
     share:'M12 14V2m-4 4 4-4 4 4M8 9H4v12h16V9h-4',
     quick:'M13 2 4 14h7l-1 8 10-13h-8z',
@@ -32,18 +37,8 @@
     copy:'M8 8h12v13H8zM15 4V3H4v13h1',folder:'M3 6h7l2 2h9v12H3z', key:'M14 14a6 6 0 1 0-4-4l-7 7v4h4v-3h3zm3-7h.1'
   };
   const icon = (name,size=18) => `<svg aria-hidden="true" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`;
-  const marks = {
-    bilibili:'<path d="M8 5l3 3h2l3-3M5 9h14v10H5zM9 13v2m6-2v2"/>',
-    weibo:'<path d="M5 12q4-8 8-6l-.5 3q7-2 6 5c0 6-15 8-15 1q0-2 1-3M16 4q5 0 5 5"/><ellipse cx="11" cy="14.5" rx="3.5" ry="2.5"/>',
-    reddit:'<ellipse cx="12" cy="14" rx="8.5" ry="6"/><path d="M12 8l2-5 4 1M8.5 13h.5m6 0h.5M10 16q2 1.5 4 0"/><circle cx="19" cy="4" r="1"/>',
-    rss:'<path d="M5 5a14 14 0 0 1 14 14M5 11a8 8 0 0 1 8 8M6 18h.1"/>',
-    twitter:'<path d="M5 5h4l10 14h-4zM5 19l6-7m3-2 5-5"/>',
-    douyin:'<path stroke-width="3" d="M13 5v11a3.6 3.6 0 1 1-4-3.6M13 4q.6 5 6 5"/>'
-  };
   function badge(id) {
-    const [,color,initials]=brands[id];
-    const mark=marks[id]?`<svg width="95%" height="95%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${marks[id]}</svg>`:initials;
-    return `<span class="badge ${id}" style="background:${color}" aria-hidden="true">${mark}</span>`;
+    return Object.hasOwn(brands,id)?`<span class="badge ${id}" aria-hidden="true"></span>`:'';
   }
   const ids=Object.keys(brands).filter((id,i)=>!mobile||i<10);
   const globalCharts={twitter:'全球趋势',reddit:'热门帖子',github:'每日趋势',hackernews:'首页热门'};
@@ -57,7 +52,7 @@
     return `<button class="bare language" data-act="translate" aria-label="海外翻译" title="海外翻译" aria-busy="${autoBusy}" aria-pressed="${showChinese}">${icon('languages',21)}</button>`;
   }
   const volumes={'精简':[10,3],'标准':[30,6],'扩展':[50,12]};
-  const pages={today:'今日热榜',quick:'本地速览',digest:'我的简报',history:'历史记录',feeds:'信息源',push:'消息推送',settings:'偏好设置'};
+  const pages={overview:'今日',following:'关注',me:'我的',saved:'收藏',today:'热榜',quick:'本地速览',digest:'我的简报',history:'历史记录',feeds:'信息源',push:'消息推送',settings:'偏好设置'};
   const presets={
     'DeepSeek':['https://api.deepseek.com','deepseek-flash'],
     'OpenAI':['https://api.openai.com/v1','gpt-4.1-mini'],
@@ -65,7 +60,7 @@
     '自定义':['','']
   };
   const channels={feishu:'飞书',wecom:'企业微信',dingtalk:'钉钉',lark:'Lark',slack:'Slack',discord:'Discord',generic:'通用 Webhook'};
-  const state={version:$('meta[name=application-version]')?.content,page:'today',source:'',sort:'rank',query:'',items:[],updated:'',digest:null,history:[],prefs:{},stored:{},busy:false,
+  const state={version:$('meta[name=application-version]')?.content,page:web?'today':'overview',source:'',sort:'rank',query:'',items:[],updated:'',digest:null,history:[],prefs:{},stored:{},busy:false,
     health:{},offline:false,quickText:'',onlyNew:false,compared:false};
   const storyId=item=>item.platform+'|'+item.url;
   let changes,fullListPlace,setupOrigin;
@@ -87,6 +82,7 @@
   }
   function receive(result){
     Object.assign(state,result,changes?.update(result,state.prefs));
+    reader.ingest();
     if(!web)autoDue=true;
   }
   const dateLabel = (d,week=true)=> d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',...(week?{weekday:'long'}:{})});
@@ -114,15 +110,15 @@
   function side() {
     const sources = list=> list.map(id=>{
       const count=state.items.filter(i=>i.platform===id).length;
-      return `<button data-source="${id}" ${state.source===id?'aria-current="page"':''}>${badge(id)}${brands[id][0]}<small>${charts?count:state.prefs.sources.includes(id)?(count||''): '+'}</small></button>`;
+      return `<button data-source="${id}" ${state.source===id?'aria-current="page"':''}>${badge(id)}${brands[id]}<small>${charts?count:state.prefs.sources.includes(id)?(count||''): '+'}</small></button>`;
     }).join('');
     const about=`<button class="about" data-act="about" aria-label="关于 NewsRadar">NewsRadar ${esc(state.version)} · Batch-Li</button>`;
     const logo='<div class="wordmark"><img src="icon.svg" alt="" width="34" height="34">NewsRadar</div>';
-    if(charts)return `${logo}<div class="side-scroll">${nav('today')}${nav('quick')}
+    if(charts)return `${logo}<div class="side-scroll">${nav('overview')}${nav('following')}${nav('today')}${nav('quick')}${nav('saved')}
       <h3>国内平台</h3>${sources(state.prefs.sources)}</div>
       <div class="bottom"><button data-act="demo">${icon('digest')}功能演示</button>
       <button data-act="repo">${icon('open')}GitHub</button>${about}</div>`;
-    return `${logo}<div class="side-scroll">${(demo?['today','digest','history']:['today','quick','digest','history']).map(nav).join('')}
+    return `${logo}<div class="side-scroll">${(demo?['today','digest','history']:['overview','following','today','digest','me']).map(nav).join('')}
     <h3>国内平台</h3>${sources(ids.slice(0,5))}
     <h3>海外与订阅</h3>${sources(ids.slice(5,9))}${sources(ids.slice(9).filter(id=>state.prefs.sources.includes(id)))}</div>
     <div class="bottom">${['feeds','push','settings'].map(nav).join('')}${about}</div>`;
@@ -132,7 +128,7 @@
       <b>${dateLabel(new Date())}</b>
       ${demo?'<button class="demo" data-act="charts">返回热榜 '+icon('open',13)+'</button>':charts?'<button class="demo" data-act="repo">GitHub '+icon('open',13)+'</button>':''}
       <span class="spacer"></span>
-      ${state.page==='today'?translateButton():''}
+      ${['today','overview'].includes(state.page)?translateButton():''}${state.page==='overview'?`<button class="bare" data-act="refresh" aria-label="刷新热榜">${icon('refresh',20)}</button>`:''}
       ${state.page==='today'?`<label class="search">${icon('search',16)}<input type="search" id="query" aria-label="搜索热点" placeholder="搜索热点" value="${esc(state.query)}"></label>
       <button class="bare" title="刷新热榜" aria-label="刷新热榜" data-act="refresh">${icon('refresh',20)}</button>`:''}
     </header>`;
@@ -141,7 +137,7 @@
     const platform = state.source;
     const enabled=state.prefs.sources.includes(platform);
     const current=state.items.filter(i=>!platform||i.platform===platform);
-    const title=platform?brands[platform][0]:charts?'公开热榜':'今日热榜';
+    const title=platform?brands[platform]:charts?'公开热榜':'今日热榜';
     const sub=platform?`${current.length} 条动态`:`${new Set(current.map(i=>i.platform)).size} 个来源　·　${current.length} 条热点`;
     return `<section class="banner">
        <h1>${title}</h1>
@@ -166,7 +162,7 @@
       const status=info.status||'missing';
       counts[status]=(counts[status]||0)+1;
       const count=state.items.filter(item=>item.platform===name).length;
-      return `<div class="statusline"><span class="source">${badge(name)}${brands[name][0]}</span>
+      return `<div class="statusline"><span class="source">${badge(name)}${brands[name]}</span>
         <small>${count} 条</small><span class="state-${status}">${healthLabels[status]}</span>
         <small>${esc(info.preciseTime||info.time||'')}</small></div>`;
     }).join('');
@@ -191,7 +187,7 @@
     const mdText=value=>String(value).replace(/\s+/g,' ').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/[\\[\]*_`~]/g,'\\$&');
     for(const name of state.prefs.sources){
       const rows=[];
-      for(const item of state.items.filter(row=>row.platform===name).sort(order)){
+      for(const item of state.items.filter(row=>row.platform===name&&!reader.blocked(row)).sort(order)){
         if(rows.length>=limit)break;
         let url;
         try{url=new URL(item.url);}catch{continue;}
@@ -200,7 +196,7 @@
         rows.push({item,url:url.href});
       }
       if(!rows.length)continue;
-      const title=brands[name][0], info=state.health[name];
+      const title=brands[name], info=state.health[name];
       const stamp=info?.time?[healthLabels[info.status],info.time].join(' · '):'';
       total+=rows.length;
       const heading=[title,stamp].filter(Boolean).join(' · ');
@@ -231,8 +227,8 @@
   function matchingItems(){
     const query=state.query.trim().toLowerCase();
     return state.items.map((item,i)=>({...item,index:i})).filter(item=>
-      (!state.source||item.platform===state.source) &&
-      [item.title,overseas(item.platform)&&translation?.read(item.title)||'',item.author,brands[item.platform][0],item.metric].join(' ').toLowerCase().includes(query));
+      !reader.blocked(item)&&(!state.source||item.platform===state.source) &&
+      [item.title,overseas(item.platform)&&translation?.read(item.title)||'',item.author,brands[item.platform],item.metric].join(' ').toLowerCase().includes(query));
   }
   function visibleItems(){
     return matchingItems().filter(item=>!state.onlyNew||item.added);
@@ -241,8 +237,9 @@
     if(demo)return '';
     const n=matchingItems().filter(item=>item.added).length;
     const active=state.onlyNew;
+    const known=state.source?state.comparedSources?.includes(state.source):state.compared;
     return `<button class="newFilter" data-act="only-new" aria-pressed="${active}" aria-label="只看新增，共 ${n} 条"
-      title="与上次有效榜单相比，新上榜的内容" ${!active&&!state.compared?'hidden':''} ${!active&&!n?'disabled':''}>
+      title="与上次有效榜单相比，新上榜的内容" ${!active&&!known?'hidden':''} ${!active&&!n?'disabled':''}>
       <span>${active?icon('check',15):''}新增 ${n}</span></button>`;
   }
   function mark(item,showMove){
@@ -265,12 +262,12 @@
     return items.map(({index,rank,relative,platform,title,metric,comments},i)=>{
       let section='';
       if(compare&&!relative&&(!i||items[i-1].relative))section='<h3 class="divider">最新动态</h3>';
-      if(!compare&&!state.source&&(!i||items[i-1].platform!==platform))section=`<h3 class="divider">${brands[platform][0]}</h3>`;
+      if(!compare&&!state.source&&(!i||items[i-1].platform!==platform))section=`<h3 class="divider">${brands[platform]}</h3>`;
       const label=compare&&relative?percentile(relative):rank;
       if(mobile)return section+phone.row(items[i],label,compare);
       return section+`<button class="row ${compare&&relative?'ratio':''}" data-item="${index}">
        <span class="num ${compare&&relative?(share(items[i])<=0.1?'hot':''):rank&&rank<=3?'top':''}">${label||icon('history',15)}</span>
-       <span class="source">${badge(platform)}<span>${brands[platform][0]}</span></span>
+       <span class="source">${badge(platform)}<span>${brands[platform]}</span></span>
        <span class="headline">${mark(items[i],!compare)}${esc(title)}</span>
        ${comments.length?`<span class="comment">${icon('chat',14)}${comments.length}</span>`:''}
        <span class="metric">${esc(metric)}</span>${icon('next',15)}
@@ -279,15 +276,17 @@
   }
   function detail(index) {
     const item=state.items[index];
+    if(!demo)reader.mark(item);
     const search=/^https:\/\/(?:x\.com\/search\?|www\.reddit\.com\/search\/\?|s\.weibo\.com\/weibo\?|www\.xiaohongshu\.com\/search_result\?|search\.bilibili\.com\/|www\.douyin\.com\/search\/|www\.zhihu\.com\/search\?)/.test(item.url||'');
     $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section role="dialog" aria-modal="true" aria-label="热点详情" class="drawer">
-      <div class="detailnav"><span class="source">${badge(item.platform)}${brands[item.platform][0]}</span><button class="bare" aria-label="关闭" data-act="close">${icon('x')}</button></div>
+      <div class="detailnav"><span class="source">${badge(item.platform)}${brands[item.platform]}</span><button class="bare" aria-label="关闭" data-act="close">${icon('x')}</button></div>
       <h2>${esc(displayText(item,item.title))}</h2>
       ${!web&&overseas(item.platform)?`<button class="text" data-act="translate" data-index="${index}">${icon('languages',17)} ${showChinese&&translation.read(item.title)?'译文与原文':'译为中文'}</button>`:''}
       <div class="muted">${mark(item,true)}${[item.rank?'第 '+item.rank+' 名':'',item.author,item.metric,item.time].filter(Boolean).map(esc).join('　·　')}</div>
       ${item.relative?`<div class="basis"><strong>${percentile(item.relative)}</strong><span>${esc(item.relative.basis)}</span></div>`:''}
       ${item.detail?`<p>${esc(displayText(item,item.detail))}</p>`:''}
       ${demo?'':`<button class="text" data-link="${esc(item.url)}">${search?'相关搜索':charts?'打开来源':'查看原文'} ${icon('open',16)}</button>`}
+      ${demo?'':reader.controls(item)}
       ${item.comments.length?`<h3>评论摘选</h3>${item.comments.map(c=>`<blockquote>${esc(c.text)}<small>${c.likes!=null?esc(c.likes)+' 赞':''}</small></blockquote>`).join('')}
       ${item.discussion&&!demo?`<button class="text" data-link="${esc(item.discussion)}">查看讨论 ${icon('open',16)}</button>`:''}`:''}
     </section>`;
@@ -312,6 +311,7 @@
     return `<div class="readingtop"><button class="text" data-nav="history">${icon('history')}历史记录</button><span class="spacer"></span>
       ${readerActions()}
       ${demo?'':`<button class="primary" data-act="generate">${icon('spark',16)}${mobile?'后台分析':'生成简报'}</button>`}</div>
+      ${web?'':reader.issueTools()}
       ${issue.selection?`<p class="selection">${esc(issue.selection)}</p>`:''}
       <article>${issue.html}</article>`;
   }
@@ -353,7 +353,7 @@
       `<button type="button" data-volume="${name}" aria-pressed="${take===p.take&&limit===p.limit}">${name}</button>`).join('')}
     </div></div>
     ${slider('take','每个来源读取上限',1,50)}${slider('limit','每个来源入选上限',1,20)}${slider('threshold','最低评分',0,10)}
-    ${mobile?'':toggle('comments','B 站与 Reddit 评论')}</div>`;
+    ${mobile?'':toggle('comments','B 站与 Reddit 评论')}</div>${web?'':reader.preferences()}`;
   }
   function feeds() {
     const p=state.prefs;
@@ -380,7 +380,7 @@
         `<div class="customSource" ${standard?'hidden':''}>${extras[id]?.()||''}</div>`;
     }
     function group(list) {
-      return `<div class="group">${list.map(id=>`<div id="feed-${id}" class="feed">${toggle('feed-'+id,`<span class="source">${badge(id)}${brands[id][0]}</span>`,p.sources.includes(id))}
+      return `<div class="group">${list.map(id=>`<div id="feed-${id}" class="feed">${toggle('feed-'+id,`<span class="source">${badge(id)}${brands[id]}</span>`,p.sources.includes(id))}
         <div class="sub">${choices(id)}</div></div>`).join('')}</div>`;
     }
     return '<h2>国内平台</h2>'+group(ids.slice(0,5))+
@@ -428,9 +428,11 @@
     }
     return {prefs,secrets};
   }
+  const reader=window.newsReader({state,api,task,mobile,web,esc,brands,badge,icon,draw,navigate,notify,
+    translate:text=>translation?.read(text),visibleItems,generate,channels,sourceStatus,healthLabels,field,toggle});
   const phone=mobile?window.phoneLayout({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton,newFilter,mark,notify}):null;
   function draw() {
-    const views={today:home,quick:quickView,digest:reading,history:historyPage,settings:formPage,feeds:formPage,push:formPage};
+    const views={overview:reader.overview,following:reader.following,me:reader.me,saved:reader.saved,today:home,quick:quickView,digest:reading,history:historyPage,settings:formPage,feeds:formPage,push:formPage};
     if(mobile)phone.draw(views);
     else $('#root').innerHTML=`<aside>${side()}</aside><div class="veil" data-act="menu"></div><main>${toolbar()}<div class="scroll"><div class="content ${state.page}">${views[state.page]()}</div></div></main><div id="modal"></div>`;
     if(state.page==='feeds')syncGlobal();
@@ -508,6 +510,8 @@
     }else api('rememberTranslations',{rows}).catch(()=>{});
   }
   function updateTitles(){
+    reader.ingest();
+    if(['overview','following','saved'].includes(state.page)&&!state.busy&&!$('#modal').childElementCount){reader.redraw();return;}
     if(state.page==='today'&&$('#rows')){
       const place=readingPlace();
       $('#rows').innerHTML=rows();
@@ -530,7 +534,7 @@
     const groups=engine.batches(titles);
     if(!groups.length){autoDue=false;return;}
     if(p.autoTranslate!=='on'){
-      if(state.page!=='today'||$('#modal').childElementCount||$('.phoneSearch'))return;
+      if(!['today','overview'].includes(state.page)||$('#modal').childElementCount||$('.phoneSearch'))return;
       autoDue=false;
       $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt consent" role="dialog" aria-modal="true" aria-label="海外热榜自动翻译">
         ${icon('languages',28)}<h2>海外热榜自动翻译</h2>
@@ -599,6 +603,7 @@
     const place=readingPlace();
     const key=translationPlan?.key;
     showChinese=value;
+    reader.ingest();
     applyCharts();
     draw();
     restorePlace(place);
@@ -629,7 +634,7 @@
     if($('.translationMenu')){showTranslation(showChinese);return;}
     $('#modal').innerHTML='';
     if(autoDue)queueMicrotask(maybeTranslate);
-    if(pendingCharts&&state.page==='today'){
+    if(pendingCharts&&['today','overview','following'].includes(state.page)){
       const place=readingPlace();
       applyCharts();
       draw();
@@ -643,6 +648,7 @@
     state.onlyNew=false;
     fullListPlace=null;
     document.body.classList.remove('expanded');
+    if(page==='history'&&!web)state.history=await api('history');
     if(page==='digest'&&!state.digest){
       const entry=state.history.find(e=>e.kind!=='quick');
       if(entry)state.digest=await api('read',{id:entry.id});
@@ -679,8 +685,8 @@
       restorePlace(place);
     }catch(error){
       if(error.message==='操作已取消')throw error;
-      if(charts||mobile){
-        state.items=[];state.updated='';
+      if((charts||mobile)&&!state.items.length){
+        state.updated='';
         state.health=Object.fromEntries(state.prefs.sources.map(name=>[name,{status:'missing'}]));
       }else if(!demo){
         state.health=Object.fromEntries(state.prefs.sources.map(name=>[name,{
@@ -689,24 +695,19 @@
       }
       state.offline=!!state.items.length;
       state.items=state.items.map(item=>({...item,added:false,move:0}));
-      state.compared=false;
-      draw();
+      state.compared=false;state.comparedSources=[];
+      reader.ingest();draw();
       restorePlace(place);
       throw error;
     }
   }
-  async function generate(deliver=false) {
+  async function generate(deliver=false,mode) {
     if(demo) return navigate('digest');
     if(mobile&&state.analysis?.state==='running'){notify('已有简报正在分析');return;}
     if(!state.stored.key)return setupModel('digest');
-    const p=state.prefs;
-    const targets=[p.webhook&&channels[p.platform],p.email&&p.recipient,p.wechat&&'微信'].filter(Boolean);
-    if(targets.length&&!deliver) {
-      $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt"><h2>生成简报</h2><p>${targets.map(esc).join(' · ')}</p>
-      <button class="primary" data-act="deliver">生成并推送</button><button class="secondary" data-act="local">仅保存到本地</button><button class="text" data-act="close">取消</button></section>`;
-      return;
-    }
-    await runDigest(deliver);
+    if(!state.items.length)await refresh();
+    if(!deliver)return reader.plan(mode);
+    await runDigest(true);
   }
   let monitor;
   function watchAnalysis(){
@@ -727,7 +728,7 @@
         state.history=history;
         phone.analysis();
         if(job.state==='done'){
-          state.digest=null;
+          reader.analyzed();state.digest=null;
           if(state.page==='digest'&&!state.busy&&!$('#modal').childElementCount)await navigate('digest');
           else if(state.page==='history'&&!$('#archiveQuery')?.value)draw();
         }
@@ -742,7 +743,7 @@
     await navigate('digest');
   }
   async function runDigest(deliver) {
-    const result=await task('正在准备简报','generate',{deliver});
+    const result=await task('正在准备简报','generate',{deliver,...reader.request()});
     pendingCharts=null;
     if(mobile){
       const place=readingPlace();
@@ -752,6 +753,7 @@
       watchAnalysis();
       return;
     }
+    reader.analyzed();
     result.digest.selection=result.selection;
     receive(result);
     state.offline=false;
@@ -807,6 +809,7 @@
     e.preventDefault();
     const d=el.dataset;
     if(state.busy&&!['cancel','code'].includes(d.act))return;
+    if(d.reader)return reader.click(el);
     if(el.matches('article a')){
       const href=el.getAttribute('href')||'';
       if(href.startsWith('#'))document.getElementById(href.slice(1))?.scrollIntoView();
@@ -867,7 +870,7 @@
         if(state.analysis.state!=='running')notify(state.analysis.label);
         watchAnalysis();
         break;
-      case 'focus-search':phone.search();break;
+      case 'focus-search':if(state.page!=='today')await navigate('today');phone.search();break;
       case 'stop-search':applyCharts();state.query='';draw();break;
       case 'menu': document.body.classList.toggle('expanded');break;
       case 'refresh':{
@@ -883,7 +886,7 @@
           else if(before&&(before.rank!==item.rank||before.title!==item.title))changed++;
         }
         const statuses=Object.entries(state.health).filter(([id])=>!state.source||id===state.source).map(([,info])=>info.status);
-        const fallbacks=statuses.filter(s=>['cached','delayed','published','partial','missing','credentials'].includes(s)).length;
+        const fallbacks=statuses.filter(s=>['cached','delayed','published','snapshot','partial','missing','credentials'].includes(s)).length;
         const message=added?'新增 '+added+' 条':changed?changed+' 条有变化':previous.size?'榜单未变':'榜单已更新';
         notify(state.offline?'已显示本地缓存':fallbacks===statuses.length&&fallbacks?'来源未更新，请查看来源状态':
           message+(fallbacks?' · '+fallbacks+' 个来源未更新':''));
@@ -1003,12 +1006,22 @@
       $('#retry').onclick=()=>location.reload();
       return;
     }
+    window.newsNotice=message=>{
+      notify(message);
+      api('history').then(entries=>{
+        state.history=entries;
+        if(state.page==='history'&&!$('#archiveQuery')?.value&&!$('#modal')?.childElementCount)draw();
+      }).catch(warn);
+    };
     startComparison();
     restoreTranslations();
+    reader.init(web?{}:await api('readerLoad').catch(()=>({})));
     state.loading=mobile;
     draw();
+    if(window.pendingNotice)window.newsNotice(window.pendingNotice);
     if(state.warning)notify(state.warning);
     if(!mobile)return refresh();
+    if(state.openFollows)await navigate('following');
     if(state.openDigest)await openLatestDigest();
     watchAnalysis();
     phone.checkUpdate(true);
@@ -1023,7 +1036,7 @@
       state.loading=false;
       const panel=$('.sourcesPanel');
       if(!state.busy&&(!$('#modal').childElementCount||panel)&&
-         (state.page==='today'||(state.page==='quick'&&!$('article')))){
+         (['today','overview','following'].includes(state.page)||(state.page==='quick'&&!$('article')))){
         const place=readingPlace();
         const searching=!!$('.phoneSearch');
         applyCharts();
@@ -1036,6 +1049,7 @@
   }
   if(mobile){
     document.body.classList.add('android');
+    window.openFollows=()=>navigate('following').catch(warn);
     window.openLatestDigest=()=>openLatestDigest().catch(warn);
     window.mobileBack=()=>{
       if(state.busy){api('cancel');return true;}
@@ -1046,7 +1060,9 @@
       if(state.onlyNew){toggleNew();return true;}
       if(state.page==='push'){navigate('settings');return true;}
       if(state.page==='history'){navigate('digest');return true;}
-      if(state.source||state.page!=='today'||state.query){navigate('today');return true;}
+      if(['settings','feeds','saved'].includes(state.page)){navigate('me');return true;}
+      if(state.source||state.query){navigate('today');return true;}
+      if(state.page!=='overview'){navigate('overview');return true;}
       return false;
     };
   }

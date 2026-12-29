@@ -72,11 +72,24 @@ small,.muted{color:var(--muted);font-size:12.5px}
 .num.top{color:#e64c39}
 .source{display:inline-flex;align-items:center;gap:9px;white-space:nowrap;font-weight:510;color:#404853;font-size:14px}
 .row .source{width:112px;min-width:112px;font-size:13px}
-.badge{height:21px;width:21px;border-radius:6px;display:inline-grid;place-items:center;color:#fff;font-size:13px;line-height:1;font-weight:650;flex:none;letter-spacing:-.5px}
-.badge.xiaohongshu{font-size:6.4px;letter-spacing:-.3px}
-.badge.github{font-size:10px}
-.badge.reddit,.badge.weibo,.badge.telegram{border-radius:50%}
-.badge.telegram{transform:rotate(-25deg)}
+.badge{height:21px;width:21px;display:inline-block;flex:none;background:center/contain no-repeat;border-radius:24%}
+.badge.reddit,.badge.telegram,.badge.github,.badge.weibo{border-radius:50%}
+.badge.google_news{border-radius:0}
+.badge.weibo{background-image:url(brands/weibo.png)}
+.badge.zhihu{background-image:url(brands/zhihu.png)}
+.badge.bilibili{background-image:url(brands/bilibili.png)}
+.badge.douyin{background-image:url(brands/douyin.png)}
+.badge.xiaohongshu{background-image:url(brands/xiaohongshu.png)}
+.badge.twitter{background-image:url(brands/twitter.png)}
+.badge.reddit{background-image:url(brands/reddit.png)}
+.badge.github{background-image:url(brands/github.svg)}
+.badge.hackernews{background-image:url(brands/hackernews.svg)}
+.badge.rss{background-image:url(brands/rss.png)}
+.badge.telegram{background-image:url(brands/telegram.svg)}
+.badge.bluesky{background-image:url(brands/bluesky.png)}
+.badge.mastodon{background-image:url(brands/mastodon.png)}
+.badge.google_news{background-image:url(brands/google_news.png)}
+.badge.gdelt{background-image:url(brands/gdelt.png)}
 .row .badge,.feed .badge{width:24px;height:24px}
 .row .xiaohongshu,.feed .xiaohongshu{font-size:7.4px}
 .row .headline{font-weight:480;font-size:15px;flex:1;line-height:1.6;overflow-wrap:anywhere}

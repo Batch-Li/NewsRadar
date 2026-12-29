@@ -4,6 +4,8 @@ import asyncio
 import os
 import re
 from abc import ABC, abstractmethod
+from collections.abc import Callable
+from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 import httpx
 import aiohttp
@@ -30,6 +32,10 @@ from .errors import AIProviderUnavailableError
 
 logger = logging.getLogger(__name__)
 
+# The desktop bridge opts in per task. CLI clients retain the SDK's own retry policy.
+chat_request_meter: ContextVar[Callable[[dict], Callable[[Any], None]] | None] = ContextVar(
+    "chat_request_meter", default=None
+)
 
 _GEMINI_TIMEOUT_SECONDS = 600
 _ENV_VAR_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -336,7 +342,7 @@ class _OpenAIChatClient(AIClient):
                 self._use_max_completion_tokens = not use_max_completion_tokens
                 retried_tokens = True
         usage = getattr(response, "usage", None)
-        if usage is not None:
+        if usage is not None and chat_request_meter.get() is None:
             record_usage(
                 "openai" if self.config.provider == AIProvider.AZURE else self.provider,
                 input_tokens=getattr(usage, "prompt_tokens", 0),
@@ -371,7 +377,16 @@ class _OpenAIChatClient(AIClient):
             request_kwargs["extra_body"] = _chat_extra_body(
                 self.config.extra_body, include_temperature, use_max_completion_tokens,
             )
-        return await self.client.chat.completions.create(**request_kwargs)
+        meter = chat_request_meter.get()
+        if meter is None:
+            return await self.client.chat.completions.create(**request_kwargs)
+        # Each provider-compatibility retry must reserve its own allowance. Disable
+        # hidden SDK retries to keep the request limit enforceable.
+        client = self.client.with_options(max_retries=0) if getattr(self.client, "max_retries", 0) else self.client
+        settle = meter(request_kwargs)
+        response = await client.chat.completions.create(**request_kwargs)
+        settle(getattr(response, "usage", None))
+        return response
 
 
 class OpenAIClient(_OpenAIChatClient):
@@ -388,6 +403,8 @@ class OpenAIClient(_OpenAIChatClient):
     def __init__(self, config: AIConfig, *, api_key: Optional[str] = None):
         fallback = "no_key" if config.provider == AIProvider.OLLAMA else None
         kwargs = {"api_key": api_key or _resolve_api_key(config, fallback=fallback)}
+        if chat_request_meter.get() is not None:
+            kwargs["max_retries"] = 0
         base_url = self._resolve_base_url(config)
         if base_url:
             kwargs["base_url"] = base_url

@@ -37,10 +37,14 @@ public final class MainActivity extends Activity {
     private final Network network = new Network();
     private WebView browser;
     private ReaderStore store;
+    private ReaderFiles files;
+    private static final int EXPORT=202, IMPORT=203;
+    private int documentRequest;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = new ReaderStore(this);
+        files = new ReaderFiles(this,store);
         updater = new AppUpdater(this);
         if (state!=null) pendingVersion=state.getString("updateVersion");
         browser = new WebView(this);
@@ -79,10 +83,12 @@ public final class MainActivity extends Activity {
                     }
                     String type = switch (name) {
                         case "index.html" -> "text/html";
-                        case "mobile.js", "charts.js", "phone.js", "translate.js", "changes.js", "app.js" -> "application/javascript";
-                        case "style.css", "phone.css" -> "text/css";
+                        case "mobile.js", "charts.js", "phone.js", "translate.js", "changes.js",
+                             "library.js", "reader.js", "app.js" -> "application/javascript";
+                        case "style.css", "phone.css", "reader.css" -> "text/css";
                         case "icon.svg", "landscape.svg" -> "image/svg+xml";
-                        default -> null;
+                        default -> name.matches("brands/[a-z_]+\\.png") ? "image/png" :
+                                name.matches("brands/[a-z_]+\\.svg") ? "image/svg+xml" : null;
                     };
                     if (type != null) return new WebResourceResponse(type, "utf-8", getAssets().open(name));
                 } catch (IOException ignored) {}
@@ -118,11 +124,43 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void reply(int id, JSONObject result) {
+        String js = "window.readerReply(" + id + ",JSON.parse(" + JSONObject.quote(result.toString()) + "))";
+        runOnUiThread(() -> {
+            if (!isDestroyed()) browser.evaluateJavascript(js, null);
+        });
+    }
+
+    private void chooseDocument(int id,boolean save) {
+        if (documentRequest!=0) { reply(id,new JSONObject()); return; }
+        Intent intent=new Intent(save?Intent.ACTION_CREATE_DOCUMENT:Intent.ACTION_OPEN_DOCUMENT)
+                .setType("application/json").addCategory(Intent.CATEGORY_OPENABLE);
+        if (save) intent.putExtra(Intent.EXTRA_TITLE,"NewsRadar-"+java.time.LocalDate.now()+".json");
+        try {
+            documentRequest=id;
+            startActivityForResult(intent,save?EXPORT:IMPORT);
+        } catch (android.content.ActivityNotFoundException e) {
+            documentRequest=0;
+            updater.toast("请安装系统文件选择器");
+            reply(id,new JSONObject());
+        }
+    }
+
+    private void requestNotifications(JSONObject prefs) {
+        if (Build.VERSION.SDK_INT>=33 && (prefs.optBoolean("morning")||prefs.optBoolean("evening")||prefs.optBoolean("alerts"))
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+            runOnUiThread(()->requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},204));
+    }
+
     public final class Bridge {
         @JavascriptInterface public void cancel() { network.cancel(); }
 
         @JavascriptInterface public void request(int id, String action, String payload) {
             if (tasks.isShutdown()) return;
+            if ("readerExport".equals(action)||"readerImport".equals(action)) {
+                runOnUiThread(()->chooseDocument(id,"readerExport".equals(action)));
+                return;
+            }
             boolean update="checkUpdate".equals(action) || "installUpdate".equals(action);
             boolean automatic="autoTranslate".equals(action);
             (update?updates:automatic?translations:tasks).execute(() -> {
@@ -130,6 +168,13 @@ public final class MainActivity extends Activity {
                 try {
                     JSONObject args = new JSONObject(payload);
                     Object value = switch (action) {
+                        case "readerLoad" -> files.load();
+                        case "readerSave" -> { files.save(args); yield true; }
+                        case "deliver" -> {
+                            String text=args.getString("text").trim();
+                            if (text.isEmpty() || text.length()>100000) throw new ReaderStore.Notice("请检查推送正文");
+                            yield store.deliver(network,text);
+                        }
                         case "checkUpdate" -> updater.check(args.optBoolean("automatic"));
                         case "installUpdate" -> {
                             pendingVersion=args.getString("version");
@@ -155,12 +200,15 @@ public final class MainActivity extends Activity {
                         case "stopAnalysis" -> AnalysisService.cancelJob(args.getLong("id"));
                         case "save" -> {
                             if (AnalysisService.running()) throw new ReaderStore.Notice("请等本次分析完成后保存设置。");
-                            yield store.run(action,args);
+                            Object saved=store.run(action,args);
+                            requestNotifications(args.getJSONObject("prefs"));
+                            yield saved;
                         }
                         case "feed" -> network.get(args.getString("url"));
                         case "state" -> {
                             JSONObject state=(JSONObject)store.run(action,args);
                             state.put("analysis",AnalysisService.status());
+                            state.put("openFollows",getIntent().getBooleanExtra("openFollows",false));
                             state.put("openDigest",getIntent().getBooleanExtra("openDigest",false));
                             yield state;
                         }
@@ -173,10 +221,7 @@ public final class MainActivity extends Activity {
                             (e instanceof IOException ? "连接失败，请检查网络和服务地址。" : "操作未完成，请检查设置。");
                     try { result.put("error", reason); } catch (Exception ignored) {}
                 }
-                String js = "window.readerReply(" + id + ",JSON.parse(" + JSONObject.quote(result.toString()) + "))";
-                runOnUiThread(() -> {
-                    if (!isDestroyed()) browser.evaluateJavascript(js, null);
-                });
+                reply(id,result);
             });
         }
     }
@@ -192,6 +237,29 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
+        if (request==EXPORT || request==IMPORT) {
+            int id=documentRequest;
+            documentRequest=0;
+            if (id==0) return;
+            Uri uri=data==null?null:data.getData();
+            if (result!=RESULT_OK || uri==null || !"content".equals(uri.getScheme())) { reply(id,new JSONObject()); return; }
+            tasks.execute(()->{
+                JSONObject response=new JSONObject();
+                try {
+                    if (request==EXPORT) files.writeBackup(uri);
+                    else {
+                        if (AnalysisService.running()) throw new ReaderStore.Notice("请等分析结束后恢复备份");
+                        files.restore(uri);
+                    }
+                    response.put("value",true);
+                } catch(Exception e) {
+                    try { response.put("error",e instanceof ReaderStore.Notice?e.getMessage():"请检查备份文件和访问权限"); }
+                    catch(Exception ignored) {}
+                }
+                reply(id,response);
+            });
+            return;
+        }
         if (request!=AppUpdater.PERMISSION || pendingVersion==null) return;
         String version=pendingVersion;
         pendingVersion=null;
@@ -214,6 +282,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (intent.getBooleanExtra("openFollows",false))
+            browser.evaluateJavascript("window.openFollows && window.openFollows()",null);
         if (intent.getBooleanExtra("openDigest",false))
             browser.evaluateJavascript("window.openLatestDigest && window.openLatestDigest()",null);
     }

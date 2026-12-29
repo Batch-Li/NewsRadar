@@ -22,6 +22,10 @@ public class ReleaseInfoTest {
     @Test public void comparesNumericVersionsAndChecksBytes() throws Exception {
         ReleaseInfo info=new ReleaseInfo(release(),"0.2.9");
         assertEquals("https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.2.10",info.mirror);
+        assertEquals(4,info.downloadUrls().length);
+        assertTrue(ReleaseInfo.canAppend("bytes 1-2/3",1,3));
+        assertFalse(ReleaseInfo.canAppend("bytes 0-2/3",1,3));
+        assertFalse(ReleaseInfo.canAppend(null,1,3));
         assertTrue(info.newer);
         assertFalse(new ReleaseInfo(release(),"0.2.10").newer);
         assertFalse(new ReleaseInfo(release(),"0.3.0").newer);

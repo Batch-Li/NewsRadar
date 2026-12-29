@@ -1,12 +1,20 @@
 # NewsRadar · 全网热点观察站
 
-[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.3)　·　[中文指南](docs/i18n/README.zh.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.0)　·　[中文指南](docs/i18n/README.zh.md)
 
 **简体中文** · [English](docs/i18n/README.en.md) · [日本語](docs/i18n/README.ja.md) · [Français](docs/i18n/README.fr.md)
 
 NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读器。它汇集国内外热榜、社区讨论与订阅更新，按自定义规则筛选内容，生成每日简报并推送到指定渠道。
 
 [![清晨，工程师在临湖的工作室阅读简报，远处是山间天文台](docs/assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
+
+## 关注与阅读
+
+「今日」按事件整理各平台的报道，点开可查看原始标题、译文、时间线和出处。「热榜」保留各平台的原始排名。「新增」跟随榜单变化，「未读」跟随阅读记录。
+
+在「关注」中添加关键词，按人物、产品或话题分组。可以暂停提醒、减少推荐、屏蔽关键词，也可以拆分误合并的报道。星标内容保存在「我的 → 收藏」。
+
+生成简报前可选择未分析、未读、关注、当前筛选或手选条目。推送前可编辑正文并核对接收渠道。在「我的」中查看模型调用次数和用量，设置每日预算、晨晚报和关注提醒。晨晚报按本地时间整理公开榜单，桌面端在应用运行时执行，Android 由系统调度。
 
 ## 公开热榜
 
@@ -35,14 +43,14 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
-| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-Android.apk) · [备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.2.3) | 打开 APK 安装 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
+| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-Android.apk) · [备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.0) | 打开 APK 安装 |
 
-[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-0.2.3-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
+[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-0.3.0-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
 
-Android 版可在「设置 → 检查更新」下载新版。打开应用时每天自动检查一次。首次更新时，按系统提示允许 NewsRadar 安装应用，再确认安装。原有订阅、密钥和简报保留在手机上。
+Android 版可在「我的 → 检查更新」下载新版。打开应用时每天自动检查一次。首次更新时，按系统提示允许 NewsRadar 安装应用，再确认安装。原有订阅、密钥和简报保留在手机上。下载中断时自动切换线路，也可从同一面板打开浏览器下载。
 
 ## 本地速览
 
@@ -60,7 +68,7 @@ Android 版可在「设置 → 检查更新」下载新版。打开应用时每�
 
 1. 在「偏好设置」中选择模型服务。DeepSeek、OpenAI 和通义千问已预设接口地址和模型名，填写 API Key 即可。接入其他 OpenAI 兼容服务时，选择「自定义」，填写 Base URL、模型名和密钥。
 2. 点击「测试连接」，保存设置。密钥由 macOS 钥匙串或 Windows 凭据管理器保管，Android 版使用系统密钥库加密保存。
-3. 桌面版在「今日热榜」中点击「AI 简报」。Android 版从底部进入「简报」，点击「后台分析」。分析期间可继续阅读或切换应用，完成后可从通知打开简报。在「历史记录」中可检索每日简报与本地速览。
+3. 桌面版在「今日」中点击「生成简报」。Android 版从底部进入「简报」，点击「后台分析」。分析期间可继续阅读或切换应用，完成后可从通知打开简报。在「历史记录」中可检索每日简报与本地速览。
 
 ### 个性化
 
@@ -145,7 +153,7 @@ NewsRadar 按栏目为候选内容评分，过滤低于门槛的条目。同一�
 
 ### 消息推送
 
-在桌面侧栏打开「消息推送」，配置收件地址或连接机器人。Android 版从「设置」进入「消息推送」配置群机器人。生成简报时，选择「仅保存到本地」或「生成并推送」。
+在桌面侧栏打开「消息推送」，配置收件地址或连接机器人。Android 版从「我的」进入「消息推送」配置群机器人。生成简报时，选择「生成并保存」或「生成并推送」。
 
 | 渠道 | 设置 |
 | --- | --- |
@@ -192,6 +200,7 @@ uv run newsradar
 ## 版本记录
 
 <!-- whats-new:start -->
+- **[v0.3.0 — 关注与阅读](CHANGELOG.md)**
 - **[v0.2.3 — 新增筛选与 Android 备用下载](CHANGELOG.md)**
 - **[v0.2.2 — 海外热榜与中文翻译](CHANGELOG.md)**
 - **[v0.2.1 — 应用内更新、后台分析与来源刷新](CHANGELOG.md)**

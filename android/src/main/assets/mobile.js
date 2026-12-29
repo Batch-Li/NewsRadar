@@ -12,6 +12,8 @@
   const domestic=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
   const overseas=['twitter','reddit','github','hackernews'];
   const defaults={sources:[...domestic,...overseas],endpoint:'https://api.deepseek.com',model:'deepseek-flash',autoTranslate:'ask',
+    morning:false,evening:false,alerts:false,includeDetails:false,morningTime:'08:00',eveningTime:'18:00',
+    dailyCalls:0,dailyBudget:0,inputPrice:0,outputPrice:0,
     take:30,limit:6,threshold:5,webhook:false,platform:'feishu',xFeed:'',rss:'https://feeds.bbci.co.uk/news/world/rss.xml',reddit:'',github:''};
   const isChart=(name,p)=>domestic.includes(name)||name==='hackernews'||(overseas.includes(name)&&
     (p.publicFeeds?p.publicFeeds.includes(name):!p[name==='twitter'?'xFeed':name]?.trim()));
@@ -66,7 +68,8 @@
       const url=safeUrl(link?.getAttribute('href')||link?.textContent);
       if(!title||!url)continue;
       const ts=Date.parse(node.querySelector('published,pubDate,updated')?.textContent)||0;
-      items.push({title,url,platform,author:name,metric:name,rank:null,timestamp:ts/1000,
+      const detail=(node.querySelector('description,summary,content')?.textContent||'').slice(0,2000).replace(/<[^>]*>/g,' ').replace(/\s+/g,' ').trim().slice(0,600);
+      items.push({title,url,platform,detail,author:name,metric:name,rank:null,timestamp:ts/1000,
         time:ts?new Date(ts).toLocaleString('zh-CN'):'',comments:[]});
       if(items.length>=prefs.take)break;
     }
@@ -147,7 +150,7 @@
   function read(markdown){
     const html=markdown.split('\n').map(line=>{
       const link=line.match(/^- \[(.*)\]\((https:\/\/.+)\)$/);
-      if(link&&safeUrl(link[2]))return '<p class="'+(markdown.startsWith('# 每日简报')?'citation':'savedLink')+'"><a href="'+esc(link[2])+'">'+esc(link[1].replace(/\\(.)/g,'$1'))+'</a></p>';
+      if(link&&safeUrl(link[2]))return '<p class="'+(/^# (?:每日简报|晨报|晚报)/.test(markdown)?'citation':'savedLink')+'"><a href="'+esc(link[2])+'">'+esc(link[1].replace(/\\(.)/g,'$1'))+'</a></p>';
       const match=line.match(/^(#{1,3}|>) (.+)$/);
       if(!match)return line?'<p>'+esc(line)+'</p>':'';
       const tag=match[1]==='>'?'blockquote':'h'+match[1].length;
@@ -155,7 +158,8 @@
     }).join('');
     return {html,markdown};
   }
-  async function generate(deliver,token){
+  async function generate({deliver,selection},token){
+    const allowed=selection&&new Map(selection.map(i=>[i.platform+'|'+i.url,i]));
     const batchData=last&&Date.now()<last.until?last.result:await refresh(token);
     ensure(token);
     const status=batchData.offline?'本地缓存':batchData.delayed?'更新延迟':'';
@@ -165,9 +169,14 @@
     for(let i=0;i<prefs.take;i++){
       for(const group of groups){
         const item=group[i];
-        if(item&&safeUrl(item.url))items.push({title:item.title,url:item.url,source:labels[item.platform]});
+        if(!item||!safeUrl(item.url))continue;
+        const pick=allowed?.get(item.platform+'|'+item.url);
+        if(allowed&&pick?.title!==item.title)continue;
+        items.push({title:item.title,url:item.url,source:labels[item.platform],translated:pick?.translated||'',
+          detail:prefs.includeDetails&&isChart(item.platform,prefs)?item.detail||'':''});
       }
     }
+    if(!items.length||(allowed&&items.length!==allowed.size))throw new Error('所选内容已变化，请刷新后重新选择');
     const analysis=await call('startAnalysis',{items,stamp,threshold:prefs.threshold,limit:prefs.limit,deliver});
     return {...batchData,analysis};
   }
@@ -192,7 +201,12 @@
         if(action==='state')Object.assign(state,await refresh(generation,true));
         return state;
       }
-      case 'read':return read(await call('read',data));
+      case 'read':return {...read(await call('read',data)),id:data.id};
+      case 'forget':{
+        const next=await call(action,data);
+        prefs=next.prefs={...defaults,...next.prefs};
+        return next;
+      }
       case 'test':
         await call('model',{test:true,prefs:data.prefs,key:data.key});
         ensure(token);
@@ -203,7 +217,7 @@
         progress={label:'正在读取热榜'};
         try{return await refresh(token);}finally{progress={};}
       case 'generate':
-        try{return await generate(data.deliver,++generation);}finally{progress={};}
+        try{return await generate(data,++generation);}finally{progress={};}
       default:return call(action,data);
     }
   };

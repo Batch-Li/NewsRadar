@@ -1,0 +1,292 @@
+// NewsRadar · Copyright © 2026 Batch-Li
+window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navigate,notify,
+                     translate,visibleItems,generate,channels,sourceStatus,healthLabels,field,toggle})=>{
+
+  const $=q=>document.querySelector(q);
+  const title=i=>i.translated||i.title;
+  const name=i=>brands[i.platform]||i.platform;
+  const time=i=>new Date(i.updatedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
+  const byId=i=>i.id;
+  const btn=(action,label,value='',style='text')=>`<button type="button" class="${style}" data-reader="${action}" data-value="${esc(value)}">${label}</button>`;
+  const chip=(action,label,value,active)=>`<button data-reader="${action}" data-value="${esc(value)}" aria-pressed="${active}">${esc(label)}</button>`;
+  const input=(id,label,value='',max=64)=>`<label class="readerField"><span>${label}</span><input id="${id}" maxlength="${max}" value="${esc(value)}"></label>`;
+  const empty=(head,sub,action)=>`<section class="emptyReader"><h2>${head}</h2><p>${sub}</p>${action}</section>`;
+
+  let lib,writing=Promise.resolve(),keyword='',category='',filter='focus',shown=[],pageSize=35;
+  let selected=new Set(),picking=false,scope='all',lastPage='',viewKey='',editing='';
+  function sheet(header,html){
+    $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section role="dialog" aria-modal="true" aria-label="${esc(header)}" class="drawer">
+      <div class="detailnav"><h2>${esc(header)}</h2><button class="bare" data-act="close" aria-label="关闭">${icon('x')}</button></div>${html}</section>`;
+  }
+  function redraw(){
+    const y=$('.scroll')?.scrollTop||0;
+    draw();
+    $('.scroll').scrollTop=y;
+  }
+  function save(data){
+    if(window.previewApi)return;
+    if(web){
+      try{localStorage.setItem('newsradar.library.v1',JSON.stringify(data));}catch{notify('本次阅读仅在当前窗口保留');}
+      return;
+    }
+    writing=writing.then(()=>api('readerSave',data)).catch(()=>notify('阅读记录保存失败'));
+  }
+  function init(data){
+    if(web&&!window.previewApi)try{data=JSON.parse(localStorage.getItem('newsradar.library.v1'));}catch{}
+    lib=window.newsLibrary(data||{},save);
+    ingest();
+  }
+  function ingest(){
+    if(!lib)return;
+    lib.ingest(s,s.prefs,translate);
+    const live=new Set(s.items.map(i=>lib.meta(i).id));
+    selected=new Set([...selected].filter(id=>live.has(id)));
+  }
+  function row(g){
+    const platforms=[...new Set(g.items.map(name))];
+    const source=platforms.slice(0,2).join('、')+(platforms.length>2?' 等':'');
+    const status=g.status!=='direct'?healthLabels[g.status]:platforms.length===1&&g.rank?'第 '+g.rank+' 名':'';
+    const label=[source,status,time(g)].filter(Boolean).join(' · ');
+    const note=[...g.keywords,g.timeline.length>1?g.timeline.length+' 条记录':'',g.reduced?'减少推荐':''].filter(Boolean).join(' · ');
+    const checked=selected.has(g.id);
+    return `<div class="eventRow ${g.read?'read':''}">
+      <button class="eventMain" data-reader="${picking?'choose':'event'}" data-value="${g.id}">
+      <span class="eventMeta">${badge(g.platform)}${esc(label)}</span><strong>${esc(title(g))}</strong>${note?'<small>'+esc(note)+'</small>':''}</button>
+      <button class="star" aria-label="${picking?'选择':g.saved?'取消收藏':'收藏'}" aria-pressed="${picking?checked:g.saved}" data-reader="${picking?'choose':'star'}" data-value="${g.id}">${icon(picking?(checked?'check':'plus'):'star',20)}</button></div>`;
+  }
+  function rows(list,none){
+    const key=[s.page,keyword,category,filter].join('|');
+    if(viewKey!==key){viewKey=key;pageSize=35;}
+    if(lastPage!==s.page){picking=false;selected.clear();lastPage=s.page;}
+    shown=list.slice(0,pageSize);
+    return (picking?`<div class="storyActions">${btn('pick','取消','','secondary')}${btn('selection','分析所选 · '+selected.size,'','primary')}</div>`:'')+
+      (shown.length?`<div class="eventList">${shown.map(row).join('')}</div>${list.length>pageSize?btn('more','查看更多'):''}`:none);
+  }
+  function overview(){
+    const live=lib.list({view:'all',current:true});
+    const unread=lib.list({view:'unread'});
+    const followed=lib.list({current:true});
+    const weights=new Map(s.items.map(item=>[lib.meta(item).id,item.relative?item.relative.place/item.relative.total:1]));
+    const score=g=>Math.min(...g.items.map(i=>weights.get(i.id)??1));
+    const priority=new Set(followed.flatMap(g=>g.items.map(byId)));
+    const focus=g=>g.items.some(i=>priority.has(i.id));
+    live.sort((a,b)=>Number(a.reduced)-Number(b.reduced)||Number(focus(b))-Number(focus(a))||
+      Number(a.read)-Number(b.read)||score(a)-score(b)||b.updatedAt-a.updatedAt);
+    const data=filter==='unread'?unread:filter==='latest'?lib.list({view:'all',current:true}):live;
+    const stamp=s.updated?esc(s.updated)+(s.offline?' · 缓存':''):'';
+    const heading=new Date().toLocaleDateString('zh-CN',{month:'long',day:'numeric',weekday:'long'});
+    const failures=Object.values(s.health).filter(x=>x.status!=='direct').length;
+    return `<section class="dailyHero"><small>${heading}</small><h1>今日要闻</h1>
+      <p>${s.loading&&!live.length?'正在读取榜单':live.length?live.length+' 个事件 · '+unread.length+' 条未读':stamp||'等待更新'}</p>
+      <div class="heroActions"><button class="primary" data-nav="quick">${icon('quick',16)}本地速览</button>
+        ${web?'<button class="secondary" data-nav="today">查看热榜</button>':'<button class="secondary" data-act="generate">'+icon('spark',16)+'生成简报</button>'}</div></section>
+      <div class="readerHeading"><h2>阅读动态</h2>${btn('health',failures?failures+' 个来源待更新':stamp||'来源状态')}</div>
+      <div class="readerTools">${[['focus','重点'],['latest','最新'],['unread','未读']].map(([v,t])=>chip('filter',t,v,v===filter)).join('')}
+      <span class="spacer"></span>${!web&&!picking&&filter!=='unread'?btn('pick','选取分析'):''}${filter==='unread'&&data.length?btn('markPage','本页已读'):''}</div>
+      ${rows(data,s.loading?'<div class="loadingRows" role="status"><div></div><div></div><div></div></div>':
+        filter==='unread'?empty('已读完','新内容会保留在这里。',btn('filter','查看重点','focus')):empty('暂无内容','刷新榜单后查看今日要闻。','<button data-act="refresh" class="primary">刷新</button>'))}`;
+  }
+  function following(){
+    const follows=lib.follows();
+    const cats=[...new Set(follows.map(f=>f.category).filter(Boolean))];
+    const terms=follows.filter(f=>!category||f.category===category);
+    const list=lib.list({keyword,category});
+    return `<div class="pagehead"><h1>关注</h1>${btn('manage','管理')}</div>
+      ${cats.length?'<div class="readerTools">'+['',...cats].map(c=>chip('cat',c||'全部分组',c,category===c)).join('')+'</div>':''}
+      <div class="readerTools">${btn('follow','＋ 关注')}${chip('term','全部','',!keyword)}${terms.map(f=>chip('term',f.keyword+(f.muted?' · 静音':f.unread?' · '+f.unread:''),f.keyword,keyword===f.keyword)).join('')}</div>
+      <div class="readerHeading"><h2>${esc(keyword||category||'关注动态')}</h2>${list.some(i=>!i.read)?btn('markPage','本页已读'):''}</div>
+      ${rows(list,empty(follows.length?'暂无新动态':'关注关键词','按人物、产品或话题追踪后续报道。',btn('follow','添加关注','','primary')))}`;
+  }
+  function saved(){
+    return `<div class="pagehead"><h1>收藏</h1><button class="text" data-nav="${web?'overview':'me'}">${web?'返回今日':'返回我的'}</button></div>`+
+      rows(lib.list({view:'saved'}),empty('暂无收藏','轻点星标，留待稍后阅读。','<button class="primary" data-nav="overview">浏览今日</button>'));
+  }
+  function me(){
+    const link=(label,ico,attrs,extra='')=>`<button class="more" ${attrs}>${icon(ico)}${label}<span class="spacer"></span>${extra}${icon('next',15)}</button>`;
+    return `<div class="pagehead"><h1>我的</h1><button class="text" data-act="about">NewsRadar ${esc(s.version)}</button></div>
+      <div class="accountGrid">
+        <button data-nav="saved">${icon('star',22)}<strong>收藏</strong><small>${lib.list({view:'saved'}).length} 个事件</small></button>
+        <button data-nav="history">${icon('history',22)}<strong>历史记录</strong><small>${s.history.length} 份简报</small></button>
+      </div><h2>阅读偏好</h2><div class="group">
+      ${link('信息源','feeds','data-nav="feeds"','<small>'+s.prefs.sources.length+' 个</small>')}
+      ${link('关注与过滤','following','data-reader="manage"')}
+      ${link('模型与个性化','settings','data-nav="settings"')}
+      ${link('用量与定时阅读','history','data-reader="usage"')}
+      ${link('消息推送','push','data-nav="push"')}</div>
+      <h2>数据与服务</h2><div class="group">${link('来源状态','today','data-reader="health"')}
+      ${link('备份与恢复','folder','data-reader="backup"')}${link('凭据管理','key','data-reader="credentials"')}
+      ${mobile?link('检查更新','refresh','data-act="check-update"','<small data-update-version></small>'):''}
+      ${link('关于 NewsRadar','me','data-act="about"','<small>Batch-Li</small>')}</div>`;
+  }
+  function controls(item){
+    const r=lib.meta(item);
+    if(!r.id)return '';
+    return `<div class="storyActions">${btn('favorite',r.saved?'取消收藏':'收藏',r.id,'secondary')}
+      ${btn('read',r.read?'标为未读':'标为已读',r.id,'secondary')}${btn('follow','关注关键词',r.id,'secondary')}
+      ${btn('rule','过滤',r.id,'secondary')}${btn('split',r.split?'恢复合并':'单独显示',r.id,'secondary')}</div>`;
+  }
+  function event(id){
+    const g=shown.find(x=>x.id===id)||lib.get(id);
+    if(!g)return;
+    lib.markRead(g.items?.map(byId)||id);
+    redraw();
+    const raw=s.items.find(i=>lib.meta(i).id===id);
+    sheet('事件详情',`<h2>${esc(title(g))}</h2>${g.translated?'<p>'+esc(g.title)+'</p>':''}
+      ${raw?.detail?'<p>'+esc(raw.detail)+'</p>':''}${controls(id)}
+      <h3>进展与来源</h3><div class="timeline">${g.timeline.map(i=>`<div><small>${esc([time(i),name(i),i.historical?'历史记录':healthLabels[i.status]].filter(Boolean).join(' · '))}</small>
+        <p>${esc(title(i))}</p><button class="text" data-link="${esc(i.url)}">${/\/(?:search|weibo)(?:\/|\?|_)/.test(i.url)?'相关搜索':'打开来源'} ${icon('open',15)}</button>
+        ${!i.historical&&g.items?.length>1?btn('split',i.split?'恢复合并':'拆分此条',i.id):''}</div>`).join('')}</div>`);
+  }
+  function manage(){
+    sheet('关注与过滤',`<div class="storyActions">${btn('follow','添加关注','','secondary')}${btn('rule','添加过滤词','','secondary')}</div>
+      <div class="compactList">${lib.follows().map(f=>`<div><span>${esc(f.keyword)}<small>${esc(f.category)}</small></span>
+      ${btn('edit','分组',f.keyword)}${btn('mute',f.muted?'取消静音':'静音',f.keyword)}${btn('unfollow','取消关注',f.keyword)}</div>`).join('')}
+      ${lib.rules().map(f=>`<div><span>${esc(f.keyword)} · ${f.mode==='block'?'屏蔽':'减少推荐'}</span>${btn('off','恢复',f.keyword)}</div>`).join('')}</div>`);
+  }
+  function preferences(){
+    const number=(key,label)=>field(key,label,'0','number').replace('type="number"',`type="number" min="0" step="${key==='dailyCalls'?'1':'any'}"`);
+    return `<h2 id="readingSchedule">定时阅读</h2><div class="group">
+      ${toggle('morning','晨报')}${field('morningTime','晨报时间','','time')}
+      ${toggle('evening','晚报')}${field('eveningTime','晚报时间','','time')}${toggle('alerts','关注热点提醒')}
+      <div class="actionrow"><small>${mobile?'由系统安排后台更新':'应用打开时自动更新'}。晨晚报按本地时间整理公开榜单，保存到历史记录。</small></div></div>
+      <h2>模型用量</h2><div class="group">
+      ${mobile?toggle('includeDetails','分析时附上公开摘要'):''}
+      ${number('dailyCalls','每日调用上限')}${number('dailyBudget','每日预算（元）')}${number('inputPrice','输入单价')}${number('outputPrice','输出单价')}
+      <div class="actionrow"><small>单价按元 / 百万 Token 填写。上限设为 0 时按需使用。费用按填写的单价估算。</small></div></div>`;
+  }
+  const targets=()=>[s.prefs.webhook&&channels[s.prefs.platform],s.prefs.email&&s.prefs.recipient,s.prefs.wechat&&'微信'].filter(Boolean);
+  function selection(mode){
+    const list=mode==='visible'?visibleItems():s.items;
+    const ids=mode==='followed'?new Set(lib.list({current:true}).flatMap(g=>g.items.map(byId))):selected;
+    return list.flatMap(i=>{
+      const r=lib.meta(i);
+      if(r.blocked||!r.id||(['selected','followed'].includes(mode)&&!ids.has(r.id))||
+        (mode==='unread'&&r.read)||(mode==='incremental'&&r.analyzed)||(mode==='added'&&!i.added)||(mode==='public'&&!r.public))return [];
+      return [{platform:i.platform,url:i.url,title:i.title,translated:translate(i.title)||'',public:r.public}];
+    });
+  }
+  function plan(mode){
+    scope=mode||(s.page==='today'&&(s.source||s.onlyNew||s.query)?'visible':'all');
+    const modes={all:'全部来源',incremental:'未分析',public:'公开榜单',unread:'本轮未读',followed:'关注',added:'新增'};
+    if(s.page==='today')modes.visible='当前筛选';
+    if(selected.size)modes.selected='手动选择';
+    const picks=selection(scope),custom=picks.filter(i=>!i.public).length;
+    const canRun=picks.length||(!s.items.length&&scope==='all'&&!lib.rules().length);
+    sheet('生成简报',`<div class="readerTools">${Object.entries(modes).map(([k,t])=>chip('scope',t,k,scope===k)).join('')}</div>
+      <p class="readerNote">${esc(s.prefs.model)} · ${picks.length?picks.length+' 条'+(custom?'，含自定义订阅 '+custom+' 条':''):canRun?'先刷新来源':'当前范围暂无内容'}${mobile&&s.prefs.includeDetails?' · 附公开摘要':''}</p>
+      ${canRun?`<button class="primary" data-act="local">${mobile?'后台分析':'生成并保存'}</button>${targets().length?`<button class="secondary" data-act="deliver">生成并推送至 ${targets().map(esc).join(' · ')}</button>`:''}`:
+      '<button class="secondary" data-act="refresh">刷新榜单</button>'}
+      <button class="text" data-act="close">取消</button>`);
+  }
+  let analysisBatch=[];
+  function request(){
+    const items=selection(scope);
+    if(!items.length&&(s.items.length||scope!=='all'||lib.rules().length))throw new Error('请重新选择分析内容');
+    analysisBatch=items.map(i=>lib.meta(i)).map(i=>[i.id,i.updatedAt]);
+    return items.length?{selection:items}:{};
+  }
+  function analyzed(){
+    lib.markAnalyzed(analysisBatch.filter(([id,time])=>lib.get(id)?.updatedAt===time).map(([id])=>id));
+    analysisBatch=[];
+    selected.clear();picking=false;
+  }
+  const credentials={key:'模型 API Key',hook:'Webhook 地址',password:'邮箱授权码',apify:'Apify Token'};
+  function confirm(label,text,action,value){
+    sheet(label,`<p>${esc(text)}</p>${btn(action,'确认'+label,value,'primary')}<button class="text" data-act="close">取消</button>`);
+  }
+  async function click(el){
+    const {reader:a,value:v}=el.dataset;
+    const item=lib.get(v);
+    switch(a){
+      case 'more':pageSize+=35;redraw();return;
+      case 'filter':filter=v;picking=false;selected.clear();break;
+      case 'cat':category=v;keyword='';break;
+      case 'term':keyword=v;break;
+      case 'event':event(v);return;
+      case 'pick':picking=!picking;selected.clear();redraw();return;
+      case 'choose':if(selected.has(v))selected.delete(v);else selected.add(v);redraw();return;
+      case 'selection':if(!selected.size)return notify('请先选择要分析的事件');return generate(false,'selected');
+      case 'scope':plan(v);return;
+      case 'markPage':lib.markRead(shown.flatMap(g=>g.items.map(byId)));break;
+      case 'star':{
+        const g=shown.find(g=>g.id===v);
+        if(g.saved)lib.favorite(g.items.map(byId),false);
+        else lib.favorite(v);
+        redraw();return;
+      }
+      case 'favorite':lib.favorite(v,!item.saved);redraw();return;
+      case 'read':lib.markRead(v,!item.read);redraw();return;
+      case 'split':lib.split(v,!item.split);redraw();return;
+      case 'manage':manage();return;
+      case 'follow':case 'edit':case 'rule':{
+        const rule=a==='rule';
+        editing=a==='edit'?v:'';
+        const cat=lib.follows().find(f=>f.keyword===editing)?.category||category;
+        sheet(rule?'过滤内容':editing?'调整分组':'添加关注',`${item?'<p>'+esc(title(item))+'</p>':''}
+          ${editing?'<h3>'+esc(editing)+'</h3>':input('keyword','关键词')}
+          ${rule?'<div class="storyActions">'+btn('reduce','减少推荐','','secondary')+btn('block','屏蔽','','secondary')+'</div>':
+          input('category','分组（选填）',cat,32)+btn('add','保存','','primary')}`);
+        ($('#keyword')||$('#category')).focus();return;
+      }
+      case 'add':case 'reduce':case 'block':{
+        const word=editing||$('#keyword').value.trim();
+        if(!word)return notify('请填写关键词');
+        if(a==='add')lib.follow(word,$('#category').value.trim());else lib.rule(word,a);
+        category=keyword='';
+        redraw();notify(a==='add'?'已保存关注':'已应用过滤规则');return;
+      }
+      case 'mute':case 'off':case 'unfollow':
+        if(a==='mute')lib.mute(v,!lib.follows().find(f=>f.keyword===v).muted);
+        else if(a==='unfollow')lib.unfollow(v);else lib.rule(v,'off');
+        category=keyword='';redraw();manage();return;
+      case 'health':
+        sheet('来源状态',`${sourceStatus()||'<p>等待读取榜单</p>'}<button class="primary" data-act="refresh">刷新榜单</button>`);
+        if($('.drawer details'))$('.drawer details').open=true;
+        return;
+      case 'usage':{
+        const u=await api('usage');
+        const stats=[[u.calls,'次调用'],[u.input,'输入 Token'],[u.output,'输出 Token']];
+        sheet('用量与定时阅读',`<div class="usageNumbers">${stats.map(([x,t])=>' <div><strong>'+esc(x||0)+'</strong><small>'+t+'</small></div>').join('')}</div>
+          <p class="readerNote">${esc(u.date)} · ${s.prefs.inputPrice&&s.prefs.outputPrice?'费用约 ¥'+Number(u.cost||0).toFixed(4):'设置单价后估算费用'}${u.estimated?' · 含预估用量':''}</p>
+          <p>晨报 · ${s.prefs.morning?s.prefs.morningTime:'关闭'}　晚报 · ${s.prefs.evening?s.prefs.eveningTime:'关闭'}</p>${btn('schedule','调整时间与用量','','primary')}`);
+        return;
+      }
+      case 'schedule':await navigate('settings');$('#readingSchedule').scrollIntoView();return;
+      case 'credentials':{
+        const saved=Object.entries(credentials).filter(([k])=>s.stored[k]);
+        sheet('凭据管理',`<p class="readerNote">当前模型与推送服务</p><div class="compactList">${saved.map(([k,label])=>`<div><span>${label}</span>${btn('removeSecret','移除',k)}</div>`).join('')||'<p>暂无已保存凭据</p>'}</div>`);
+        return;
+      }
+      case 'removeSecret':confirm('移除','移除当前服务的 '+credentials[v]+' 并关闭相关自动任务。','forget',v);return;
+      case 'forget':Object.assign(s,await api('forget',{field:v}));redraw();notify('凭据已移除');return;
+      case 'remove':confirm('删除','永久删除当前这份本地简报。','delete',s.digest.id);return;
+      case 'delete':s.history=await api('removeEntry',{id:v});s.digest=null;await navigate('history');return;
+      case 'backup':sheet('备份与恢复',`<p class="readerNote">备份包含阅读记录、关注、收藏、过滤规则、阅读偏好和本地简报。请妥善保管文件。密钥和订阅配置留在本机。</p>${btn('export','导出备份','','primary')}${btn('restore','恢复备份','','secondary')}`);return;
+      case 'restore':confirm('恢复','用备份替换阅读记录和阅读偏好，合并简报历史。保留本机账号、模型和推送设置。','import','');return;
+      case 'import':case 'export':{
+        await writing;
+        const result=await api(a==='import'?'readerImport':'readerExport');
+        if(!result)return;
+        if(a==='import'){
+          const next=await api('state');
+          Object.assign(s,{history:next.history,prefs:next.prefs});
+          init(await api('readerLoad'));save(lib.export());s.digest=null;
+        }
+        redraw();notify(a==='import'?'备份已恢复':'备份已导出');return;
+      }
+      case 'preview':sheet('推送预览',`<p class="readerNote">${targets().map(esc).join(' · ')||'选择推送渠道'}</p><textarea class="editor" id="pushText" maxlength="100000" aria-label="推送正文">${esc(s.digest.markdown)}</textarea>
+        ${targets().length?btn('send','确认推送','','primary'):'<button class="primary" data-nav="push">设置推送</button>'}`);return;
+      case 'send':{
+        const text=$('#pushText').value.trim();
+        if(!text)return notify('请填写推送正文');
+        el.disabled=true;
+        try{const msg=await api('deliver',{text});redraw();notify(msg||'推送完成');}finally{el.disabled=false;}
+        return;
+      }
+    }
+    draw();
+  }
+  return {init,ingest,click,overview,following,me,saved,controls,plan,request,analyzed,preferences,redraw,
+    mark:item=>lib.markRead(lib.meta(item).id),blocked:item=>!!lib?.meta(item).blocked,
+    issueTools:()=>`<div class="readerTools">${btn('preview','预览推送')}<span class="spacer"></span>${s.digest.id?btn('remove','删除此份'):''}</div>`};
+};

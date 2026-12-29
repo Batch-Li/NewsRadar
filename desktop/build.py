@@ -15,15 +15,23 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist"
 UI = ROOT / "desktop/ui"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+READER_STYLES = ("style.css", "reader.css")
+READER_SCRIPTS = ("changes.js", "library.js", "reader.js", "app.js")
+BRAND_ASSETS = tuple("brands/" + file.name for file in sorted((UI / "brands").iterdir())
+                     if file.suffix in {".png", ".svg"})
+READER_ASSETS = (*READER_STYLES, *READER_SCRIPTS, "landscape.svg", "icon.svg", *BRAND_ASSETS)
 
 
 def web_reader(target: Path, script: str):
     target.mkdir(parents=True, exist_ok=True)
-    for asset in ["style.css", "app.js", "changes.js", script, "landscape.svg", "icon.svg"]:
+    (target / "brands").mkdir(exist_ok=True)
+    for asset in (script, *READER_ASSETS):
         shutil.copyfile(UI / asset, target / asset)
     html = (UI / "index.html").read_text(encoding="utf-8")
-    html = html.replace("<style>/*STYLE*/</style>", '<link rel="stylesheet" href="style.css"><link rel="icon" href="icon.svg">')
-    html = html.replace("<script>/*SCRIPT*/</script>", f'<script src="{script}"></script><script src="changes.js"></script><script src="app.js"></script>')
+    styles = "".join(f'<link rel="stylesheet" href="{name}">' for name in READER_STYLES)
+    scripts = "".join(f'<script src="{name}"></script>' for name in (script, *READER_SCRIPTS))
+    html = html.replace("<style>/*STYLE*/</style>", styles + '<link rel="icon" href="icon.svg">')
+    html = html.replace("<script>/*SCRIPT*/</script>", scripts)
     html = html.replace("'unsafe-inline' 'unsafe-eval'", "'self'").replace("style-src 'unsafe-inline'", "style-src 'self' 'unsafe-inline'")
     html = html.replace("img-src data:", "img-src 'self' data:")
     if script == "charts.js":
@@ -122,8 +130,8 @@ def bundle():
             "--hidden-import", "qrcode.image.svg", "--hidden-import", "keyring.backends.null",
             "--exclude-module", "pytest", "--exclude-module", "tkinter",
         ]
-        for asset in ["index.html", "style.css", "translate.js", "changes.js", "app.js", "landscape.svg", "icon.svg"]:
-            flags.extend(["--add-data", f"{UI / asset}:desktop/ui"])
+        for asset in ("index.html", "translate.js", *READER_ASSETS):
+            flags.extend(["--add-data", f"{UI / asset}:desktop/ui/{Path(asset).parent.as_posix()}"])
         if windows:
             flags.extend(["--hidden-import", "webview.platforms.edgechromium", "--hidden-import", "webview.platforms.winforms",
                           "--collect-all", "pythonnet", "--collect-all", "clr_loader"])

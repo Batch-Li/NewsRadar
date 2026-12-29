@@ -12,7 +12,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
-import java.io.FileOutputStream;
+import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.time.Instant;
@@ -32,10 +32,12 @@ final class ReaderStore {
     }
 
     private final SharedPreferences prefs;
+    private final Context context;
     private final File history;
     private static final String ALIAS = "NewsRadar.secrets.v1";
 
     ReaderStore(Context context) {
+        this.context = context.getApplicationContext();
         prefs = context.getSharedPreferences("reader", Context.MODE_PRIVATE);
         history = new File(context.getFilesDir(), "history");
         history.mkdirs();
@@ -76,8 +78,14 @@ final class ReaderStore {
         return new String(cipher.doFinal(Base64.decode(value.substring(sep + 1), 0)), StandardCharsets.UTF_8);
     }
 
-    private JSONObject settings() throws Exception {
+    JSONObject settings() throws Exception {
         return new JSONObject(prefs.getString("configuration", "{}"));
+    }
+
+    void restorePreferences(JSONObject values) throws Exception {
+        JSONObject current=settings();
+        for (String field:new String[]{"take","limit","threshold"}) current.put(field,values.getInt(field));
+        if (!prefs.edit().putString("configuration",current.toString()).commit()) throw new Notice("阅读偏好保存失败。");
     }
 
     private JSONObject state() throws Exception {
@@ -85,7 +93,8 @@ final class ReaderStore {
         JSONObject stored = new JSONObject();
         for (String type : new String[]{"key", "hook"}) stored.put(type, prefs.contains(scope(settings, type)));
         return new JSONObject().put("version",BuildConfig.VERSION_NAME)
-                .put("prefs", settings).put("stored", stored).put("history", list(""));
+                .put("prefs", settings).put("stored", stored).put("history", list(""))
+                .put("usage",UsageMeter.read(prefs));
     }
 
     private String endpoint(JSONObject settings) throws Exception {
@@ -98,6 +107,8 @@ final class ReaderStore {
     private JSONObject save(JSONObject args) throws Exception {
         JSONObject settings = args.getJSONObject("prefs");
         endpoint(settings);
+        UsageMeter.validate(settings);
+        ReaderJobs.validate(settings);
         if (settings.getString("model").trim().isEmpty()) throw new Notice("请填写模型名。");
         JSONObject secrets = args.optJSONObject("secrets");
         SharedPreferences.Editor edit = prefs.edit();
@@ -114,6 +125,17 @@ final class ReaderStore {
             storeSecret(edit, scope(settings, type), supplied);
         }
         if (!edit.putString("configuration", settings.toString()).commit()) throw new Notice("保存设置失败。");
+        ReaderJobs.schedule(context,settings);
+        return state();
+    }
+
+    private JSONObject forget(String field) throws Exception {
+        if (!field.equals("key")&&!field.equals("hook")) throw new Notice("请选择已配置的服务。");
+        JSONObject cfg=settings();
+        if (field.equals("hook")) cfg.put("webhook",false);
+        else cfg.put("autoTranslate","ask");
+        if (!prefs.edit().remove(scope(cfg,field)).putString("configuration",cfg.toString()).commit())
+            throw new Notice("移除失败，请重试。");
         return state();
     }
 
@@ -138,8 +160,23 @@ final class ReaderStore {
         JSONObject request = new JSONObject().put("model",cfg.getString("model")).put("messages",messages);
         if (cfg.getString("model").toLowerCase(Locale.ROOT).matches("(.*/)?deepseek-(v4(\\.1)?-)?(flash|pro)(-.*)?"))
             request.put("thinking",new JSONObject().put("type","disabled"));
-        String response = network.request(url, request.toString(), token);
-        return new JSONObject(response).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
+        // A connection test may use an edited endpoint, but cannot lift a saved daily cap.
+        JSONObject limits=cfg;
+        if (test) {
+            JSONObject saved=settings();
+            limits=new JSONObject(cfg.toString());
+            for (String field:new String[]{"dailyCalls","dailyBudget"}) {
+                double cap=saved.optDouble(field,0), draft=cfg.optDouble(field,0);
+                if (cap>0&&(draft<=0||draft>cap)) limits.put(field,cap);
+            }
+            if (saved.optDouble("dailyBudget",0)>0)
+                for (String field:new String[]{"inputPrice","outputPrice"})
+                    limits.put(field,Math.max(saved.optDouble(field,0),cfg.optDouble(field,0)));
+        }
+        UsageMeter meter=UsageMeter.reserve(prefs,limits,request,test);
+        JSONObject response=new JSONObject(network.request(url, request.toString(), token));
+        meter.finish(prefs,response.optJSONObject("usage"));
+        return response.getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content");
     }
 
     String deliver(Network network, String text) throws Exception {
@@ -185,10 +222,29 @@ final class ReaderStore {
     }
 
     private String read(String id) throws Exception {
-        return new String(new AtomicFile(file(id)).readFully(), StandardCharsets.UTF_8);
+        synchronized (ReaderFiles.class) {
+            return new String(new AtomicFile(file(id)).readFully(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private String digestTitle(String id) throws Exception {
+        try (FileInputStream input=new AtomicFile(file(id)).openRead()) {
+            byte[] header=new byte[16];
+            int count=input.read(header);
+            String text=new String(header,0,Math.max(0,count),StandardCharsets.UTF_8);
+            if (text.startsWith("# 晨报\n")) return "晨报";
+            if (text.startsWith("# 晚报\n")) return "晚报";
+        }
+        return "每日简报";
     }
 
     private JSONArray list(String query) throws Exception {
+        synchronized (ReaderFiles.class) {
+            return historyEntries(query);
+        }
+    }
+
+    private JSONArray historyEntries(String query) throws Exception {
         JSONArray entries = new JSONArray();
         String[] names = history.list((dir,name) -> name.matches("[0-9]{13}-(quick|ai)"));
         if (names == null) return entries;
@@ -198,7 +254,7 @@ final class ReaderStore {
             Instant instant = Instant.ofEpochMilli(Long.parseLong(id.substring(0,13)));
             String localDate = instant.atZone(ZoneId.systemDefault()).toLocalDate().toString();
             boolean quick = id.endsWith("-quick");
-            String title = quick ? "本地速览" : "每日简报";
+            String title = quick ? "本地速览" : digestTitle(id);
             if (!localDate.contains(needle) && !title.contains(needle) && !read(id).toLowerCase(Locale.ROOT).contains(needle))
                 continue;
             entries.put(new JSONObject().put("id",id).put("time",instant.toString()).put("title",title)
@@ -207,25 +263,39 @@ final class ReaderStore {
         return entries;
     }
 
+    void archive(String id,String text) throws Exception {
+        if (text.isEmpty() || text.length()>1_000_000) throw new Notice("请检查简报内容。");
+        synchronized (ReaderFiles.class) {
+            while (file(id).exists()) {
+                if (text.equals(read(id))) return;
+                id=(Long.parseLong(id.substring(0,13))+1)+id.substring(13);
+            }
+            ReaderFiles.write(file(id),text.getBytes(StandardCharsets.UTF_8));
+        }
+    }
+
     Object run(String action, JSONObject args) throws Exception {
         return switch(action) {
-            case "state" -> state();
+            case "state" -> {
+                ReaderJobs.schedule(context,settings());
+                yield state();
+            }
             case "save" -> save(args);
+            case "usage" -> UsageMeter.read(prefs);
+            case "forget" -> forget(args.getString("field"));
+            case "removeEntry" -> {
+                synchronized (ReaderFiles.class) {
+                    File entry=file(args.getString("id"));
+                    new AtomicFile(entry).delete();
+                    if (entry.exists()) throw new Notice("未能移除这篇简报。");
+                }
+                yield list("");
+            }
             case "history" -> list(args.optString("query"));
             case "read" -> read(args.getString("id"));
             case "archive" -> {
-                String text = args.getString("markdown");
-                if (text.isEmpty() || text.length()>1_000_000) throw new Notice("请检查简报内容。");
                 String id = System.currentTimeMillis() + (args.optBoolean("ai") ? "-ai" : "-quick");
-                AtomicFile dest = new AtomicFile(file(id));
-                FileOutputStream out = dest.startWrite();
-                try {
-                    out.write(text.getBytes(StandardCharsets.UTF_8));
-                    dest.finishWrite(out);
-                } catch (Exception e) {
-                    dest.failWrite(out);
-                    throw e;
-                }
+                archive(id,args.getString("markdown"));
                 yield list("");
             }
             default -> throw new Notice("操作不可用。");

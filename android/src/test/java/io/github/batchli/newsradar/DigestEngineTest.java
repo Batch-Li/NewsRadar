@@ -72,4 +72,68 @@ public class DigestEngineTest {
         }));
         assertEquals(1,calls.get());
     }
+
+    @Test public void groupsByEvidenceAndPreservesEverySourceLink() throws Exception {
+        JSONObject data=input("城市博物馆延长开放时间","城市博物馆延长开放时间！","公交站迁至南门");
+        JSONArray items=data.getJSONArray("items");
+        items.getJSONObject(0).put("source","微博").put("url","https://s.weibo.com/weibo?q=museum");
+        items.getJSONObject(1).put("source","微博").put("url","https://weibo.com/a/123")
+            .put("detail","周末增设 3 场讲解，需提前预约。 https://example.invalid/hidden")
+            .put("time","18:37");
+        String text=DigestEngine.generate(data.put("edition","晨报"),(prompt,batch)->{
+            assertEquals(2,batch.length());
+            assertTrue(batch.getJSONObject(0).getString("detail").contains("增设 3 场讲解"));
+            assertFalse(batch.toString().contains("微博"));
+            assertFalse(batch.toString().contains("18:37"));
+            assertFalse(batch.toString().contains("example.invalid"));
+            return "{\"items\":[{\"id\":1,\"score\":9,\"title\":\"公交站迁至南门\",\"summary\":\"公交站迁至南门。\"},"
+                + "{\"id\":0,\"score\":8,\"title\":\"城市博物馆延长开放时间\",\"summary\":\"周末增设 3 场讲解，需提前预约。\"}]}";
+        },m->{});
+        assertTrue(text.startsWith("# 晨报\n"));
+        assertTrue(text.contains("入选 2"));
+        assertTrue(text.contains("## 重点\n\n### 城市博物馆延长开放时间\n\n周末增设 3 场讲解"));
+        assertTrue(text.contains("## 短讯\n\n### 公交站迁至南门"));
+        assertTrue(text.indexOf("## 重点")<text.indexOf("## 短讯"));
+        assertTrue(text.contains("[微博 1 · 相关搜索 · 8 分](https://s.weibo.com/weibo?q=museum)"));
+        assertTrue(text.contains("[微博 2 · 原文](https://weibo.com/a/123)"));
+        assertEquals(text.indexOf("公交站迁至南门"),text.lastIndexOf("公交站迁至南门"));
+    }
+
+    @Test public void usesTranslationsForGroupingButNotAsNewFacts() throws Exception {
+        JSONObject data=input("City library opens a new reading room","市图书馆开放新阅览室","市图书馆举办读书会");
+        data.getJSONArray("items").getJSONObject(0).put("translated","市图书馆开放新阅览室");
+        data.getJSONArray("items").getJSONObject(2).put("translated","市图书馆开放 30 间阅览室");
+        String text=DigestEngine.generate(data.put("edition","晚报"),(prompt,batch)->{
+            assertEquals(2,batch.length());
+            assertEquals("市图书馆开放新阅览室",batch.getJSONObject(0).getString("translated"));
+            assertFalse(batch.getJSONObject(1).has("translated"));
+            return result(new int[]{0},"市图书馆开放新阅览室","新阅览室在市图书馆开放。");
+        },m->{});
+        assertTrue(text.startsWith("# 晚报\n"));
+        assertTrue(text.contains("入选 1"));
+        assertFalse(text.contains("## 重点"));
+        assertTrue(text.contains("平台0")&&text.contains("平台1"));
+        assertFalse(text.contains("平台2"));
+    }
+
+    @Test public void excludesInventedAttributionAndNumbersFromOtherStories() throws Exception {
+        JSONObject data=input("网传公园将暂停开放","新增 40 条公交线路");
+        String text=DigestEngine.generate(data,(prompt,batch)->
+            result(new int[]{0,80},"官方确认公园将暂停开放","将持续 40 天。"),m->{});
+        assertTrue(text.startsWith("# 每日简报\n"));
+        assertTrue(text.contains("网传公园将暂停开放"));
+        assertFalse(text.contains("官方"));
+        assertFalse(text.contains("40"));
+        assertFalse(text.contains("平台1"));
+        assertFalse(text.contains("## 重点"));
+    }
+
+    @Test public void usesPublicExcerptWhenTheModelOnlyRepeatsAHeadline() throws Exception {
+        JSONObject request=input("图书馆延长开放时间");
+        request.getJSONArray("items").getJSONObject(0).put("detail","图书馆延长开放时间。周末增设夜间自习区。");
+        String text=DigestEngine.generate(request,(prompt,batch)->
+            result(new int[]{0},"图书馆延长开放时间","图书馆延长开放时间。"),m->{});
+        assertTrue(text.contains("## 重点\n\n### 图书馆延长开放时间\n\n周末增设夜间自习区。"));
+        assertFalse(text.contains("## 短讯"));
+    }
 }

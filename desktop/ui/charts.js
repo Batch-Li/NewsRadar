@@ -66,11 +66,11 @@
         request&&board!==direct?'published':'direct';
       health[platform]={status,time:stamp(time),preciseTime:time.slice(5,19).replace('T',' '),
         snapshot,expiresAt:expiresAt(board)};
-      for(const {title,rank,url} of board.entries){
+      for(const {title,rank,url,detail} of board.entries){
         const relative=rank<=size?{place:rank,total:size,basis:`原榜第 ${rank} 名 · 参照前 ${size} 条`}:null;
         const provider=snapshot?'okdata.online':({twitter:'Trends24',reddit:'Reddit Popular',github:'GitHub Trending',hackernews:'Hacker News'})[platform];
         items.push({
-          author:provider||'',
+          author:provider||'',...(board===direct&&typeof detail==='string'?{detail:detail.slice(0,600)}:{}),
           title,platform,rank,url,relative,comments:[],timestamp:Date.parse(time)/1000,
           metric:stamp(time),time:(snapshot?'快照':'采集')+' · 北京时间',
         });

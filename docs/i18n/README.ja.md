@@ -1,12 +1,18 @@
 # NewsRadar · 毎日のニュースダイジェスト
 
-[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.3) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.0) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
 NewsRadar は Windows、macOS、Android で使えるニュースリーダーです。各サービスのランキングやコミュニティの投稿、購読先の更新を集め、設定した基準に沿って記事を選び、毎日のダイジェストを配信します。
 
 [![山あいの湖と天文台を望む部屋で、朝のダイジェストを読むエンジニア](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
+
+## フォローと閲覧
+
+「今日」では関連する記事をまとめ、原題、訳文、出典を時系列で確認できます。キーワードをグループ別にフォローし、通知の一時停止や表示の絞り込み、記事の分割ができます。星をタップすると記事を保存できます。
+
+未読、未分析、フォロー中の記事や手動で選んだ記事からダイジェストを作成し、配信前に本文を編集できます。「我的」では利用量、1 日の予算、バックアップ、朝刊と夕刊を管理します。朝刊と夕刊は公開ランキングを使い、デスクトップ版では起動中に、Android 版ではシステムのスケジュールに従って作成します。
 
 ## 公開ランキング
 
@@ -33,14 +39,14 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 | 環境 | ファイル | インストール方法 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
-| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.2.3) | APK を開いてインストールします。 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
+| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.0) | APK を開いてインストールします。 |
 
-[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/NewsRadar-0.2.3-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.3/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/NewsRadar-0.3.0-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.0/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
 
-Android 版では「設定 → 更新を確認」（设置 → 检查更新）から最新版を取得できます。起動時にも 1 日 1 回確認します。「下载并安装」をタップし、初回は NewsRadar からのインストールを許可して更新します。購読設定、キー、保存済みのダイジェストは端末に残ります。
+Android 版では「マイページ → 更新を確認」（我的 → 检查更新）から最新版を取得できます。起動時にも 1 日 1 回確認します。「下载并安装」をタップし、初回は NewsRadar からのインストールを許可して更新します。購読設定、キー、保存済みのダイジェストは端末に残ります。
 
 ## ローカル一覧
 
@@ -164,6 +170,7 @@ uv run newsradar
 ## 更新履歴
 
 <!-- whats-new:start -->
+- **[v0.3.0 — フォローと閲覧](../../CHANGELOG.md)**
 - **[v0.2.3 — 新着の絞り込みと Android の更新](../../CHANGELOG.md)**
 - **[v0.2.2 — 海外ランキングと中国語翻訳](../../CHANGELOG.md)**
 - **[v0.2.1 — アプリ内更新、バックグラウンド分析、情報源の更新](../../CHANGELOG.md)**
