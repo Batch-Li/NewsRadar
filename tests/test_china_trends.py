@@ -1,0 +1,157 @@
+"""Offline tests for chart collection, failover, and briefing output."""
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from io import StringIO
+from pathlib import Path
+from types import SimpleNamespace
+from urllib.parse import parse_qs, urlsplit
+
+import httpx
+import pytest
+from pydantic import ValidationError
+from rich.console import Console
+
+from src.ai.summarizer import DailySummarizer
+from src.cli import trends
+from src.models import Config, SourcesConfig, TrendConfig
+from src.orchestrator import NewsRadarOrchestrator
+from src.scrapers.china_trends import BEIJING, OKDATA_URL
+from src.storage.manager import StorageManager
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG = ROOT / "data/config.cn.json"
+
+
+def _board(name, hours=1):
+    return {
+        "id": name,
+        "fetched_at": (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat(),
+        "items": [{"rank": 1, "zh": "测试 [榜单] & #话题", "heat": 32000}],
+    }
+
+
+def _client(monkeypatch, handler):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+
+
+def _pipeline(tmp_path):
+    cfg = Config.model_validate_json(CONFIG.read_text(encoding="utf-8"))
+    return NewsRadarOrchestrator(
+        cfg, StorageManager(str(tmp_path)), console=Console(file=StringIO()), base_dir=ROOT
+    )
+
+
+def test_charts_opt_in_and_limits():
+    assert SourcesConfig().enabled_target_counts() == {"hackernews": 1}
+    for limit in (0, -1, 101, True):
+        with pytest.raises(ValidationError):
+            TrendConfig(fetch_limit=limit)
+
+
+def test_chart_items_and_chinese_digest(monkeypatch, tmp_path):
+    board = _board("xiaohongshu", hours=26)
+    responses = {
+        "weibo.com": {"ok": 1, "data": {"realtime": [
+            {"word": "推广", "is_ad": 1}, None, {"word": " "},
+            {"word": "A + B & #话题", "realpos": 2, "num": 5000},
+            {"word": "A + B & #话题"}, {"word": "第二条"}, {"word": "超出上限"},
+        ]}},
+        "api.zhihu.com": {"data": [
+            {"target": {"type": "answer", "id": 13, "title": "非问题"}},
+            {"target": {"id": 123, "title": "如何解释？", "excerpt": "问题补充"}, "detail_text": "10 万热度"},
+        ]},
+        "api.bilibili.com": {"code": 0, "data": {"list": [
+            {"title": "无效", "bvid": "BV1/../../x"},
+            {"bvid": "BV1ABC", "title": "视频", "desc": "视频简介", "owner": {"name": "UP主"}, "stat": {"view": 1234}},
+        ]}},
+        "www.douyin.com": {"status_code": 0, "data": {"word_list": [
+            {"word": "话题", "position": 3, "sentence_id": "456", "hot_value": 180},
+        ]}},
+        "okdata.online": {"boards": [board]},
+    }
+    _client(monkeypatch, lambda request: httpx.Response(200, json=responses[request.url.host]))
+    pipeline = _pipeline(tmp_path)
+    pipeline.config.sources.weibo.fetch_limit = 2
+    report, items = asyncio.run(pipeline.collect_for_digest(datetime.now(timezone.utc)))
+    assert report.status == "success"
+    weibo, second, zhihu, bili, douyin, xhs = items
+    assert all(item.profile == "social-trends" for item in items)
+    assert all(item.metadata["category"] == item.source_type.value for item in items)
+    assert parse_qs(urlsplit(str(weibo.url)).query)["q"] == [weibo.title]
+    assert weibo.metadata["trend_rank"] == 2 and second.title == "第二条"
+    assert str(zhihu.url) == "https://www.zhihu.com/question/123" and "问题补充" in zhihu.content
+    assert str(bili.url) == "https://www.bilibili.com/video/BV1ABC" and bili.author == "UP主"
+    assert str(douyin.url) == "https://www.douyin.com/hot/456"
+    assert xhs.published_at == datetime.fromisoformat(board["fetched_at"])
+    assert xhs.id.startswith(f"xiaohongshu:trending:{xhs.published_at.astimezone(BEIJING).date()}:")
+    assert parse_qs(urlsplit(str(xhs.url)).query)["keyword"] == [xhs.title]
+
+    async def complete(system, user, **kwargs):
+        if "duplicates" in user:
+            return '{"duplicates":[]}'
+        if "Block contract" in system:
+            return '{"title":"热点","blocks":[{"id":"summary","title":"摘要","content":"话题简述"}]}'
+        return '{"score":7,"reason":"议题明确","summary":"话题","tags":[]}'
+
+    pipeline.ai_client = SimpleNamespace(complete=complete)
+
+    async def render():
+        selected = await pipeline.select_digest_items(await pipeline.analyze_items(items))
+        assert (await pipeline.enrich_items(selected.items)).succeeded_count == len(items)
+        return await pipeline.publisher.summarizer.generate_summary(
+            selected.items, "2026-12-29", len(items), language="zh"
+        )
+
+    markdown = asyncio.run(render())
+    assert "## 社交平台热点" in markdown and "话题简述" in markdown
+    assert "微博热搜" in markdown and "热度 5,000" in markdown
+    assert "播放 1,234" in markdown and "UP主" in markdown
+    assert "小红书热点日榜（okdata.online）" in markdown
+    preview = DailySummarizer.generate_trend_preview(items)
+    assert r"测试 \[榜单\] &amp; \#话题" in preview and "?/10" not in preview
+
+
+def test_shared_fallback_skips_stale_or_missing_boards(monkeypatch, tmp_path):
+    calls = []
+
+    def handler(request):
+        if str(request.url) == OKDATA_URL:
+            calls.append(request.url)
+            return httpx.Response(200, json={"boards": [
+                _board("weibo"), _board("bilibili"), _board("zhihu", 13), _board("xiaohongshu", 49)
+            ]})
+        if request.url.host == "api.bilibili.com":
+            return httpx.Response(200, json={"code": -352})
+        return httpx.Response(403)
+
+    _client(monkeypatch, handler)
+    report = asyncio.run(_pipeline(tmp_path).collector.fetch(datetime.now(timezone.utc)))
+    assert len(calls) == 1 and report.status == "partial_failure"
+    assert [outcome.status for outcome in report.outcomes] == [
+        "partial_failure", "failure", "partial_failure", "failure", "failure"
+    ]
+    assert [item.metadata["source_name"] for item in report.items] == [
+        "微博热搜（okdata.online）", "B 站热搜（okdata.online）"
+    ]
+    assert "Outdated" in report.outcomes[-1].error
+
+
+def test_preview_filters_non_chart_sources_and_does_not_use_ai(monkeypatch, tmp_path, capsys):
+    config = Config.model_validate_json(CONFIG.read_text(encoding="utf-8"))
+    config.sources = SourcesConfig(xiaohongshu={"enabled": True}, hackernews={"enabled": True})
+    monkeypatch.setattr(StorageManager, "load_config", lambda self: config)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["newsradar-trends"])
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        return httpx.Response(200, json={"boards": [_board("xiaohongshu")]})
+
+    _client(monkeypatch, handler)
+    trends.main()
+    assert requests == [OKDATA_URL]
+    assert "小红书热点日榜" in capsys.readouterr().out
