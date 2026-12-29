@@ -22,7 +22,12 @@
       return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&domains[platform].includes(url.hostname);
     }catch{return false;}
   }
-  const expiresAt=board=>Date.parse(board.time)+(board.platform==='xiaohongshu'||(board.platform==='reddit'&&board.snapshot)?48:12)*3600000;
+  function expiresAt(board) {
+    let hours=12;
+    if(board.platform==='xiaohongshu')hours=board.snapshot?24:2;
+    if(board.platform==='reddit'&&board.snapshot)hours=48;
+    return Date.parse(board.time)+hours*3600000;
+  }
   function usable(data) {
     if(!validTime(data?.updated)||!Array.isArray(data.boards))return [];
     return data.boards.filter(b=>sources.includes(b?.platform)&&validTime(b.time)&&
@@ -40,7 +45,9 @@
     if(request){
       try{native=usable(await request.load());}catch{}
     }
-    if(!cacheOnly&&(!request||request.sources.some(id=>publishedSources.includes(id)&&!native.some(b=>b.platform===id&&(!b.snapshot||id==='xiaohongshu'))))){
+    const needsPublished=id=>publishedSources.includes(id)&&!native.some(b=>
+      b.platform===id&&!b.snapshot&&(id!=='xiaohongshu'||Date.now()-Date.parse(b.time)<30*60000));
+    if(!cacheOnly&&(!request||request.sources.some(needsPublished))){
       const controller=new AbortController();
       const covered=request?.sources.every(id=>native.some(b=>b.platform===id));
       const timeout=setTimeout(()=>controller.abort(),covered?2500:12000);
@@ -68,7 +75,7 @@
         snapshot,expiresAt:expiresAt(board)};
       for(const {title,rank,url,detail} of board.entries){
         const relative=rank<=size?{place:rank,total:size,basis:`原榜第 ${rank} 名 · 参照前 ${size} 条`}:null;
-        const provider=snapshot?'okdata.online':({twitter:'Trends24',reddit:'Reddit Popular',github:'GitHub Trending',hackernews:'Hacker News'})[platform];
+        const provider=snapshot?'okdata.online':({xiaohongshu:'hot-search-crawler',twitter:'Trends24',reddit:'Reddit Popular',github:'GitHub Trending',hackernews:'Hacker News'})[platform];
         items.push({
           author:provider||'',...(typeof detail==='string'?{detail:detail.slice(0,600)}:{}),
           title,platform,rank,url,relative,comments:[],timestamp:Date.parse(time)/1000,

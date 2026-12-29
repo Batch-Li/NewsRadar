@@ -16,7 +16,7 @@ from src.ai.summarizer import DailySummarizer
 from src.cli import trends
 from src.models import Config, SourcesConfig, TrendConfig
 from src.orchestrator import NewsRadarOrchestrator
-from src.scrapers.china_trends import BEIJING, OKDATA_URL
+from src.scrapers.china_trends import BEIJING, OKDATA_URL, XHS_FEEDS
 from src.storage.manager import StorageManager
 
 
@@ -60,7 +60,7 @@ def test_public_pages_export_only_chart_fields():
                 {"bvid": "BV1ABC", "title": "标题", "desc": "<script>secret()</script>本周增加晚间讲解场次。 https://example.org/private", "owner": {"name": "作者"}},
             ]}})
         if str(request.url) == OKDATA_URL:
-            return httpx.Response(200, json={"boards": [_board("xiaohongshu", 24)]})
+            return httpx.Response(200, json={"boards": [_board("xiaohongshu", 21)]})
         return httpx.Response(403)
 
     async def collect():
@@ -80,7 +80,7 @@ def test_public_pages_export_only_chart_fields():
 
 
 def test_chart_items_and_chinese_digest(monkeypatch, tmp_path):
-    board = _board("xiaohongshu", hours=26)
+    board = _board("xiaohongshu", hours=20)
     responses = {
         "weibo.com": {"ok": 1, "data": {"realtime": [
             {"word": "推广", "is_ad": 1}, None, {"word": " "},
@@ -98,13 +98,15 @@ def test_chart_items_and_chinese_digest(monkeypatch, tmp_path):
         "www.douyin.com": {"status_code": 0, "data": {"word_list": [
             {"word": "话题", "position": 3, "sentence_id": "456", "hot_value": 180},
         ]}},
+        urlsplit(XHS_FEEDS[0]).hostname: {"boards": []},
+        urlsplit(XHS_FEEDS[1]).hostname: {"boards": []},
         "okdata.online": {"boards": [board]},
     }
     _client(monkeypatch, lambda request: httpx.Response(200, json=responses[request.url.host]))
     pipeline = _pipeline(tmp_path)
     pipeline.config.sources.weibo.fetch_limit = 2
     report, items = asyncio.run(pipeline.collect_for_digest(datetime.now(timezone.utc)))
-    assert report.status == "success"
+    assert report.status == "partial_failure" and report.outcomes[-1].status == "partial_failure"
     weibo, second, zhihu, bili, douyin, xhs = items
     assert all(item.profile == "social-trends" for item in items)
     assert all(item.metadata["category"] == item.source_type.value for item in items)
@@ -142,6 +144,43 @@ def test_chart_items_and_chinese_digest(monkeypatch, tmp_path):
     assert r"测试 \[榜单\] &amp; \#话题" in preview and "?/10" not in preview
 
 
+@pytest.mark.parametrize("first", ["recent", "delayed", "failed", "outdated", "future", "empty"])
+def test_xhs_uses_board_time_and_falls_back_to_hourly(first):
+    from desktop.charts import collect_charts
+
+    now = datetime.now(BEIJING).replace(microsecond=0)
+    urls = list(XHS_FEEDS)
+    calls = []
+
+    def handler(request):
+        url = str(request.url)
+        if url not in urls:
+            return httpx.Response(503)
+        calls.append(url)
+        state = first if url == urls[0] else "hourly"
+        minutes = {"outdated": 145, "future": -10, "hourly": 58, "delayed": 40}.get(state, 4)
+        stamp = (now - timedelta(minutes=minutes)).isoformat()
+        rows = [{"rank": 2, "title": "城市 & 旅行", "url": "https://example.org/", "hot": 700}] * 2
+        return httpx.Response(200, json={"generated_at": now.isoformat(), "boards": [
+            {"platform": "weibo", "ok": True, "items": rows},
+            {"platform": "xiaohongshu", "ok": state != "failed", "fetched_at": stamp,
+             "items": [] if state == "empty" else rows},
+        ]})
+
+    async def collect():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await collect_charts(client)
+
+    board, = asyncio.run(collect())["boards"]
+    assert calls == (urls[:1] if first == "recent" else urls)
+    assert board["platform"] == "xiaohongshu" and not board["snapshot"]
+    assert board["time"] == (now - timedelta(minutes={"recent": 4, "delayed": 40}.get(first, 58))).isoformat()
+    entry, = board["entries"]
+    assert entry["rank"] == 2
+    link = urlsplit(entry["url"])
+    assert link.hostname == "www.xiaohongshu.com" and parse_qs(link.query)["keyword"] == ["城市 & 旅行"]
+
+
 def test_shared_fallback_skips_stale_or_missing_boards(monkeypatch, tmp_path):
     calls = []
 
@@ -149,7 +188,7 @@ def test_shared_fallback_skips_stale_or_missing_boards(monkeypatch, tmp_path):
         if str(request.url) == OKDATA_URL:
             calls.append(request.url)
             return httpx.Response(200, json={"boards": [
-                _board("weibo"), _board("bilibili"), _board("zhihu", 13), _board("xiaohongshu", 49)
+                _board("weibo"), _board("bilibili"), _board("zhihu", 13), _board("xiaohongshu", 25)
             ]})
         if request.url.host == "api.bilibili.com":
             return httpx.Response(200, json={"code": -352})
@@ -181,7 +220,7 @@ def test_preview_filters_non_chart_sources_and_does_not_use_ai(monkeypatch, tmp_
 
     _client(monkeypatch, handler)
     trends.main()
-    assert requests == [OKDATA_URL]
+    assert requests == [*XHS_FEEDS, OKDATA_URL]
     assert "小红书热点日榜" in capsys.readouterr().out
 
 def test_cctv_search_discards_tracking_and_malformed_results():

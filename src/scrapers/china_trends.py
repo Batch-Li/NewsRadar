@@ -1,4 +1,4 @@
-"""Public Chinese social charts and the shared okdataapi/china-trends snapshot."""
+"""Public Chinese social charts with timestamped fallbacks."""
 
 import asyncio
 import hashlib
@@ -18,12 +18,16 @@ from .trend_comments import collect_trend_comments
 BEIJING = timezone(timedelta(hours=8))
 USER_AGENT = f"Mozilla/5.0 (compatible; NewsRadar/{__version__})"
 OKDATA_URL = "https://okdata.online/data/trends/latest.json"
+XHS_FEEDS = (
+    "https://solarhell.github.io/hot-search-crawler/latest.json",
+    "https://raw.githubusercontent.com/solarhell/hot-search-crawler/main/data/latest-hourly.json",
+)
 CHART_NAMES = {
     SourceType.WEIBO: "微博热搜",
     SourceType.ZHIHU: "知乎热榜",
     SourceType.BILIBILI: "B 站全站视频榜",
     SourceType.DOUYIN: "抖音热榜",
-    SourceType.XIAOHONGSHU: "小红书热点日榜",
+    SourceType.XIAOHONGSHU: "小红书热搜",
 }
 # Each public JSON endpoint supplies a single chart, without a user session.
 _ENDPOINTS = {
@@ -89,6 +93,8 @@ def _parse_entry(source: SourceType, row: dict, position: int, snapshot: bool) -
     description = _text(row.get("desc")) or _text(row.get("summary")) or _text(row.get("description"))
     if snapshot:
         return _Entry(_text(row.get("zh")), row.get("rank"), _metric(row.get("heat")), description=description)
+    if source == SourceType.XIAOHONGSHU:
+        return _Entry(_text(row.get("title")), row.get("rank"), _metric(row.get("hot")))
     if source == SourceType.WEIBO:
         if row.get("is_ad") in (1, "1"):
             return None
@@ -126,6 +132,16 @@ def _parse_entry(source: SourceType, row: dict, position: int, snapshot: bool) -
     return None
 
 
+def _board_time(board: dict, max_age: timedelta) -> datetime:
+    stamp = datetime.fromisoformat(_text(board.get("fetched_at")))
+    if stamp.tzinfo is None:
+        raise ValueError("Snapshot timestamp has no time zone")
+    age = datetime.now(timezone.utc) - stamp
+    if age < -timedelta(minutes=5) or age > max_age:
+        raise ValueError(f"Outdated or future snapshot ({stamp.isoformat()})")
+    return stamp.astimezone(BEIJING)
+
+
 class TrendSnapshots:
     """Share a single on-demand download across the sources of one collection."""
 
@@ -145,7 +161,7 @@ class TrendSnapshots:
         }
 
     async def get(self, source: SourceType) -> tuple[list, datetime]:
-        return await self.get_board(source.value, 48 if source == SourceType.XIAOHONGSHU else 12)
+        return await self.get_board(source.value, 24 if source == SourceType.XIAOHONGSHU else 12)
 
     async def get_board(self, name: str, hours: int) -> tuple[list, datetime]:
         if self._task is None:
@@ -153,14 +169,7 @@ class TrendSnapshots:
         board = (await self._task).get(name)
         if not board or not isinstance(board.get("items"), list):
             raise ValueError(f"Missing {name} board on okdata.online")
-        stamp = datetime.fromisoformat(_text(board.get("fetched_at")))
-        if stamp.tzinfo is None:
-            raise ValueError("Snapshot timestamp has no time zone")
-        age = datetime.now(timezone.utc) - stamp
-        max_age = timedelta(hours=hours)
-        if age < -timedelta(minutes=5) or age > max_age:
-            raise ValueError(f"Outdated or future snapshot ({stamp.isoformat()})")
-        return board["items"], stamp.astimezone(BEIJING)
+        return board["items"], _board_time(board, timedelta(hours=hours))
 
 
 class ChinaTrendsScraper(BaseScraper):
@@ -178,13 +187,40 @@ class ChinaTrendsScraper(BaseScraper):
         result = FetchResult()
         if not self.settings.enabled:
             return result
-        if self.source in _ENDPOINTS:
+        if self.source == SourceType.XIAOHONGSHU:
+            for url in XHS_FEEDS:
+                try:
+                    items = await self._xiaohongshu(url)
+                except (ValueError, httpx.HTTPError) as error:
+                    result.fail(url, error)
+                    continue
+                if not result.items or items[0].published_at > result.items[0].published_at:
+                    result.items = items
+                    result.successful = 1
+                if items[0].published_at >= datetime.now(BEIJING) - timedelta(minutes=30):
+                    break
+        elif self.source in _ENDPOINTS:
             await result.collect("public chart", self._live())
         if not result.items:
             await result.collect("okdata.online", self._snapshot())
         if result.items and self.settings.fetch_comments:
             await collect_trend_comments(result, self.settings, self.client, USER_AGENT)
         return result
+
+    async def _xiaohongshu(self, url: str) -> list[ContentItem]:
+        headers = {"User-Agent": USER_AGENT, "Cache-Control": "no-cache", "Accept": "application/json"}
+        response = await self.client.get(url, headers=headers, timeout=4)
+        response.raise_for_status()
+        data = response.json()
+        boards = data.get("boards") if isinstance(data, dict) else None
+        if isinstance(boards, list):
+            for board in boards:
+                if not isinstance(board, dict) or board.get("platform") != self.source.value:
+                    continue
+                if board.get("ok") is True and isinstance(board.get("items"), list):
+                    stamp = _board_time(board, timedelta(hours=2))
+                    return self._items(board["items"], stamp, snapshot=False)
+        raise ValueError("Missing Xiaohongshu chart")
 
     async def _live(self) -> list[ContentItem]:
         url, referer = _ENDPOINTS[self.source]
@@ -202,10 +238,17 @@ class ChinaTrendsScraper(BaseScraper):
 
     def _items(self, rows: list, stamp: datetime, *, snapshot: bool) -> list[ContentItem]:
         label = CHART_NAMES[self.source]
+        provider = self.source.value
         if snapshot:
+            provider = "okdata.online"
+            if self.source == SourceType.XIAOHONGSHU:
+                label = "小红书热点日榜"
             if self.source == SourceType.BILIBILI:
                 label = "B 站热搜"
             label += "（okdata.online）"
+        elif self.source == SourceType.XIAOHONGSHU:
+            provider = "solarhell/hot-search-crawler"
+            label += "（hot-search-crawler）"
         items = []
         seen = set()
         for pos, row in enumerate(rows, 1):
@@ -237,7 +280,7 @@ class ChinaTrendsScraper(BaseScraper):
                     "trend_rank": entry.rank,
                     "chart_size": len(rows),
                     "trend_metric": entry.metric,
-                    "chart_provider": "okdata.online" if snapshot else self.source.value,
+                    "chart_provider": provider,
                 },
             )
             if self.source == SourceType.BILIBILI and not snapshot:

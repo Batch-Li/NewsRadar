@@ -892,7 +892,7 @@
           else if(before&&(before.rank!==item.rank||before.title!==item.title))changed++;
         }
         const statuses=Object.entries(state.health).filter(([id])=>!state.source||id===state.source).map(([,info])=>info.status);
-        const fallbacks=statuses.filter(s=>['cached','delayed','published','snapshot','partial','missing','credentials'].includes(s)).length;
+        const fallbacks=statuses.filter(s=>['cached','delayed','snapshot','partial','missing','credentials'].includes(s)).length;
         const message=added?'新增 '+added+' 条':changed?changed+' 条有变化':previous.size?'榜单未变':'榜单已更新';
         notify(state.offline?'已显示本地缓存':fallbacks===statuses.length&&fallbacks?'来源未更新，请查看来源状态':
           message+(fallbacks?' · '+fallbacks+' 个来源未更新':''));

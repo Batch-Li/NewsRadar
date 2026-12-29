@@ -8,6 +8,7 @@ import org.junit.Test;
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.util.HashSet;
 import java.util.Set;
@@ -17,6 +18,25 @@ import static org.junit.Assert.*;
 public class BackgroundReaderTest {
     private static JSONObject request() throws Exception {
         return new JSONObject().put("messages",new JSONArray().put(new JSONObject().put("content","local text")));
+    }
+
+    @Test public void xhsReadsOnlyRecentSuccessfulChartsAndBuildsPlatformLinks() throws Exception {
+        OffsetDateTime now=OffsetDateTime.parse("2026-12-30T01:40:00+08:00");
+        JSONObject row=new JSONObject().put("title","旅行 & 城市").put("rank",2).put("url","https://example.org/");
+        JSONObject board=new JSONObject().put("platform","xiaohongshu").put("ok",true)
+                .put("fetched_at","2026-12-30T01:24:23.522553317+08:00").put("items",new JSONArray().put(row).put(row));
+        JSONObject payload=new JSONObject().put("boards",new JSONArray().put(new JSONObject().put("platform","weibo")).put(board));
+        JSONObject result=PublicCharts.xhsBoard(payload,now);
+        assertEquals("2026-12-30T01:24:23+08:00",result.getString("time"));
+        assertFalse(result.getBoolean("snapshot"));
+        assertEquals(1,result.getJSONArray("entries").length());
+        JSONObject first=result.getJSONArray("entries").getJSONObject(0);
+        assertEquals(2,first.getInt("rank"));
+        assertTrue(first.getString("url").startsWith("https://www.xiaohongshu.com/search_result?keyword="));
+        assertNull(PublicCharts.xhsBoard(payload,now.plusHours(3)));
+        assertNull(PublicCharts.xhsBoard(payload,now.minusHours(1)));
+        board.put("ok",false);
+        assertNull(PublicCharts.xhsBoard(payload,now));
     }
 
     @Test public void reservesBeforeDispatchAndSettlesOutOfOrder() throws Exception {

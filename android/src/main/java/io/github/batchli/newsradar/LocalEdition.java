@@ -99,7 +99,8 @@ final class LocalEdition {
             String id=board.getString("platform");
             if (!contains(enabled,id)) continue;
             long age=now-OffsetDateTime.parse(board.getString("time")).toInstant().toEpochMilli();
-            long ttl=(id.equals("xiaohongshu")||id.equals("reddit")&&board.optBoolean("snapshot")?48:12)*3600_000L;
+            boolean daily=board.optBoolean("snapshot");
+            long ttl=(id.equals("xiaohongshu")?(daily?24:2):id.equals("reddit")&&daily?48:12)*3600_000L;
             if (age< -300_000L||age>=ttl) continue;
             JSONArray rows=board.getJSONArray("entries");
             for (int j=0;j<Math.min(rows.length(),take);j++) {

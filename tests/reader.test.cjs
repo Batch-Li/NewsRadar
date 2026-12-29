@@ -236,3 +236,23 @@ test('Analysis scope keeps the chosen headline, optional public excerpt and tran
   assert.equal(items[0].translated,'已翻译');
   await assert.rejects(r.mobile('generate',{selection:[{...chosen,title:'已过期'}]}),/已变化/);
 });
+
+test('Xiaohongshu compares daily fallback, published ranking and the last newer board',async()=>{
+  const r=reader(['xiaohongshu']);
+  const xhs=(title,at,snapshot=false)=>({...board(title,at),platform:'xiaohongshu',snapshot,
+    entries:[{rank:1,title,url:'https://www.xiaohongshu.com/search_result?keyword=travel'}]});
+  await r.mobile('state');
+  r.direct(xhs('旧日榜','2026-12-29T06:00:00+08:00',true));
+  r.serve(xhs('网页热搜','2026-12-29T17:50:00+08:00'));
+  const fresh=await r.mobile('refresh');
+  assert.equal(fresh.items[0].title,'网页热搜');
+  assert.equal(fresh.health.xiaohongshu.status,'published');
+  r.direct(xhs('更新热搜',time));
+  assert.equal((await r.mobile('refresh')).items[0].title,'更新热搜');
+  r.direct(xhs('旧日榜','2026-12-29T06:00:00+08:00',true));
+  const cached=await r.mobile('refresh');
+  assert.equal(cached.health.xiaohongshu.status,'cached');
+  assert.equal(cached.items[0].title,'更新热搜');
+  r.advance(24*60);
+  await assert.rejects(r.mobile('refresh'),/未获取到榜单/);
+});

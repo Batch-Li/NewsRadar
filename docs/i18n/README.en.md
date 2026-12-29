@@ -1,6 +1,6 @@
 # NewsRadar · A personal news digest
 
-[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.2) · [Configuration](../configuration.md)
+[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.3) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · **English** · [日本語](README.ja.md) · [Français](README.fr.md)
 
@@ -43,12 +43,12 @@ For public charts, NewsRadar uses the first 50 positions or the full chart if sh
 
 | Platform | File | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
-| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
-| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
-| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Android.apk) · [Alternate APK](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.2) | Open the APK to install. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
+| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
+| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
+| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Android.apk) · [Alternate APK](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.3) | Open the APK to install. |
 
-[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-0.3.2-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
+[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-0.3.3-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
 
 On Android, open **Me → Check for updates** (我的 → 检查更新). The app also checks once a day when opened. Tap **Download and install** (下载并安装), allow installs from NewsRadar when prompted, then confirm the update. Your subscriptions, keys and saved digests stay on the device.
 
@@ -56,7 +56,7 @@ On Android, open **Me → Check for updates** (我的 → 检查更新). The app
 
 Open **Local overview** (本地速览) to read headlines grouped by source and copy the links as Markdown. The overview runs on your device without a model key. Desktop and Android users can save it and search the archive by date, text or type.
 
-**Source status** (来源状态) shows collection times, snapshots and missing sources. The web reader keeps recent public charts for failed refreshes. Android refreshes four platforms directly and reads the Xiaohongshu daily chart. It also supports RSS, GitHub releases, Reddit, Hacker News and RSS feeds for X. Send a digest through the system share menu or a chat webhook.
+**Source status** (来源状态) shows collection times, snapshots and missing sources. The web reader keeps recent public charts for failed refreshes. Android refreshes four platforms directly and checks the latest Xiaohongshu trends, with hourly and daily backups. It also supports RSS, GitHub releases, Reddit, Hacker News and RSS feeds for X. Send a digest through the system share menu or a chat webhook.
 
 [![The home view with source filters, search and both ranking options](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -91,9 +91,9 @@ Choose **Sources** (信息源) in the sidebar to manage subscriptions. Select a 
 | Zhihu | Popular questions, excerpts and popularity | Comments on the first answer in the default order |
 | Bilibili | Ranked videos, creators, descriptions and views | Public comments on the video |
 | Douyin | Trending topics, positions and popularity | A video whose caption matches the topic |
-| Xiaohongshu | Daily topics, positions and popularity | A note whose title matches the topic |
+| Xiaohongshu | Trending topics, positions and popularity | A note whose title matches the topic |
 
-The [China preset](../../data/config.cn.json) samples up to three comments on each of the first three Bilibili videos. For the other four platforms, connect [OpenCLI](https://github.com/jackwener/opencli) to a signed-in browser and [enable comments in the CLI configuration](../configuration.md#chinese-social-charts). [China Trends](https://github.com/okdataapi/china-trends) supplies the daily Xiaohongshu chart and backup charts for the other platforms.
+The [China preset](../../data/config.cn.json) samples up to three comments on each of the first three Bilibili videos. For the other four platforms, connect [OpenCLI](https://github.com/jackwener/opencli) to a signed-in browser and [enable comments in the CLI configuration](../configuration.md#chinese-social-charts). [hot-search-crawler](https://github.com/solarhell/hot-search-crawler) provides the latest Xiaohongshu trends and an hourly archive. [China Trends](https://github.com/okdataapi/china-trends) supplies the daily Xiaohongshu chart and backup charts for the other platforms.
 
 Desktop and Android start with X worldwide trends, Reddit Popular, GitHub Trending and Hacker News enabled. Upgrades keep your subscriptions. Choose **开启四个热榜** in Sources and save to enable all four public charts.
 
@@ -174,6 +174,7 @@ The English edition is saved to `data/summaries/newsradar-YYYY-MM-DD-en.md`. Run
 ## Changelog
 
 <!-- whats-new:start -->
+- **[v0.3.3 — Xiaohongshu chart refresh](../../CHANGELOG.md)**
 - **[v0.3.2 — Search across social platforms](../../CHANGELOG.md)**
 - **[v0.3.1 — Keyword search and excerpts](../../CHANGELOG.md)**
 - **[v0.3.0 — Following and reading](../../CHANGELOG.md)**

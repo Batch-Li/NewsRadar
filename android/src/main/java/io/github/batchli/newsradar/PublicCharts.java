@@ -28,6 +28,8 @@ import java.util.concurrent.TimeoutException;
 /** Android counterpart to src/scrapers/china_trends.py. No session cookies or model credentials. */
 final class PublicCharts {
     private static final String SNAPSHOTS = "https://okdata.online/data/trends/latest.json";
+    private static final String XHS_LATEST = "https://solarhell.github.io/hot-search-crawler/latest.json";
+    private static final String XHS_HOURLY = "https://raw.githubusercontent.com/solarhell/hot-search-crawler/main/data/latest-hourly.json";
     private static final ZoneOffset BEIJING = ZoneOffset.ofHours(8);
     private static final DateTimeFormatter FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssXXX", Locale.ROOT);
     private static final String[][] SITES = {
@@ -35,7 +37,7 @@ final class PublicCharts {
         {"zhihu","https://api.zhihu.com/topstory/hot-list?limit=50&reverse_order=0","https://www.zhihu.com/","https://www.zhihu.com/search?type=content&q="},
         {"bilibili","https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all","https://www.bilibili.com/","https://search.bilibili.com/all?keyword="},
         {"douyin","https://www.douyin.com/aweme/v1/web/hot/search/list/?device_platform=webapp&aid=6383","https://www.douyin.com/","https://www.douyin.com/search/"},
-        {"xiaohongshu",null,null,"https://www.xiaohongshu.com/search_result?keyword="},
+        {"xiaohongshu",XHS_LATEST,null,"https://www.xiaohongshu.com/search_result?keyword="},
         {"twitter","https://trends24.in/",null,"https://x.com/search?q="},
         {"reddit","https://www.reddit.com/r/popular/.rss",null,"https://www.reddit.com/search/?q="},
         {"github","https://github.com/trending",null,null},
@@ -70,16 +72,18 @@ final class PublicCharts {
     static JSONObject load(Network network, JSONArray requested) throws Exception {
         Set<String> names=new HashSet<>();
         for (int i=0; i<requested.length(); i++) names.add(requested.getString(i));
-        ExecutorService pool=Executors.newFixedThreadPool(SITES.length);
+        ExecutorService pool=Executors.newFixedThreadPool(SITES.length+1);
         Map<String,Future<JSONObject>> jobs=new LinkedHashMap<>();
         JSONArray boards=new JSONArray();
-        // One snapshot download per refresh, shared by the daily chart and failed direct sources.
+        // Start the shared fallback early when Xiaohongshu may need both chart feeds.
+        boolean preload=names.contains("xiaohongshu");
         FutureTask<JSONArray> snapshot=new FutureTask<>(()->
                 new JSONObject(network.chart(SNAPSHOTS,null)).getJSONArray("boards"));
         try {
-            if (names.contains("xiaohongshu")) pool.execute(snapshot);
+            if (preload) pool.execute(snapshot);
             for (String[] site:SITES) if (site[1]!=null && names.contains(site[0])) {
                 jobs.put(site[0],pool.submit(()->{
+                    if (site[0].equals("xiaohongshu")) return xiaohongshu(network);
                     if (site[2]==null) return overseas(site[0],network.get(site[1]));
                     JSONObject json=new JSONObject(network.chart(site[1],site[2]));
                     JSONArray rows=switch (site[0]) {
@@ -107,7 +111,7 @@ final class PublicCharts {
             names.remove("github");
             names.remove("hackernews");
             if (!names.isEmpty()) {
-                if (!names.contains("xiaohongshu")) pool.execute(snapshot);
+                if (!preload) pool.execute(snapshot);
                 try {
                     JSONArray list=snapshot.get(Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS);
                     for (int i=0; i<list.length(); i++) {
@@ -122,6 +126,7 @@ final class PublicCharts {
                         if (!names.contains(key)) continue;
                         try {
                             OffsetDateTime stamp=OffsetDateTime.parse(board.getString("fetched_at")).withOffsetSameInstant(BEIJING);
+                            if (key.equals("xiaohongshu") && stamp.isBefore(OffsetDateTime.now(BEIJING).minusHours(24))) continue;
                             for (String[] site:SITES) if (site[0].equals(key)) {
                                 JSONObject parsed=parse(site,board.optJSONArray("items"),stamp,true);
                                 if (parsed!=null) boards.put(parsed);
@@ -139,6 +144,37 @@ final class PublicCharts {
             network.cancel();
         }
         return new JSONObject().put("updated",FORMAT.format(OffsetDateTime.now(BEIJING))).put("boards",boards);
+    }
+
+    private static JSONObject xiaohongshu(Network network) throws Exception {
+        JSONObject latest=null;
+        for (String url:new String[]{XHS_LATEST,XHS_HOURLY}) {
+            try {
+                JSONObject payload=new JSONObject(network.chart(url,null));
+                OffsetDateTime now=OffsetDateTime.now(BEIJING);
+                JSONObject board=xhsBoard(payload,now);
+                if (board==null) continue;
+                if (latest==null || board.getString("time").compareTo(latest.getString("time"))>0) latest=board;
+                if (!OffsetDateTime.parse(latest.getString("time")).isBefore(now.minusMinutes(30))) break;
+            } catch (java.io.IOException | ReaderStore.Notice | org.json.JSONException | java.time.DateTimeException ignored) {
+                // A failed feed can still have a recent hourly archive.
+            }
+        }
+        return latest;
+    }
+
+    static JSONObject xhsBoard(JSONObject payload,OffsetDateTime now) throws Exception {
+        JSONArray boards=payload.optJSONArray("boards");
+        if (boards==null) return null;
+        for (int i=0; i<boards.length(); i++) {
+            JSONObject board=boards.optJSONObject(i);
+            if (board==null || !"xiaohongshu".equals(board.optString("platform")) || !Boolean.TRUE.equals(board.opt("ok"))) continue;
+            OffsetDateTime at=OffsetDateTime.parse(board.getString("fetched_at")).withOffsetSameInstant(BEIJING);
+            if (at.isBefore(now.minusHours(2)) || at.isAfter(now.plusMinutes(5))) return null;
+            for (String[] site:SITES) if (site[0].equals("xiaohongshu"))
+                return parse(site,board.optJSONArray("items"),at,false);
+        }
+        return null;
     }
 
     // Parse data only. Never load third-party markup or scripts into the app WebView.
@@ -198,6 +234,11 @@ final class PublicCharts {
                 if (site[0].equals("twitter") || site[0].equals("reddit")) title=row.optString("en",title);
                 rank=row.optInt("rank",-1);
             } else switch (site[0]) {
+                case "xiaohongshu" -> {
+                    if (!(row.opt("title") instanceof String) || !(row.opt("rank") instanceof Integer)) continue;
+                    title=row.getString("title");
+                    rank=row.getInt("rank");
+                }
                 case "twitter" -> title=row.optString("title","");
                 case "github","reddit","hackernews" -> {
                     title=row.optString("title","");

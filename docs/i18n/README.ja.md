@@ -1,6 +1,6 @@
 # NewsRadar · 毎日のニュースダイジェスト
 
-[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.2) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.3) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
@@ -43,12 +43,12 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 | 環境 | ファイル | インストール方法 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
-| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.2) | APK を開いてインストールします。 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
+| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.3) | APK を開いてインストールします。 |
 
-[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-0.3.2-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-0.3.3-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
 
 Android 版では「マイページ → 更新を確認」（我的 → 检查更新）から最新版を取得できます。起動時にも 1 日 1 回確認します。「下载并安装」をタップし、初回は NewsRadar からのインストールを許可して更新します。購読設定、キー、保存済みのダイジェストは端末に残ります。
 
@@ -56,7 +56,7 @@ Android 版では「マイページ → 更新を確認」（我的 → 检查�
 
 「本地速览」では、モデルの API キーを使わずに見出しとリンクを情報源別に整理し、Markdown 形式でコピーできます。デスクトップ版と Android 版は端末への保存と、日付、本文、種類による履歴検索に対応しています。
 
-「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版では 4 サービスのランキングを直接更新し、小紅書の日次ランキングを取得します。RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
+「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版では 4 サービスのランキングを直接更新し、小紅書は最新のランキング、1 時間ごとの記録、日次ランキングの順に確認します。RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
 
 [![今日のランキングとサービス別のサイドバー](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -91,9 +91,9 @@ Android 版では「マイページ → 更新を確認」（我的 → 检查�
 | 知乎（Zhihu） | 注目の質問、抜粋、注目度 | 標準の並び順で最初に表示される回答 |
 | Bilibili | 人気動画、投稿者、概要、再生回数 | ランクインした動画の公開コメント欄 |
 | 抖音（Douyin） | 話題、順位、注目度 | 説明文が話題に合う動画 |
-| 小紅書（Xiaohongshu） | その日の話題、順位、注目度 | タイトルが話題に合う投稿 |
+| 小紅書（Xiaohongshu） | 検索トレンド、順位、注目度 | タイトルが話題に合う投稿 |
 
-[中国向けの設定](../../data/config.cn.json)では、Bilibili の上位 3 本の動画からコメントを各 3 件まで取得します。ほかの 4 サービスでは、ログイン済みのブラウザに [OpenCLI](https://github.com/jackwener/opencli) を接続し、[コマンドライン版の設定](../configuration.md#chinese-social-charts)でコメント取得を有効にします。小紅書の日次ランキングと各サービスの予備データは [China Trends](https://github.com/okdataapi/china-trends) が提供しています。
+[中国向けの設定](../../data/config.cn.json)では、Bilibili の上位 3 本の動画からコメントを各 3 件まで取得します。ほかの 4 サービスでは、ログイン済みのブラウザに [OpenCLI](https://github.com/jackwener/opencli) を接続し、[コマンドライン版の設定](../configuration.md#chinese-social-charts)でコメント取得を有効にします。小紅書の最新ランキングと 1 時間ごとの記録は [hot-search-crawler](https://github.com/solarhell/hot-search-crawler) から取得します。日次ランキングと各サービスの予備データは [China Trends](https://github.com/okdataapi/china-trends) が提供しています。
 
 デスクトップ版と Android 版では、初回起動時から X の世界トレンド、Reddit の人気投稿、GitHub Trending、Hacker News を読めます。アップデート後も購読設定は残ります。「信息源」または「订阅」で「开启四个热榜」を選び、保存します。
 
@@ -174,6 +174,7 @@ uv run newsradar
 ## 更新履歴
 
 <!-- whats-new:start -->
+- **[v0.3.3 — 小紅書のランキング更新](../../CHANGELOG.md)**
 - **[v0.3.2 — 複数のサービスでキーワード検索](../../CHANGELOG.md)**
 - **[v0.3.1 — キーワード検索と記事の抜粋](../../CHANGELOG.md)**
 - **[v0.3.0 — フォローと閲覧](../../CHANGELOG.md)**

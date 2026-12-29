@@ -36,7 +36,7 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
     const comparedSources=[];
     for(const id of prefs.sources){
       const info=health[id];
-      if(info?.status!=='direct')continue;
+      if(info?.status!=='direct'&&!(id==='xiaohongshu'&&info?.status==='published'))continue;
       const group=items.filter(item=>item.platform===id&&item.url);
       if(!group.length)continue;
       const board=boards.get(id);

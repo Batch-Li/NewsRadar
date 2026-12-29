@@ -1,6 +1,6 @@
 # NewsRadar · Votre revue de presse quotidienne
 
-[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.2) · [Configuration](../configuration.md)
+[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.3) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **Français**
 
@@ -45,12 +45,12 @@ L’application conserve 30 jours de relevés locaux et regroupe les publication
 
 | Plateforme | Fichier | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
-| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
-| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
-| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Android.apk) · [Lien de secours](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.2) | Ouvrez le fichier APK. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
+| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
+| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
+| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Android.apk) · [Lien de secours](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.3) | Ouvrez le fichier APK. |
 
-[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-0.3.2-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
+[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-0.3.3-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
 
 Sur Android, ouvrez **Mon espace → Rechercher une mise à jour** (我的 → 检查更新). L’application vérifie aussi les nouveautés une fois par jour à l’ouverture. Touchez **Télécharger et installer** (下载并安装), autorisez les installations depuis NewsRadar à la première demande, puis confirmez. Vos abonnements, clés et revues restent sur le téléphone.
 
@@ -58,7 +58,7 @@ Sur Android, ouvrez **Mon espace → Rechercher une mise à jour** (我的 → �
 
 L’**aperçu local** (本地速览) regroupe les titres et les liens par source sur votre appareil, sans clé API. Copiez les liens au format Markdown. Sur ordinateur et sur Android, enregistrez les éditions et recherchez-les par date, texte ou type.
 
-L’**état des sources** (来源状态) indique les heures de collecte, les relevés et les sources indisponibles. La version web conserve les classements récents en cas d’échec de l’actualisation. Android interroge directement quatre plateformes et consulte le classement quotidien de Xiaohongshu. Il prend aussi en charge RSS, les versions GitHub, Reddit, Hacker News et les flux RSS pour X. Le menu de partage et les webhooks permettent d’envoyer la revue.
+L’**état des sources** (来源状态) indique les heures de collecte, les relevés et les sources indisponibles. La version web conserve les classements récents en cas d’échec de l’actualisation. Android interroge directement quatre plateformes et consulte le dernier classement de Xiaohongshu, puis les archives horaires et quotidiennes en cas de besoin. Il prend aussi en charge RSS, les versions GitHub, Reddit, Hacker News et les flux RSS pour X. Le menu de partage et les webhooks permettent d’envoyer la revue.
 
 [![Les tendances du jour, les filtres par source et la recherche](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -93,9 +93,9 @@ Gérez vos abonnements dans **Sources** (信息源). Cliquez sur le nom d’une 
 | Zhihu | Questions, extraits et popularité | Première réponse dans l’ordre proposé par défaut |
 | Bilibili | Vidéos, auteurs, descriptions et vues | Commentaires publics de la vidéo |
 | Douyin | Sujets populaires, rang et popularité | Vidéo dont la légende correspond au sujet |
-| Xiaohongshu | Sujets du jour, rang et popularité | Publication dont le titre correspond au sujet |
+| Xiaohongshu | Tendances, rang et popularité | Publication dont le titre correspond au sujet |
 
-La [configuration pour la Chine](../../data/config.cn.json) reprend jusqu’à trois commentaires pour chacune des trois premières vidéos de Bilibili. Pour les quatre autres plateformes, reliez [OpenCLI](https://github.com/jackwener/opencli) à un navigateur où votre session est ouverte et [activez les commentaires](../configuration.md#chinese-social-charts). [China Trends](https://github.com/okdataapi/china-trends) fournit le classement quotidien de Xiaohongshu et les classements de secours des autres plateformes.
+La [configuration pour la Chine](../../data/config.cn.json) reprend jusqu’à trois commentaires pour chacune des trois premières vidéos de Bilibili. Pour les quatre autres plateformes, reliez [OpenCLI](https://github.com/jackwener/opencli) à un navigateur où votre session est ouverte et [activez les commentaires](../configuration.md#chinese-social-charts). [hot-search-crawler](https://github.com/solarhell/hot-search-crawler) fournit les tendances de Xiaohongshu et leurs archives horaires. [China Trends](https://github.com/okdataapi/china-trends) fournit le classement quotidien de Xiaohongshu et les classements de secours des autres plateformes.
 
 Sur ordinateur et Android, les tendances mondiales de X, Reddit Popular, GitHub Trending et Hacker News sont activés dès la première ouverture. La mise à jour conserve les abonnements. Pour activer les quatre classements, sélectionnez **开启四个热榜** dans les sources et enregistrez.
 
@@ -176,6 +176,7 @@ Vous trouverez l’édition française dans `data/summaries/newsradar-YYYY-MM-DD
 ## Historique
 
 <!-- whats-new:start -->
+- **[v0.3.3 — Actualisation du classement Xiaohongshu](../../CHANGELOG.md)**
 - **[v0.3.2 — Recherche sur les plateformes sociales](../../CHANGELOG.md)**
 - **[v0.3.1 — Recherche par mot-clé et extraits](../../CHANGELOG.md)**
 - **[v0.3.0 — Suivi et lecture](../../CHANGELOG.md)**

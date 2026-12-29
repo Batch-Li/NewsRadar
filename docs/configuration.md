@@ -479,9 +479,9 @@ Run `uv run newsradar-trends` from the repository root for a Markdown preview wi
 
 The five independent source keys are `weibo`, `zhihu`, `bilibili`, `douyin` and `xiaohongshu`. Each accepts `enabled` (default false), `fetch_limit` (1–100, default 10, subject to availability), `category` (defaults to the platform key) and `profile`. Use `social-trends` to distinguish attention from evidence when processing short search terms.
 
-Weibo, Zhihu, Bilibili and Douyin use public charts. Xiaohongshu uses the [daily snapshot from okdata.online](https://github.com/okdataapi/china-trends). The same [public JSON](https://okdata.online/data/trends/latest.json) backs up the other charts on failure. Backup links open platform searches. Bilibili switches from ranked videos to trending searches. The fetch report retains the original failure.
+Weibo, Zhihu, Bilibili and Douyin use public charts. Xiaohongshu reads the latest [hot-search-crawler](https://github.com/solarhell/hot-search-crawler) chart. When it is missing or over 30 minutes old, NewsRadar checks the hourly archive and keeps the newer result. The [daily snapshot from okdata.online](https://github.com/okdataapi/china-trends) serves as a fallback. The same [public JSON](https://okdata.online/data/trends/latest.json) backs up the other charts on failure. Backup links open platform searches. Bilibili switches from ranked videos to trending searches. The fetch report retains the original failure.
 
-Like GitHub Trending, these charts ignore `--hours`. The item date and ID use the time of observation in Beijing. A snapshot older than 48 hours for Xiaohongshu or 12 hours for another platform is skipped and reported.
+Like GitHub Trending, these charts ignore `--hours`. The item date and ID use the time of observation in Beijing. Xiaohongshu charts expire after two hours and daily backups after 24 hours. Other Chinese chart backups expire after 12 hours.
 
 Set `fetch_comments` to the maximum top-level comments per entry (0–20, default 0) and `comment_item_limit` to the number of entries to check from the top (1–10, default 3). The sample reads up to three comments on each of the first three Bilibili videos.
 
