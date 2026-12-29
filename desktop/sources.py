@@ -87,5 +87,4 @@ def bounded_items(items, take):
             counts[name] += 1
             if name in FEEDS:
                 item.metadata["category"] = name
-                item.metadata["feed_order"] = counts[name]
             yield item

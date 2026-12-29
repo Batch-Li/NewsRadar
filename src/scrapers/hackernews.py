@@ -41,6 +41,12 @@ class HackerNewsScraper(BaseScraper):
             result.collect(f"story:{story_id}", self._fetch_story_item(story_id, since))
             for story_id in story_ids[:self.config.get("fetch_top_stories", 30)]
         ))
+        # Parallel requests finish out of order. Keep the original topstories positions.
+        ranks = {self._generate_id("hackernews", "story", str(story)): n
+                 for n, story in enumerate(story_ids, 1)}
+        for item in result.items:
+            item.metadata.update(chart_rank=ranks.get(item.id), chart_size=len(story_ids))
+        result.items.sort(key=lambda item: ranks.get(item.id, len(story_ids) + 1))
         return result
 
     async def _fetch_story_item(self, story_id: int, since: datetime) -> List[ContentItem]:

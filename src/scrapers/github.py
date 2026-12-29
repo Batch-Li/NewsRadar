@@ -121,7 +121,7 @@ class GitHubScraper(BaseScraper):
         today = datetime.now(timezone.utc).date().isoformat()
         items: List[ContentItem] = []
         articles = soup.select("article.Box-row")
-        for article in articles:
+        for rank, article in enumerate(articles, 1):
             link = article.select_one("h2 a")
             href = (link.get("href") or "").strip() if link else ""
             repo_path = href.strip("/")
@@ -160,6 +160,7 @@ class GitHubScraper(BaseScraper):
                         "stars_total": stars_total,
                         "language": language,
                         "trending_period": period,
+                        "chart_rank": rank, "chart_size": len(articles),
                         "category": source.category,
                     },
                 )

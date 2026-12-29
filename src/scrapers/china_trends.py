@@ -230,6 +230,7 @@ class ChinaTrendsScraper(BaseScraper):
                     "category": self.settings.category or self.source.value,
                     "source_name": label,
                     "trend_rank": entry.rank,
+                    "chart_size": len(rows),
                     "trend_metric": entry.metric,
                     "chart_provider": "okdata.online" if snapshot else self.source.value,
                 },

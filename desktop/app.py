@@ -22,6 +22,7 @@ import markdown
 from pydantic import ValidationError
 from rich.console import Console
 
+from desktop.heat import METRICS, relative_positions
 from desktop.sources import bounded_items
 from desktop.preferences import ROOT, Notice, Preferences, Settings, data_directory, system_vault
 from src.ai.client import OpenAIClient
@@ -90,15 +91,20 @@ def chart_row(item):
     if "trend_rank" in meta:
         detail = detail.partition("\n")[2]
     metric = meta.get("trend_metric") or meta.get("feed_name") or ""
-    if meta.get("subreddit"):
-        metric = "r/" + str(meta["subreddit"])
+    source = ""
+    if item.source_type.value in METRICS:
+        field, count, unit = METRICS[item.source_type.value]
+        prefix = "r/" if field == "subreddit" else "@"
+        source = prefix + str(meta.get(field) or item.author or "")
+        metric = f"{meta[count]} {unit}" if meta.get(count) is not None else source
     elif meta.get("score") is not None:
         metric = str(meta["score"]) + " 分"
     return {
         "platform": item.source_type.value, "title": item.title, "url": str(item.url),
-        "rank": meta.get("trend_rank", meta.get("feed_order", 1)), "metric": str(metric),
+        "rank": meta.get("trend_rank", meta.get("chart_rank")),
+        "timestamp": item.published_at.timestamp(), "metric": str(metric),
         "time": item.published_at.strftime("%m 月 %d 日 %H:%M"),
-        "author": item.author or "", "detail": detail[:1200],
+        "author": source or item.author or "", "detail": detail[:1200],
         "comments": [{"text": c.text, "likes": c.score} for c in item.comments or []],
         "discussion": meta.get("discussion_url", ""),
     }
@@ -239,9 +245,11 @@ class Desktop:
                     report = await worker.collector.fetch(datetime.now(timezone.utc) - timedelta(hours=24))
                 if not report.items:
                     raise Notice("热榜暂时无法连接，请检查网络后刷新。")
-                self._cache = (key, time.monotonic(), list(bounded_items(report.items, prefs.take)), datetime.now().strftime("%H:%M"))
+                positions = relative_positions(report.items, self._storage.data_dir / "observations.sqlite3")
+                items = list(bounded_items(report.items, prefs.take))
+                self._cache = (key, time.monotonic(), items, datetime.now().strftime("%H:%M"), positions)
             items = self._cache[2]
-            result = {"items": [chart_row(item) for item in items], "updated": self._cache[3]}
+            result = {"items": [dict(chart_row(item), relative=self._cache[4].get(item.id)) for item in items], "updated": self._cache[3]}
             if not generate:
                 return result
             self._progress = {"label": f"正在评选 {len(items)} 条热点"}

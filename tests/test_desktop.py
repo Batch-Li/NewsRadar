@@ -105,3 +105,40 @@ def test_isolated_reader_and_native_bundle():
     pytest.importorskip("nh3")
     safe = render_summary('<img src="https://example.org/" onerror="bad()"><script>bad()</script>')
     assert "bad()" not in safe and "<img" not in safe
+
+
+def test_relative_positions_use_native_depth_peers_and_unique_posts(tmp_path):
+    from datetime import timedelta
+    from desktop.heat import relative_positions
+
+    now = datetime.now(timezone.utc)
+    path = tmp_path / "samples.sqlite3"
+
+    def post(i, *, community="sample", age=2, score=None):
+        return ContentItem(
+            id=f"reddit:{i}", title="Test", url=f"https://example.org/{i}",
+            source_type="reddit", published_at=now - timedelta(hours=age),
+            metadata={"score": score, "subreddit": community},
+        )
+
+    # Three independent reference groups. Only same-age posts in the same
+    # subreddit qualify. A tie at the top shares the same percentile.
+    peers = [post(i, score=min(8, i)) for i in range(10)]
+    others = [post(12, age=8, score=1000), post(13, community="other", score=1000)]
+    assert not relative_positions(peers[:9] + others, path, now=now)
+    assert not relative_positions(peers[:9], path, now=now)
+    results = relative_positions(peers + others, path, now=now)
+    assert "reddit:12" not in results and "reddit:13" not in results
+    assert results["reddit:8"] == results["reddit:9"]
+    assert (results["reddit:9"]["place"], results["reddit:9"]["total"]) == (2, 10)
+    peers[9].metadata["score"] = 100
+    updated = relative_positions([peers[9]], path, now=now)["reddit:9"]
+    assert (updated["place"], updated["total"]) == (1, 10)
+    assert not relative_positions([], path, now=now + timedelta(days=31))
+
+    chart = ContentItem(
+        id="weibo:1", source_type="weibo", title="热搜", url="https://example.org/chart",
+        published_at=now, metadata={"trend_rank":3, "chart_size":80},
+    )
+    result = relative_positions([chart], path, now=now)[chart.id]
+    assert (result["place"], result["total"]) == (3, 50)

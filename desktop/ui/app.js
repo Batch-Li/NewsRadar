@@ -98,34 +98,49 @@
        <button class="primary" data-act="${demo?'digest':'generate'}">${icon(demo?'digest':'spark')}${demo?'阅读简报':'生成简报'}</button>
       </section>
       ${!demo&&!state.stored.key?`<button class="keyline" data-nav="settings">${icon('key')}连接模型<span>填写 API Key</span>${icon('next',16)}</button>`:''}
-      <div class="listbar"><h2>${platform?'平台动态':'热点排行'}</h2><span class="muted">${state.updated?state.updated+' 更新':''}</span>
-      ${platform?'<button class="text spacer-left" data-nav="today">全部热点</button>':`<div class="segments" role="group" aria-label="排序"><button data-sort="rank" aria-pressed="${state.sort==='rank'}">综合</button><button data-sort="feed" aria-pressed="${state.sort==='feed'}">按来源</button></div>`}</div>
+      <div class="listbar"><h2>${platform?'平台动态':'热点一览'}</h2><span class="muted">${state.updated?state.updated+' 更新':''}</span>
+      ${platform?'<button class="text spacer-left" data-nav="today">全部热点</button>':`<div class="segments" role="group" aria-label="排序"><button data-sort="rank" aria-pressed="${state.sort==='rank'}">相对热度</button><button data-sort="feed" aria-pressed="${state.sort==='feed'}">平台原榜</button></div>`}</div>
       <div id="rows">${platform&&!enabled?blank('feeds','添加订阅','feeds','配置信息源'):rows()}</div>`;
   }
   function blank(symbol,title,action,button) {
     return `<section class="empty">${icon(symbol,40)}<h2>${title}</h2><button class="primary" data-act="${action}">${button}</button></section>`;
   }
+  function percentile(relative) {
+    return `前 ${Math.ceil(relative.place * 100 / relative.total)}%`;
+  }
   function rows() {
     const query=state.query.trim().toLowerCase();
-    const items=state.items.map((item,i)=>({...item,index:i})).filter(item=>(!state.source||item.platform===state.source) && [item.title,item.author,brands[item.platform][0], item.metric].join(' ').toLowerCase().includes(query));
+    const items=state.items.map((item,i)=>({...item,index:i})).filter(item=>
+      (!state.source||item.platform===state.source) &&
+      [item.title,item.author,brands[item.platform][0],item.metric].join(' ').toLowerCase().includes(query));
     if(!items.length) return query?blank('search','没有匹配的热点','clear','清空搜索'):blank('refresh','暂无动态','refresh','刷新热榜');
-    const order=i=>ids.indexOf(i.platform);
-    items.sort((a,b)=>state.sort==='rank'?a.rank-b.rank||order(a)-order(b):order(a)-order(b)||a.rank-b.rank);
-    return items.map(({index,rank,platform,title,metric,comments},i)=>`
-      <button class="row" data-item="${index}">
-       <span class="num ${(state.source||state.sort==='feed'?rank:i+1)<=3?'top':''}">${state.source||state.sort==='feed'?rank:i+1}</span>
+    const compare=!state.source && state.sort==='rank';
+    const share=item=>item.relative?item.relative.place/item.relative.total:2;
+    const latest=(a,b)=>b.timestamp-a.timestamp;
+    const original=(a,b)=>ids.indexOf(a.platform)-ids.indexOf(b.platform) ||
+      (a.rank&&b.rank ? a.rank-b.rank : latest(a,b));
+    items.sort(compare?(a,b)=>share(a)-share(b)||(a.relative?original(a,b):latest(a,b)):original);
+    return items.map(({index,rank,relative,platform,title,metric,comments},i)=>{
+      let section='';
+      if(compare&&!relative&&(!i||items[i-1].relative))section='<h3 class="divider">最新动态</h3>';
+      if(!compare&&!state.source&&(!i||items[i-1].platform!==platform))section=`<h3 class="divider">${brands[platform][0]}</h3>`;
+      const label=compare&&relative?percentile(relative):rank;
+      return section+`<button class="row ${compare&&relative?'ratio':''}" data-item="${index}">
+       <span class="num ${compare&&relative?(share(items[i])<=0.1?'hot':''):rank&&rank<=3?'top':''}">${label||icon('history',15)}</span>
        <span class="source">${badge(platform)}<span>${brands[platform][0]}</span></span>
        <span class="headline">${esc(title)}</span>
        ${comments.length?`<span class="comment">${icon('chat',14)}${comments.length}</span>`:''}
        <span class="metric">${esc(metric)}</span>${icon('next',15)}
-      </button>`).join('');
+      </button>`;
+    }).join('');
   }
   function detail(index) {
     const item=state.items[index];
     $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section role="dialog" aria-modal="true" aria-label="热点详情" class="drawer">
       <div class="detailnav"><span class="source">${badge(item.platform)}${brands[item.platform][0]}</span><button class="bare" aria-label="关闭" data-act="close">${icon('x')}</button></div>
       <h2>${esc(item.title)}</h2>
-      <div class="muted">${[ids.indexOf(item.platform)<5?'第 '+item.rank+' 名':'',item.author,item.metric,item.time].filter(Boolean).map(esc).join('　·　')}</div>
+      <div class="muted">${[item.rank?'第 '+item.rank+' 名':'',item.author,item.metric,item.time].filter(Boolean).map(esc).join('　·　')}</div>
+      ${item.relative?`<div class="basis"><strong>${percentile(item.relative)}</strong><span>${esc(item.relative.basis)}</span></div>`:''}
       ${item.detail?`<p>${esc(item.detail)}</p>`:''}
       ${demo?'':`<button class="text" data-link="${esc(item.url)}">查看原文 ${icon('open',16)}</button>`}
       ${item.comments.length?`<h3>评论摘选</h3>${item.comments.map(c=>`<blockquote>${esc(c.text)}<small>${c.likes!=null?esc(c.likes)+' 赞':''}</small></blockquote>`).join('')}

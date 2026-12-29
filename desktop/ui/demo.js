@@ -59,6 +59,25 @@
   const items = keys.flatMap(platform => stories[platform].map(([title,metric,detail="",comments=[]], index) => ({
     title, metric, platform, rank:index+1, detail, time:"09:30", comments:comments.map((text,n)=>({text,likes:[326,108,92][n]}))
   })));
+  const sizes={weibo:50, zhihu:50, bilibili:50, douyin:50, xiaohongshu:30, github:23, hackernews:50};
+  for(const [i,item] of items.entries()){
+    const total=sizes[item.platform], place=item.rank;
+    item.timestamp=Date.now()/1000-i*100;
+    if(total && !(item.platform==='github'&&place===2)) {
+      item.relative={place,total,basis:`原榜第 ${place} 名 · 参照前 ${total} 条`};
+    } else {
+      item.rank=null;
+      if(item.platform==='reddit'||item.platform==='twitter'){
+        const reddit=item.platform==='reddit';
+        const sample=reddit?[[3,64,367],[8,29,72]]:[[1,45,1204],[4,30,862]];
+        const [higher,count,metric]=sample[place-1];
+        const unit=reddit?'分':'赞';
+        item.author=reddit?item.metric:'@orbit_lab';
+        item.metric=`${metric.toLocaleString('en-US')} ${unit}`;
+        item.relative={place:higher,total:count,basis:`近 30 天 · 发布后 3–6 小时 · ${count} 条中有 ${higher} 条达到 ${metric} ${unit}或以上`};
+      }
+    }
+  }
   const issues = [
     ["8 GB 显卡的本地推理实测","B 站 · 知乎 · Reddit","一台家用电脑以 4 位量化模型完成了多轮问答。演示中，部分计算由 CPU 承担。长文本测试显示，上下文长度会明显影响峰值显存。","社区讨论","评论中有人建议把首字延迟和持续生成速度分开记录，以便比较纯显卡和混合推理。"],
     ["演唱会散场增开夜间专线","微博 · 城市生活","两条接驳线路分别通往火车站和大学城。末班车随演出结束时间调整，散场后可从场馆南门前往乘车点。","出行提示","场馆周边的接驳点将按目的地分区排队。"],
@@ -77,7 +96,7 @@
   window.previewApi = async (action, data) => {
     switch(action) {
       case 'state': return {prefs,stored:{},history};
-      case 'refresh': return {items:items.filter(i=>prefs.sources.includes(i.platform)&&i.rank<=prefs.take),updated:"09:30"};
+      case 'refresh': return {items:items.filter(i=>prefs.sources.includes(i.platform)&&(!i.rank||i.rank<=prefs.take)),updated:"09:30"};
       case 'read': return read(data.id);
       case 'save': Object.assign(prefs,data.prefs); return {prefs,stored:{},history};
       case 'open': window.open('https://github.com/Batch-Li/NewsRadar','_blank','noopener,noreferrer'); break;
