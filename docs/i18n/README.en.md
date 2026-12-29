@@ -1,10 +1,10 @@
 # NewsRadar · A personal news digest
 
-[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Windows and macOS beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [Configuration](../configuration.md)
+[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.0) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · **English** · [日本語](README.ja.md) · [Français](README.fr.md)
 
-NewsRadar is a personal news reader for Windows and macOS. It collects trending topics, community discussions and subscription updates, selects stories according to your preferences and delivers a daily digest.
+NewsRadar is a personal news reader for Windows, macOS and Android. It collects trending topics, community discussions and subscription updates, selects stories according to your preferences and delivers a daily digest.
 
 [![An engineer reading a morning digest across the lake from a mountain observatory](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
@@ -29,21 +29,28 @@ The desktop app fetches enabled sources on startup and on refresh. Story details
 
 For public charts, NewsRadar uses the first 50 positions or the full chart if shorter. For posts on X, Bluesky and Mastodon, it compares engagement on the same account. Reddit uses scores within a subreddit. The desktop app keeps 30 days of local observations and groups posts by age. Once a group has at least ten distinct posts with varying engagement, it can supply a ranking. Time-based feeds appear under **Latest updates** (最新动态).
 
-## Desktop app
+## Downloads
 
-Open [Desktop beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml), select the latest successful run and download the matching package under **Artifacts**.
-
-| System | Package | Launch |
+| Platform | File | Installation |
 | --- | --- | --- |
-| Windows x64 | `NewsRadar-Windows-x64-beta` | Extract the archive and open `NewsRadar.exe`. |
-| Mac with Apple silicon | `NewsRadar-macOS-arm64-beta` | Unzip `NewsRadar.app.zip` and drag the app to Applications. |
-| Intel Mac | `NewsRadar-macOS-Intel-beta` | Unzip `NewsRadar.app.zip` and drag the app to Applications. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
+| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
+| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
+| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Android.apk) | Open the APK to install. |
+
+[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-0.2.0-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
+
+## Local overview
+
+Open **Local overview** (本地速览) to read headlines grouped by source and copy the links as Markdown. The overview runs on your device without a model key. Desktop and Android users can save it and search the archive by date, text or type.
+
+**Source status** (来源状态) shows collection times, snapshots and missing sources. The web reader keeps recent public charts for failed refreshes. Android reads the public charts and supports RSS, GitHub releases, Reddit, Hacker News and RSS feeds for X. Send a digest through the system share menu or a chat webhook.
 
 [![The home view with source filters, search and both ranking options](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. Open **Preferences** (偏好设置). Choose DeepSeek, OpenAI or Qwen and paste your API key. For another OpenAI-compatible Chat Completions endpoint, choose **Custom** (自定义) and enter the base URL, model ID and key.
 2. Click **Test connection** (测试连接), then **Save settings** (保存设置). macOS Keychain or Windows Credential Manager stores the key for that endpoint.
-3. In **Today** (今日热榜), select **Generate digest** (生成简报). Open **My digest** (我的简报) for the latest edition or **History** (历史记录) for earlier ones.
+3. In **Today** (今日热榜), select **Generate digest** (AI 简报). Open **My digest** (我的简报) for the latest edition or **History** (历史记录) for earlier ones.
 
 ### Personalization
 
@@ -151,5 +158,8 @@ The English edition is saved to `data/summaries/newsradar-YYYY-MM-DD-en.md`. Run
 ## Changelog
 
 <!-- whats-new:start -->
+- **[v0.2.0 — Installers and local overview](../../CHANGELOG.md)**
 - **[v0.1.0 — Five social charts and comment previews](../../CHANGELOG.md)**
 <!-- whats-new:end -->
+
+© 2026 [Batch-Li](https://github.com/Batch-Li/NewsRadar)

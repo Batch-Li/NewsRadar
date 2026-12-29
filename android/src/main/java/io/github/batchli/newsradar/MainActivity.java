@@ -1,0 +1,160 @@
+// Copyright © 2026 Batch-Li
+package io.github.batchli.newsradar;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.view.View;
+import android.view.WindowInsets;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
+import org.json.JSONObject;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public final class MainActivity extends Activity {
+    private static final String ORIGIN = "https://reader.newsradar.invalid/";
+    private final ExecutorService tasks = Executors.newSingleThreadExecutor();
+    private final Network network = new Network();
+    private WebView browser;
+    private ReaderStore store;
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        store = new ReaderStore(this);
+        browser = new WebView(this);
+        FrameLayout frame = new FrameLayout(this);
+        frame.setBackgroundColor(Color.WHITE);
+        frame.addView(browser, new FrameLayout.LayoutParams(-1, -1));
+        browser.setBackgroundColor(Color.WHITE);
+        browser.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        if (Build.VERSION.SDK_INT >= 35) {
+            frame.setOnApplyWindowInsetsListener((v, w) -> {
+                var i = w.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                v.setPadding(i.left, i.top, i.right, i.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        }
+        WebSettings settings = browser.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        browser.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest request) {
+                return true;
+            }
+
+            @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest request) {
+                String url = request.getUrl().toString();
+                if (!url.startsWith(ORIGIN)) return blocked();
+                String name = url.substring(ORIGIN.length());
+                try {
+                    if (name.equals("charts.json")) {
+                        String json = new Network().get("https://batch-li.github.io/NewsRadar/charts.json");
+                        return new WebResourceResponse("application/json", "utf-8",
+                                new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
+                    }
+                    String type = switch (name) {
+                        case "index.html" -> "text/html";
+                        case "mobile.js", "charts.js", "phone.js", "app.js" -> "application/javascript";
+                        case "style.css", "phone.css" -> "text/css";
+                        case "icon.svg", "landscape.svg" -> "image/svg+xml";
+                        default -> null;
+                    };
+                    if (type != null) return new WebResourceResponse(type, "utf-8", getAssets().open(name));
+                } catch (IOException ignored) {}
+                return blocked();
+            }
+        });
+        browser.addJavascriptInterface(new Bridge(), "Reader");
+        setContentView(frame);
+        browser.loadUrl(ORIGIN + "index.html");
+    }
+
+    private static WebResourceResponse blocked() {
+        return new WebResourceResponse("text/plain", "utf-8", 503, "Unavailable", null,
+                new ByteArrayInputStream(new byte[0]));
+    }
+
+    private void external(String action, JSONObject input) {
+        try {
+            String text = input.optString("text");
+            if (action.equals("copy")) {
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NewsRadar", text));
+            } else if (action.equals("share")) {
+                Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
+                startActivity(Intent.createChooser(share, "NewsRadar"));
+            } else {
+                Uri link = Uri.parse(input.optString("url"));
+                if (("https".equals(link.getScheme()) || "http".equals(link.getScheme())) &&
+                        link.getHost() != null && link.getUserInfo() == null)
+                    startActivity(new Intent(Intent.ACTION_VIEW, link).addCategory(Intent.CATEGORY_BROWSABLE));
+            }
+        } catch (android.content.ActivityNotFoundException e) {
+            android.widget.Toast.makeText(this, "请安装可打开此内容的应用", android.widget.Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    public final class Bridge {
+        @JavascriptInterface public void cancel() { network.cancel(); }
+
+        @JavascriptInterface public void request(int id, String action, String payload) {
+            if (tasks.isShutdown()) return;
+            tasks.execute(() -> {
+                JSONObject result = new JSONObject();
+                try {
+                    JSONObject args = new JSONObject(payload);
+                    Object value = switch (action) {
+                        case "open", "copy", "share" -> {
+                            runOnUiThread(() -> external(action, args));
+                            yield true;
+                        }
+                        case "model" -> store.model(network, args);
+                        case "push" -> store.deliver(network, args.getString("text"));
+                        case "feed" -> network.get(args.getString("url"));
+                        default -> store.run(action, args);
+                    };
+                    result.put("value", value);
+                } catch (Exception e) {
+                    String reason = e instanceof ReaderStore.Notice ? e.getMessage() :
+                            (e instanceof IOException ? "连接失败，请检查网络和服务地址。" : "操作未完成，请检查设置。");
+                    try { result.put("error", reason); } catch (Exception ignored) {}
+                }
+                String js = "window.readerReply(" + id + ",JSON.parse(" + JSONObject.quote(result.toString()) + "))";
+                runOnUiThread(() -> {
+                    if (!isDestroyed()) browser.evaluateJavascript(js, null);
+                });
+            });
+        }
+    }
+
+    @Override public void onBackPressed() {
+        browser.evaluateJavascript("window.mobileBack && window.mobileBack()", handled -> {
+            if (!"true".equals(handled)) finish();
+        });
+    }
+
+    @Override protected void onDestroy() {
+        tasks.shutdownNow();
+        network.cancel();
+        browser.removeJavascriptInterface("Reader");
+        browser.destroy();
+        super.onDestroy();
+    }
+}

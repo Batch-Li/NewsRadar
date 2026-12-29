@@ -113,11 +113,52 @@ def test_desktop_generation_and_delivery(tmp_path, monkeypatch):
     assert ui.invoke("refresh")["value"]["items"][0]["rank"] == 1
     result = ui.invoke("generate")
     assert result["ok"], result
+    assert result["value"]["selection"] == "采集 1 · 达标 1 · 入选 1 · 摘要完成 1"
     assert not sent and "简报正文" in result["value"]["digest"]["html"]
     result = ui.invoke("generate", {"deliver":True})
     assert sent == ["https://example.org/messages"]
     assert len(result["value"]["history"]) == 2
     assert not any(os.getenv(name) for name in ENV.values())
+
+
+def test_locked_vault_keeps_public_sources_and_archives_available(tmp_path, monkeypatch):
+    class LockedVault:
+        def get_password(self, *_args):
+            raise RuntimeError("private vault diagnostic")
+
+    prefs = Preferences(sources=["weibo", "zhihu", "twitter"], xUsers="sample")
+    (tmp_path / "settings.json").write_text(prefs.model_dump_json(), encoding="utf-8")
+    ui = Desktop(tmp_path, LockedVault())
+    state = ui.invoke("state")
+    assert state["ok"] and state["value"]["warning"]
+    assert "private vault" not in str(state)
+    item = ContentItem(
+        id="weibo:1", title="榜单", url="https://example.org/1", source_type="weibo",
+        published_at=datetime.now(timezone.utc), metadata={"trend_rank": 1, "chart_provider": "okdata.online"},
+    )
+
+    async def fetch(self, since):
+        assert not self.config.sources.twitter.enabled
+        return FetchReport([
+            SourceFetchOutcome("微博", "partial_failure", [item]),
+            SourceFetchOutcome("知乎", "failure", error="private fetch diagnostic"),
+        ])
+
+    monkeypatch.setattr(SourceCollector, "fetch", fetch)
+    result = ui.invoke("refresh")
+    health = result["value"]["health"]
+    assert "private fetch" not in str(result)
+    assert health["weibo"]["status"] == "snapshot"
+    assert health["zhihu"]["status"] == "missing"
+    assert health["twitter"]["status"] == "credentials"
+    assert "twitter" in ui.invoke("state")["value"]["prefs"]["sources"]
+
+    text = "# 本地速览\n\n- [NewsRadar](https://example.org/1)"
+    entry = ui.invoke("archive", {"markdown": text})["value"][0]
+    assert entry["id"].endswith("-quick-zh.md")
+    assert ui.invoke("history", {"query": "newsradar"})["value"] == [entry]
+    assert ui.invoke("history", {"query": "未收录"})["value"] == []
+    assert not ui.invoke("archive", {"markdown": "invalid"})["ok"]
 
 
 def test_isolated_reader_and_native_bundle():

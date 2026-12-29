@@ -1,6 +1,16 @@
-name: Desktop beta
+name: Desktop installers
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Desktop platform
+        type: choice
+        default: all
+        options:
+          - all
+          - Windows-x64
+          - macOS-arm64
+          - macOS-Intel
 
 permissions:
   contents: read
@@ -8,15 +18,12 @@ permissions:
 jobs:
   package:
     name: ${{ matrix.target }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.target == 'Windows-x64' && 'windows-2025' || matrix.target == 'macOS-arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: windows-2025, target: Windows-x64 }
-          - { runner: macos-15, target: macOS-arm64 }
-          - { runner: macos-15-intel, target: macOS-Intel }
+        target: ${{ fromJSON((inputs.target == 'all' || !inputs.target) && '["Windows-x64","macOS-arm64","macOS-Intel"]' || format('["{0}"]', inputs.target)) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -32,12 +39,21 @@ jobs:
           uv pip install -r desktop/requirements.txt
       - name: Test desktop integration
         run: uv run --no-sync python -m pytest tests/test_desktop.py --tb=short
+      - name: Locate the Windows installer compiler
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --yes --no-progress
+          }
       - name: Package and launch test
+        env:
+          NEWSRADAR_BUILD_TARGET: ${{ matrix.target }}
         run: uv run --no-sync python desktop/build.py
       - uses: actions/upload-artifact@v7.0.2
         with:
-          name: NewsRadar-${{ matrix.target }}-beta
-          path: dist/NewsRadar-${{ matrix.target }}-beta/
+          name: NewsRadar-${{ matrix.target }}
+          path: dist/NewsRadar-${{ matrix.target }}/
           if-no-files-found: error
           compression-level: 0
           retention-days: 30

@@ -68,3 +68,11 @@ logs/*.log
 todo.txt
 .ruff_cache
 .pytest_cache
+android/.gradle/
+android/local.properties
+android/.idea/
+*.jks
+*.p12
+*.keystore
+*.apk
+*.aab

@@ -1,10 +1,10 @@
 # NewsRadar · 毎日のニュースダイジェスト
 
-[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [Windows・macOS ベータ版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.0) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
-NewsRadar は Windows と macOS で使えるニュースリーダーです。各サービスのランキングやコミュニティの投稿、購読先の更新を集め、設定した基準に沿って記事を選び、毎日のダイジェストを配信します。
+NewsRadar は Windows、macOS、Android で使えるニュースリーダーです。各サービスのランキングやコミュニティの投稿、購読先の更新を集め、設定した基準に沿って記事を選び、毎日のダイジェストを配信します。
 
 [![山あいの湖と天文台を望む部屋で、朝のダイジェストを読むエンジニア](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
@@ -29,21 +29,28 @@ NewsRadar は Windows と macOS で使えるニュースリーダーです。各
 
 公開ランキングの集計対象は上位 50 件です。50 件に満たない場合は全件を使います。X、Bluesky、Mastodon は同一アカウントの反応数、Reddit は同一コミュニティのスコアを比較します。デスクトップ版では直近 30 日間の記録を投稿後の経過時間で分類し、異なる投稿が 10 件以上集まり、反応数に差があるグループから順位を付けます。時系列のフィードは「新着情報」（最新动态）に並びます。
 
-## デスクトップ版
+## ダウンロード
 
-[Desktop beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) で直近の成功したビルドを開き、ページ下部の **Artifacts** からお使いの環境に合うファイルをダウンロードします。
-
-| 環境 | パッケージ | 起動方法 |
+| 環境 | ファイル | インストール方法 |
 | --- | --- | --- |
-| Windows x64 | `NewsRadar-Windows-x64-beta` | 展開して `NewsRadar.exe` を開きます。 |
-| Mac（Apple シリコン） | `NewsRadar-macOS-arm64-beta` | `NewsRadar.app.zip` を展開し、アプリを「アプリケーション」に移動します。 |
-| Mac（Intel） | `NewsRadar-macOS-Intel-beta` | `NewsRadar.app.zip` を展開し、アプリを「アプリケーション」に移動します。 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
+| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Android.apk) | APK を開いてインストールします。 |
+
+[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-0.2.0-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+
+## ローカル一覧
+
+「本地速览」では、モデルの API キーを使わずに見出しとリンクを情報源別に整理し、Markdown 形式でコピーできます。デスクトップ版と Android 版は端末への保存と、日付、本文、種類による履歴検索に対応しています。
+
+「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版は公開ランキング、RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
 
 [![今日のランキングとサービス別のサイドバー](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. 「環境設定」（偏好设置）で DeepSeek、OpenAI、Qwen のいずれかを選び、API キーを入力します。ほかの OpenAI 互換サービスを使う場合は「カスタム」（自定义）を選び、Base URL、モデル ID、キーを入力します。
 2. 「接続テスト」（测试连接）を実行し、「設定を保存」（保存设置）を選びます。キーは接続先ごとに macOS のキーチェーンまたは Windows の資格情報マネージャーに保存されます。
-3. 「今日のランキング」（今日热榜）で「ダイジェストを作成」（生成简报）を選びます。最新版は「我的简报」、過去のダイジェストは「历史记录」から開けます。
+3. 「今日のランキング」（今日热榜）で「ダイジェストを作成」（AI 简报）を選びます。最新版は「我的简报」、過去のダイジェストは「历史记录」から開けます。
 
 ### 表示件数
 
@@ -151,5 +158,8 @@ uv run newsradar
 ## 更新履歴
 
 <!-- whats-new:start -->
+- **[v0.2.0 — インストーラーとローカル一覧](../../CHANGELOG.md)**
 - **[v0.1.0 — ランキングとコメント](../../CHANGELOG.md)**
 <!-- whats-new:end -->
+
+© 2026 [Batch-Li](https://github.com/Batch-Li/NewsRadar)

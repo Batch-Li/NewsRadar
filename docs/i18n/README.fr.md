@@ -1,10 +1,10 @@
 # NewsRadar · Votre revue de presse quotidienne
 
-[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Version bêta pour Windows et macOS](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [Configuration](../configuration.md)
+[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.0) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **Français**
 
-NewsRadar est un lecteur d’actualités pour Windows et macOS. Il rassemble les tendances, les discussions et les publications de vos abonnements, sélectionne les sujets selon vos critères et vous envoie une revue de presse quotidienne.
+NewsRadar est un lecteur d’actualités pour Windows, macOS et Android. Il rassemble les tendances, les discussions et les publications de vos abonnements, sélectionne les sujets selon vos critères et vous envoie une revue de presse quotidienne.
 
 [![Au bord du lac, un ingénieur lit la revue du matin face à un observatoire de montagne](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
@@ -31,21 +31,28 @@ Pour un classement public, NewsRadar retient les 50 premières places ou la tota
 
 L’application conserve 30 jours de relevés locaux et regroupe les publications selon le temps écoulé depuis leur parution. Un groupe entre dans le calcul dès qu’il réunit au moins dix publications distinctes avec des niveaux d’engagement différents. Les flux chronologiques figurent dans **Dernières nouvelles** (最新动态).
 
-## Application de bureau
+## Téléchargements
 
-Ouvrez [Desktop beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml), sélectionnez la dernière compilation réussie et téléchargez le fichier correspondant à votre ordinateur sous **Artifacts**.
-
-| Système | Archive | Installation |
+| Plateforme | Fichier | Installation |
 | --- | --- | --- |
-| Windows x64 | `NewsRadar-Windows-x64-beta` | Décompressez l’archive et ouvrez `NewsRadar.exe`. |
-| Mac avec puce Apple | `NewsRadar-macOS-arm64-beta` | Décompressez `NewsRadar.app.zip` et déplacez l’application dans Applications. |
-| Mac avec processeur Intel | `NewsRadar-macOS-Intel-beta` | Décompressez `NewsRadar.app.zip` et déplacez l’application dans Applications. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
+| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
+| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
+| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Android.apk) | Ouvrez le fichier APK. |
+
+[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-0.2.0-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
+
+## Aperçu local
+
+L’**aperçu local** (本地速览) regroupe les titres et les liens par source sur votre appareil, sans clé API. Copiez les liens au format Markdown. Sur ordinateur et sur Android, enregistrez les éditions et recherchez-les par date, texte ou type.
+
+L’**état des sources** (来源状态) indique les heures de collecte, les relevés et les sources indisponibles. La version web conserve les classements récents en cas d’échec de l’actualisation. Android prend en charge les classements publics, RSS, les versions GitHub, Reddit, Hacker News et les flux RSS pour X. Le menu de partage et les webhooks permettent d’envoyer la revue.
 
 [![Les tendances du jour, les filtres par source et la recherche](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. Dans **Préférences** (偏好设置), choisissez DeepSeek, OpenAI ou Qwen et saisissez votre clé API. Pour un autre service compatible avec l’API Chat Completions d’OpenAI, choisissez **Personnalisé** (自定义) et indiquez l’URL de base, le nom du modèle et la clé.
 2. Cliquez sur **Tester la connexion** (测试连接), puis sur **Enregistrer** (保存设置). Le trousseau de macOS ou le gestionnaire d’informations d’identification de Windows conserve la clé associée à cette adresse.
-3. Dans **Tendances du jour** (今日热榜), cliquez sur **Générer la revue** (生成简报). La dernière édition se trouve dans **Ma revue** (我的简报) et les précédentes dans **Historique** (历史记录).
+3. Dans **Tendances du jour** (今日热榜), cliquez sur **Générer la revue** (AI 简报). La dernière édition se trouve dans **Ma revue** (我的简报) et les précédentes dans **Historique** (历史记录).
 
 ### Personnalisation
 
@@ -153,5 +160,8 @@ Vous trouverez l’édition française dans `data/summaries/newsradar-YYYY-MM-DD
 ## Historique
 
 <!-- whats-new:start -->
+- **[v0.2.0 — Programmes d’installation et aperçu local](../../CHANGELOG.md)**
 - **[v0.1.0 — Tendances et commentaires](../../CHANGELOG.md)**
 <!-- whats-new:end -->
+
+© 2026 [Batch-Li](https://github.com/Batch-Li/NewsRadar)

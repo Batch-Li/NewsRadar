@@ -1,0 +1,38 @@
+// NewsRadar · Copyright © 2026 Batch-Li
+plugins {
+    id 'com.android.application' version '8.5.2'
+}
+
+def shared = layout.buildDirectory.dir("generated/newsradar")
+tasks.register("prepareReader", Sync) {
+    into shared
+    from("../desktop/ui") {
+        include "app.js", "charts.js", "style.css", "landscape.svg", "icon.svg"
+        into "assets"
+    }
+    from("../desktop/icon.png") {
+        into "res/drawable-nodpi"
+    }
+    from("../COPYRIGHT.md") { into "assets" }
+    from("../third_party/licenses") { into "assets/licenses" }
+}
+
+android {
+    namespace 'io.github.batchli.newsradar'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'io.github.batchli.newsradar'
+        minSdk 26
+        targetSdk 35
+        versionCode 2
+        versionName '0.2.0'
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    sourceSets.main.assets.srcDir(shared.map { it.dir('assets') })
+    sourceSets.main.res.srcDir(shared.map { it.dir('res') })
+}
+
+tasks.named('preBuild').configure { dependsOn 'prepareReader' }

@@ -194,13 +194,21 @@ class Settings:
         self.prefs, self.warning = prefs, ""
 
     @contextmanager
-    def feed_credentials(self):
-        if "twitter" not in self.prefs.sources:
+    def feed_credentials(self, config: Config):
+        if "twitter" not in self.prefs.sources or not config.sources.twitter.enabled:
             yield
             return
-        token = self.read(self.prefs, "apify")
-        if not token:
-            raise Notice("请在信息源中填写 Apify Token。")
+        try:
+            token = self.read(self.prefs, "apify")
+            if not token:
+                raise Notice("请在信息源中填写 Apify Token。")
+        except Notice:
+            if len(self.prefs.sources) == 1:
+                raise
+            # Keep public subscriptions available without changing saved preferences.
+            config.sources.twitter.enabled = False
+            yield
+            return
         previous = os.environ.get(APIFY_ENV)
         try:
             os.environ[APIFY_ENV] = token

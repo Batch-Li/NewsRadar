@@ -21,4 +21,10 @@ uv pip install -r desktop/requirements.txt
 uv run --no-sync python -m desktop.launch
 ```
 
-`uv run --no-sync python desktop/build.py` 生成当前系统的测试包。`python desktop/build.py --site` 生成 `dist/preview/`，只包含界面文件和示例数据。
+运行 `uv run --no-sync python desktop/build.py` 构建当前系统的安装包。Windows 需安装 Inno Setup 6，macOS 使用系统自带的磁盘映像工具。Desktop installers 工作流可选择单个平台或全部构建。
+
+`uv run python -m desktop.build --site` 从公开接口生成榜单，在 `dist/preview/demo/` 单独生成演示页面。
+
+## Android
+
+使用 JDK 17 和 Android SDK 35。在 `android/` 目录运行 `./gradlew assembleRelease`，Windows 使用 `gradlew.bat assembleRelease`。未签名 APK 位于 `android/build/outputs/apk/release/`。使用本机专用密钥签名，私钥和密码保留在仓库外。

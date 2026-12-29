@@ -1,7 +1,9 @@
+// NewsRadar · Copyright © 2026 Batch-Li
 (() => {
   'use strict';
   const demo = !!window.previewApi;
-  const charts = !!window.chartApi;
+  const mobile = !!window.mobileApi;
+  const charts = !!window.chartApi&&!mobile;
   const web = demo || charts;
   const $ = selector => document.querySelector(selector);
   const all = selector => Array.from(document.querySelectorAll(selector));
@@ -14,6 +16,8 @@
     bluesky:['Bluesky','#1586fa','B'], mastodon:['Mastodon','#655ee7','m'], google_news:['Google News','#457df4','G'],gdelt:['GDELT','#408a88','D']
   };
   const paths = {
+    share:'M12 14V2m-4 4 4-4 4 4M8 9H4v12h16V9h-4',
+    quick:'M13 2 4 14h7l-1 8 10-13h-8z',
     today:'M4 4h16v16H4z M8 8h8M8 12h3m3 0h2M8 16h8',
     digest:'M12 6c-3-2-7-2-10-1v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1zm0 0v14',
     history:'M3 5v5h5M3 10a9 9 0 1 1 1 7m8-10v6l4 2',
@@ -40,9 +44,9 @@
     const mark=marks[id]?`<svg width="95%" height="95%" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${marks[id]}</svg>`:initials;
     return `<span class="badge ${id}" style="background:${color}" aria-hidden="true">${mark}</span>`;
   }
-  const ids=Object.keys(brands);
+  const ids=Object.keys(brands).filter((id,i)=>!mobile||i<10);
   const volumes={'精简':[10,3],'标准':[30,6],'扩展':[50,12]};
-  const pages={today:'今日热榜',digest:'我的简报',history:'历史记录',feeds:'信息源',push:'消息推送',settings:'偏好设置'};
+  const pages={today:'今日热榜',quick:'本地速览',digest:'我的简报',history:'历史记录',feeds:'信息源',push:'消息推送',settings:'偏好设置'};
   const presets={
     'DeepSeek':['https://api.deepseek.com','deepseek-flash'],
     'OpenAI':['https://api.openai.com/v1','gpt-4.1-mini'],
@@ -50,7 +54,8 @@
     '自定义':['','']
   };
   const channels={feishu:'飞书',wecom:'企业微信',dingtalk:'钉钉',lark:'Lark',slack:'Slack',discord:'Discord',generic:'通用 Webhook'};
-  const state={page:'today',source:'',sort:'rank',query:'',items:[],updated:'',digest:null,history:[],prefs:{},stored:{},busy:false};
+  const state={page:'today',source:'',sort:'rank',query:'',items:[],updated:'',digest:null,history:[],prefs:{},stored:{},busy:false,
+    health:{},offline:false,quickText:''};
   const dateLabel = (d,week=true)=> d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',...(week?{weekday:'long'}:{})});
   let timer, noticeTimer;
   function notify(text) {
@@ -60,6 +65,7 @@
     noticeTimer=setTimeout(()=>$('#toast').classList.remove('show'),4000);
   }
   async function api(action,data={}) {
+    if(mobile) return window.mobileApi(action,data);
     if(charts) return window.chartApi(action);
     if(demo) return window.previewApi(action,data);
     const res=await window.pywebview.api.invoke(action,data);
@@ -75,15 +81,16 @@
       const count=state.items.filter(i=>i.platform===id).length;
       return `<button data-source="${id}" ${state.source===id?'aria-current="page"':''}>${badge(id)}${brands[id][0]}<small>${charts?count:state.prefs.sources.includes(id)?(count||''): '+'}</small></button>`;
     }).join('');
+    const about='<button class="about" data-act="about" aria-label="关于 NewsRadar">NewsRadar 0.2.0 · Batch-Li</button>';
     const logo='<div class="wordmark"><img src="icon.svg" alt="" width="34" height="34">NewsRadar</div>';
-    if(charts)return `${logo}<div class="side-scroll">${nav('today')}
+    if(charts)return `${logo}<div class="side-scroll">${nav('today')}${nav('quick')}
       <h3>国内平台</h3>${sources(state.prefs.sources)}</div>
       <div class="bottom"><button data-act="demo">${icon('digest')}功能演示</button>
-      <button data-act="repo">${icon('open')}GitHub</button></div>`;
-    return `${logo}<div class="side-scroll">${['today','digest','history'].map(nav).join('')}
+      <button data-act="repo">${icon('open')}GitHub</button>${about}</div>`;
+    return `${logo}<div class="side-scroll">${(demo?['today','digest','history']:['today','quick','digest','history']).map(nav).join('')}
     <h3>国内平台</h3>${sources(ids.slice(0,5))}
     <h3>海外与订阅</h3>${sources(ids.slice(5,9))}${sources(ids.slice(9).filter(id=>state.prefs.sources.includes(id)))}</div>
-    <div class="bottom">${['feeds','push','settings'].map(nav).join('')}</div>`;
+    <div class="bottom">${['feeds','push','settings'].map(nav).join('')}${about}</div>`;
   }
   function toolbar() {
     return `<header><button class="mobile bare" data-act="menu" aria-label="侧边栏">${icon('menu')}</button>
@@ -103,13 +110,80 @@
     return `<section class="banner">
        <h1>${title}</h1>
        <div>${sub}${demo?'　·　示例数据':charts?'　·　北京时间':''}</div>
-       ${charts?`<button class="primary" data-act="demo">${icon('digest')}功能演示</button>`:
-         `<button class="primary" data-act="${demo?'digest':'generate'}">${icon(demo?'digest':'spark')}${demo?'阅读简报':'生成简报'}</button>`}
+       ${demo?`<button class="primary" data-act="digest">${icon('digest')}阅读简报</button>`:
+         `<section class="actions"><button class="primary" data-nav="quick">${icon('quick')}本地速览</button>
+          ${charts?'<button class="secondary" data-act="demo">功能演示</button>':
+            `<button class="secondary" data-act="generate">${icon('spark',16)}AI 简报</button>`}</section>`}
       </section>
-      ${!web&&!state.stored.key?`<button class="keyline" data-nav="settings">${icon('key')}连接模型<span>填写 API Key</span>${icon('next',16)}</button>`:''}
+      ${sourceStatus()}
       <div class="listbar"><h2>${platform?'平台动态':'热点一览'}</h2><span class="muted">${charts&&platform&&current.length?esc(current[0].metric)+' 榜单':state.updated?esc(state.updated)+' 更新':''}</span>
       ${platform?'<button class="text spacer-left" data-nav="today">全部热点</button>':`<div class="segments" role="group" aria-label="排序"><button data-sort="rank" aria-pressed="${state.sort==='rank'}">相对热度</button><button data-sort="feed" aria-pressed="${state.sort==='feed'}">平台原榜</button></div>`}</div>
       <div id="rows">${platform&&!enabled?blank('feeds','添加订阅','feeds','配置信息源'):rows()}</div>`;
+  }
+  const healthLabels={direct:'已采集',snapshot:'榜单快照',cached:'本地缓存',partial:'部分更新',empty:'暂无新内容',missing:'未获取',credentials:'凭据不可用'};
+  function sourceStatus() {
+    if(demo||!state.prefs.sources.length)return '';
+    const names=state.source?[state.source]:state.prefs.sources;
+    const counts={};
+    const body=names.map(name=>{
+      const info=state.health[name]||{};
+      const status=info.status||'missing';
+      counts[status]=(counts[status]||0)+1;
+      const count=state.items.filter(item=>item.platform===name).length;
+      return `<div class="statusline"><span class="source">${badge(name)}${brands[name][0]}</span>
+        <small>${count} 条</small><span class="state-${status}">${healthLabels[status]}</span>
+        <small>${esc(info.time||'')}</small></div>`;
+    }).join('');
+    if(!state.updated&&!state.offline)return '';
+    const attention=counts.cached||counts.partial||counts.missing||counts.credentials||state.offline;
+    const summary=Object.keys(healthLabels).filter(k=>counts[k]).map(k=>healthLabels[k]+' '+counts[k]).join(' · ');
+    return `<details class="health${attention?' attention':''}"><summary>
+      ${icon('next',14)}<strong>${state.offline?'上次保存的榜单':'来源状态'}</strong>
+      <small>${esc(summary)}</small></summary>${body}</details>`;
+  }
+  function readerActions() {
+    if(mobile)return `<button class="secondary" data-act="copy" aria-label="复制">${icon('copy',20)}</button>
+      <button class="secondary" data-act="share" aria-label="分享">${icon('share',20)}</button>`;
+    return `<button class="secondary" data-act="copy">${icon('copy',16)}复制 Markdown</button>`;
+  }
+  function quickView() {
+    if(!state.items.length)return blank('refresh','暂无可读内容','refresh','刷新热榜');
+    const limit=state.prefs.limit;
+    const seen=new Set(), blocks=[], markdown=[];
+    let total=0;
+    const order=(a,b)=>a.rank&&b.rank?a.rank-b.rank:a.rank?-1:b.rank?1:b.timestamp-a.timestamp;
+    const mdText=value=>String(value).replace(/\s+/g,' ').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/[\\[\]*_`~]/g,'\\$&');
+    for(const name of state.prefs.sources){
+      const rows=[];
+      for(const item of state.items.filter(row=>row.platform===name).sort(order)){
+        if(rows.length>=limit)break;
+        let url;
+        try{url=new URL(item.url);}catch{continue;}
+        if(!['http:','https:'].includes(url.protocol)||url.username||url.password||seen.has(url.href))continue;
+        seen.add(url.href);
+        rows.push({item,url:url.href});
+      }
+      if(!rows.length)continue;
+      const title=brands[name][0], info=state.health[name];
+      const stamp=info?.time?[healthLabels[info.status],info.time].join(' · '):'';
+      total+=rows.length;
+      const heading=[title,stamp].filter(Boolean).join(' · ');
+      markdown.push('## '+heading,'');
+      const links=rows.map(({item,url})=>{
+        const safe=url.replaceAll('(','%28').replaceAll(')','%29');
+        markdown.push('- ['+mdText(item.title)+']('+safe+')');
+        return `<li><a href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(item.title)}</a></li>`;
+      }).join('');
+      markdown.push('');
+      blocks.push(`<h2>${badge(name)}${title}<small>${esc(stamp)}</small></h2><ul>${links}</ul>`);
+    }
+    if(!total)return blank('refresh','暂无原文链接','refresh','刷新热榜');
+    const info=`${blocks.length} 个来源 · ${total} 条 · ${state.updated}${charts?' 北京时间':''}`;
+    state.quickText=['# 本地速览','', '> '+info,'',...markdown].join('\n');
+    return `<div class="readingtop">${mobile?'<h1>本地速览</h1>':`<button class="text" data-nav="today">${icon('today')}返回热榜</button>`}<span class="spacer"></span>
+      ${readerActions()}
+      ${charts?'':'<button class="primary" data-act="archive">保存到历史</button>'}</div>
+      <article>${mobile?'':'<h1>本地速览</h1>'}<blockquote>${esc(info)}</blockquote>${blocks.join('')}</article>`;
   }
   function blank(symbol,title,action,button) {
     return `<section class="empty">${icon(symbol,40)}<h2>${title}</h2><button class="primary" data-act="${action}">${button}</button></section>`;
@@ -134,6 +208,7 @@
       if(compare&&!relative&&(!i||items[i-1].relative))section='<h3 class="divider">最新动态</h3>';
       if(!compare&&!state.source&&(!i||items[i-1].platform!==platform))section=`<h3 class="divider">${brands[platform][0]}</h3>`;
       const label=compare&&relative?percentile(relative):rank;
+      if(mobile)return section+phone.row(items[i],label,compare);
       return section+`<button class="row ${compare&&relative?'ratio':''}" data-item="${index}">
        <span class="num ${compare&&relative?(share(items[i])<=0.1?'hot':''):rank&&rank<=3?'top':''}">${label||icon('history',15)}</span>
        <span class="source">${badge(platform)}<span>${brands[platform][0]}</span></span>
@@ -159,18 +234,24 @@
   }
   function historyPage() {
     if(!state.history.length) return blank('history','暂无历史简报','generate','生成简报');
-    return `<div class="pagehead"><h1>历史记录</h1>${demo?'':`<button class="secondary" data-act="folder">${icon('folder')}打开文件夹</button>`}</div>
-      <div class="group">${state.history.map(entry=>{
+    return `<div class="pagehead"><h1>历史记录</h1>${web||mobile?'':`<button class="secondary" data-act="folder">${icon('folder')}打开文件夹</button>`}</div>
+      ${demo?'':`<label class="search archive-search">${icon('search',16)}<input type="search" id="archiveQuery" maxlength="200" aria-label="搜索历史记录" placeholder="搜索正文、日期或简报类型"></label>`}
+      <div class="group" id="archiveRows">${historyRows(state.history)}</div>`;
+  }
+  function historyRows(entries) {
+    if(!entries.length)return '<div class="actionrow">没有匹配的简报</div>';
+    return entries.map(entry=>{
         const date=new Date(entry.time);
         return `<button class="issue" data-read="${esc(entry.id)}">${icon('digest',22)}<span>${esc(entry.title||dateLabel(date)+' 每日简报')}<small>${date.toLocaleString('zh-CN',{hour12:false})}</small></span>${icon('next',16)}</button>`;
-      }).join('')}</div>`;
+      }).join('');
   }
   function reading() {
     const issue=state.digest;
-    if(!issue) return blank('digest','第一份简报','generate','生成简报');
+    if(!issue) return mobile?phone.emptyDigest():blank('digest','第一份简报','generate','生成简报');
     return `<div class="readingtop"><button class="text" data-nav="history">${icon('history')}历史记录</button><span class="spacer"></span>
-      <button class="secondary" data-act="copy">${icon('copy',16)}复制 Markdown</button>
+      ${readerActions()}
       ${demo?'':`<button class="primary" data-act="generate">${icon('spark',16)}生成简报</button>`}</div>
+      ${issue.selection?`<p class="selection">${esc(issue.selection)}</p>`:''}
       <article>${issue.html}</article>`;
   }
   function options(choices,value) {
@@ -208,7 +289,7 @@
       `<button type="button" data-volume="${name}" aria-pressed="${take===p.take&&limit===p.limit}">${name}</button>`).join('')}
     </div></div>
     ${slider('take','每个来源读取上限',1,50)}${slider('limit','每个来源入选上限',1,20)}${slider('threshold','最低评分',0,10)}
-    ${toggle('comments','B 站与 Reddit 评论')}</div>`;
+    ${mobile?'':toggle('comments','B 站与 Reddit 评论')}</div>`;
   }
   function feeds() {
     const p=state.prefs;
@@ -220,6 +301,11 @@
       telegram:()=>field('telegram','公开频道','频道用户名'),bluesky:()=>field('bluesky','账号','name.bsky.social'),
       mastodon:()=>field('mastodon','账号','user@mastodon.social'),google_news:()=>field('google','关键词'),gdelt:()=>field('gdelt','关键词')
     };
+    if(mobile){
+      extras.twitter=()=>field('xFeed','公开 RSS 地址','https://');
+      extras.reddit=()=>field('reddit','版块','多个版块用逗号分隔');
+      extras.github=()=>field('github','仓库发布','owner/repo');
+    }
     function group(list) {
       return `<div class="group">${list.map(id=>`<div id="feed-${id}" class="feed">${toggle('feed-'+id,`<span class="source">${badge(id)}${brands[id][0]}</span>`,p.sources.includes(id))}
         ${extras[id]?`<div class="sub">${extras[id]()}</div>`:''}</div>`).join('')}</div>`;
@@ -227,6 +313,9 @@
     return '<h2>国内平台</h2>'+group(ids.slice(0,5))+'<h2>海外与订阅</h2>'+group(ids.slice(5));
   }
   function delivery() {
+    if(mobile)return `<h2>群机器人</h2><div class="group">${toggle('webhook','Webhook')}
+      ${select('platform','平台',channels,state.prefs.platform)}${field('hook','Webhook URL','粘贴机器人地址','password')}</div>
+      <h2>系统分享</h2><div class="group"><div class="actionrow">在速览或简报中点击「分享」，选择接收应用。</div></div>`;
     return `<h2>群机器人</h2><div class="group">${toggle('webhook','Webhook')}
       ${select('platform','平台',channels,state.prefs.platform)}${field('hook','Webhook URL','粘贴机器人地址','password')}</div>
       <h2>邮件</h2><div class="group">${toggle('email','邮件推送')}${field('smtp','SMTP 服务器')}${field('port','端口','','number')}${field('sender','发件人','邮箱地址','email')}${field('password','邮箱授权码','粘贴授权码','password')}${field('recipient','收件人','邮箱地址','email')}</div>
@@ -249,8 +338,10 @@
     }
     return {prefs,secrets};
   }
+  const phone=mobile?window.phoneLayout({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows}):null;
   function draw() {
-    const views={today:home,digest:reading,history:historyPage,settings:formPage,feeds:formPage,push:formPage};
+    const views={today:home,quick:quickView,digest:reading,history:historyPage,settings:formPage,feeds:formPage,push:formPage};
+    if(mobile){phone.draw(views);return;}
     $('#root').innerHTML=`<aside>${side()}</aside><div class="veil" data-act="menu"></div><main>${toolbar()}<div class="scroll"><div class="content ${state.page}">${views[state.page]()}</div></div></main><div id="modal"></div>`;
   }
   function progress(info) {
@@ -275,16 +366,42 @@
     try {return await api(name,data);}
     finally {clearInterval(timer);state.busy=false;$('#modal').innerHTML='';$('#modal').dataset.key='';}
   }
+  let pendingCharts;
+  function applyCharts(){
+    if(!pendingCharts)return;
+    Object.assign(state,pendingCharts);
+    pendingCharts=null;
+  }
   async function navigate(page,source='') {
+    applyCharts();
     state.page=page;state.source=source;state.query='';
     document.body.classList.remove('expanded');
-    if(page==='digest'&&!state.digest&&state.history.length)state.digest=await api('read',{id:state.history[0].id});
+    if(page==='digest'&&!state.digest){
+      const entry=mobile?state.history.find(e=>e.id.endsWith('-ai')):state.history[0];
+      if(entry)state.digest=await api('read',{id:entry.id});
+    }
     draw();
   }
   async function refresh() {
-    const result=await task('正在读取热点','refresh');
-    Object.assign(state,result);
-    draw();
+    applyCharts();
+    try{
+      const result=await task('正在读取热点','refresh');
+      Object.assign(state,result);
+      if(!web&&!mobile)state.offline=false;
+      draw();
+    }catch(error){
+      if(error.message==='操作已取消')throw error;
+      if(charts){
+        state.items=[];state.updated='';state.health={};
+      }else if(!demo){
+        state.health=Object.fromEntries(state.prefs.sources.map(name=>[name,{
+          ...state.health[name],status:state.items.some(row=>row.platform===name)?'cached':'missing'
+        }]));
+      }
+      state.offline=!!state.items.length;
+      draw();
+      throw error;
+    }
   }
   async function generate(deliver=false) {
     if(demo) return navigate('digest');
@@ -300,7 +417,9 @@
   }
   async function runDigest(deliver) {
     const result=await task('正在准备简报','generate',{deliver});
+    result.digest.selection=result.selection;
     Object.assign(state,result);
+    state.offline=false;
     await navigate('digest');
     if(result.delivery)notify(result.delivery);
   }
@@ -310,7 +429,7 @@
     const page=state.page;
     const reload=page==='feeds'||data.prefs.take!==state.prefs.take||data.prefs.comments!==state.prefs.comments;
     Object.assign(state,await api('save',data));
-    if(reload) {state.items=[];state.updated='';}
+    if(reload) {pendingCharts=null;state.items=[];state.updated='';state.health={};state.offline=false;}
     if(page!=='push'){
       await navigate('today');
       if(!state.items.length)await refresh();
@@ -318,7 +437,8 @@
     notify(demo?'预览已更新':'设置已保存');
   }
   async function copy() {
-    const text=state.digest.markdown;
+    const text=state.page==='quick'?state.quickText:state.digest.markdown;
+    if(mobile){await api('copy',{text});notify('已复制 Markdown');return;}
     try{await navigator.clipboard.writeText(text);}
     catch{
       const input=document.createElement('textarea');
@@ -338,11 +458,17 @@
     if(el.matches('article a')){
       const href=el.getAttribute('href')||'';
       if(href.startsWith('#'))document.getElementById(href.slice(1))?.scrollIntoView();
-      else if(/^https?:\/\//.test(href)&&!demo)await api('open',{url:href});
+      else if(/^https?:\/\//.test(href)&&!demo){
+        if(charts)window.open(href,'_blank','noopener,noreferrer');
+        else await api('open',{url:href});
+      }
     }else if(d.link&&charts){
       if(/^https:\/\//.test(d.link))window.open(d.link,'_blank','noopener,noreferrer');
     }else if(d.link) await api('open',{url:d.link});
-    else if(d.nav)await navigate(d.nav);
+    else if(d.nav){
+      if(mobile&&d.nav==='digest')state.digest=null;
+      await navigate(d.nav);
+    }
     else if(d.source){
       if(state.prefs.sources.includes(d.source))await navigate('today',d.source);
       else {await navigate('feeds');const row=$('#feed-'+d.source);row.scrollIntoView({block:'center'});row.querySelector('input').focus();}
@@ -356,13 +482,39 @@
     else if(d.item!==undefined)detail(Number(d.item));
     else if(d.read){state.digest=await api('read',{id:d.read});await navigate('digest');}
     else switch(d.act){
+      case 'platform-health': phone.health();break;
+      case 'focus-search':phone.search();break;
+      case 'stop-search':applyCharts();state.query='';draw();break;
       case 'menu': document.body.classList.toggle('expanded');break;
-      case 'refresh': await refresh();notify(demo?'示例已刷新':'热榜已更新');break;
-      case 'close': $('#modal').innerHTML=''; break;
+      case 'refresh':
+        if(mobile&&state.loading){notify('正在读取最新榜单');break;}
+        await refresh();notify(demo?'示例已刷新':state.offline?'正在查看缓存':'已读取最新可用榜单');break;
+      case 'archive':
+        if(!web&&state.page==='quick'&&state.quickText){
+          state.history=await task('正在保存速览','archive',{markdown:state.quickText});
+          el.disabled=true;el.textContent='已保存';state.digest=null;notify('速览已保存至历史记录');
+        }
+        break;
+      case 'close': $('#modal').innerHTML='';if(pendingCharts&&state.page==='today'){applyCharts();draw();}break;
       case 'cancel': await api('cancel');break;
       case 'demo': location.assign('./demo/');break;
       case 'charts': location.assign('../');break;
-      case 'repo': window.open('https://github.com/Batch-Li/NewsRadar','_blank','noopener,noreferrer');break;
+      case 'about':
+        document.body.classList.remove('expanded');
+        $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt" role="dialog" aria-modal="true">
+          <img width="60" height="60" src="icon.svg" alt=""><h2>NewsRadar 0.2.0</h2>
+          <p>© 2026 Batch-Li</p>
+          <button class="secondary" data-act="repo">GitHub · Batch-Li/NewsRadar</button>
+          <button class="text" data-act="license">版权与第三方许可</button>
+          <button class="primary" data-act="close">完成</button></section>`;
+        break;
+      case 'license':case 'repo':{
+        const url='https://github.com/Batch-Li/NewsRadar'+(d.act==='license'?'/blob/main/COPYRIGHT.md':'');
+        if(web)window.open(url,'_blank','noopener,noreferrer');
+        else await api('open',{url});
+        break;
+      }
+      case 'share': if(mobile)await api('share',{text:state.page==='quick'?state.quickText:state.digest.markdown});break;
       case 'code': await api('code',{code:$('#verify').value});break;
       case 'folder': await api('folder');break;
       case 'copy': await copy();break;
@@ -402,7 +554,19 @@
       button.setAttribute('aria-pressed',size===Number(take.value)&&cap===Number(limit.value));
     }
   }
+  let archiveTimer;
   function input(e) {
+    if(e.target.id==='archiveQuery'){
+      const field=e.target,query=field.value;
+      clearTimeout(archiveTimer);
+      archiveTimer=setTimeout(async()=>{
+        if(!field.isConnected)return;
+        try{
+          const entries=query.trim()?await api('history',{query}):state.history;
+          if(field.isConnected&&query===field.value)$('#archiveRows').innerHTML=historyRows(entries);
+        }catch(error){warn(error);}
+      },220);
+    }
     if(e.target.id==='query'){state.query=e.target.value;$('#rows').innerHTML=rows();}
     if(['take','limit'].includes(e.target.name))syncVolume();
     else if(e.target.type==='range')e.target.nextElementSibling.textContent=e.target.value;
@@ -422,10 +586,41 @@
       $('#retry').onclick=()=>location.reload();
       return;
     }
+    state.loading=mobile;
     draw();
     if(state.warning)notify(state.warning);
-    await refresh();
+    if(!mobile)return refresh();
+    try{
+      pendingCharts=await api('initial');
+    }catch(error){
+      if(error.message!=='操作已取消')warn(error);
+    }finally{
+      state.loading=false;
+      if(!state.busy&&!$('#modal').childElementCount&&
+         (state.page==='today'||(state.page==='quick'&&!$('article')))){
+        applyCharts();
+        if($('.phoneSearch'))$('#rows').innerHTML=rows();
+        else{
+          const top=$('.scroll').scrollTop;
+          draw();
+          $('.scroll').scrollTop=top;
+        }
+      }
+    }
   }
-  if(web)start().catch(warn);
+  if(mobile){
+    document.body.classList.add('android');
+    window.mobileBack=()=>{
+      if(state.busy){api('cancel');return true;}
+      if($('#modal')?.childElementCount){$('#modal').innerHTML='';if(pendingCharts&&state.page==='today'){applyCharts();draw();}return true;}
+      if(document.body.classList.contains('expanded')){document.body.classList.remove('expanded');return true;}
+      if(document.querySelector('.phoneSearch')){applyCharts();state.query='';draw();return true;}
+      if(state.page==='push'){navigate('settings');return true;}
+      if(state.page==='history'){navigate('digest');return true;}
+      if(state.source||state.page!=='today'||state.query){navigate('today');return true;}
+      return false;
+    };
+  }
+  if(web||mobile)start().catch(warn);
   else window.addEventListener('pywebviewready',()=>start().catch(warn),{once:true});
 })();

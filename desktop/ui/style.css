@@ -155,3 +155,38 @@ article pre{white-space:pre-wrap}
 .basis span{font-size:13px;line-height:1.7;color:#475d76}
 @media(max-width:600px){.ratio{grid-template-columns:48px 1fr auto auto}.ratio .num{min-width:45px;font-size:11.5px}.segments button{padding:0 7px}.listbar .muted{font-size:10px}}
 @media(max-width:380px){.listbar .muted{display:none}}
+.banner .actions{display:flex;align-items:center;gap:9px;margin-top:12px}
+.banner .actions button{margin:0;height:37px;border-radius:20px}
+.actions .secondary{background:#ffffffd9;color:#145baf}
+button:disabled{opacity:.7;cursor:default}
+.health{margin-top:13px;background:#f5f8fc;border-radius:12px;overflow:hidden}
+.health summary,.statusline{display:flex;align-items:center;gap:9px;padding:10px 14px;font-size:13px}
+.health summary{list-style:none;cursor:pointer;color:#47678e}
+.health summary::-webkit-details-marker{display:none}
+.health[open] summary svg{transform:rotate(90deg)}
+.health strong{font-weight:530;flex-shrink:0}
+.health summary small{margin-left:auto;text-align:right}
+.health.attention summary,.state-cached,.state-partial,.state-missing{color:#9d5614}
+.health.attention{background:#fff8ee}
+.statusline{border-top:1px solid #c3ced74a}
+.statusline .source{min-width:116px;font-size:13px}
+.statusline>span:nth-child(3){margin-left:auto}
+.statusline small:last-child{min-width:102px;text-align:right}
+.quick .readingtop{max-width:730px;margin:auto}
+.quick h2{display:flex;align-items:center;gap:9px;margin:26px 0 6px}
+.quick h2 small{margin-left:auto;font-weight:400}
+.quick ul{list-style:none;padding:0;margin:0}
+.quick li+li{border-top:1px solid var(--border)}
+.quick li a{display:block;color:#203550;padding:9px 0;line-height:1.65}
+.quick li a:hover{color:var(--blue)}
+.archive-search{width:100%;height:40px;margin:0 0 15px}
+.selection{margin:4px auto 18px;color:var(--muted);font-size:13px;max-width:730px}
+@media(max-width:600px){
+  .banner .actions{margin-top:5px}
+  .banner .actions button{font-size:13px;height:33px;padding:0 13px}
+  .health summary,.statusline{padding:10px;gap:6px;font-size:12px}
+  .statusline .source{min-width:86px}
+  .statusline small:last-child{min-width:0}
+  .quick h2 small{font-size:11px}
+}
+aside button.about{font-size:11px;font-weight:410;color:#67768b;margin-top:3px;height:27px}

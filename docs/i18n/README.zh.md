@@ -1,6 +1,6 @@
 # NewsRadar 中文指南
 
-[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/) · [桌面测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [项目首页](../../README.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/) · [安装包与源码](../../README.md#下载) · [项目首页](../../README.md)
 
 **简体中文** · [English](README.en.md) · [日本語](README.ja.md) · [Français](README.fr.md)
 
@@ -8,13 +8,15 @@
 
 网页每 30 分钟定时采集国内五个平台的公开榜单。点击标题可查看原榜名次、排名占比、采集或快照时间，以及来源链接。网页刷新读取已发布的最新榜单。「功能演示」单独展示示例简报和个性化选项。
 
-## 桌面阅读
+## 本地阅读
+
+桌面和 Android 版的「本地速览」按来源整理原文链接，可直接复制或保存。使用「历史记录」中的搜索框，可按日期、类型和正文检索已保存的内容。Android 版还支持系统分享与群机器人推送。
 
 「今日热榜」汇集全部订阅。通过侧栏按平台浏览，或在右上角搜索关键词。点击标题可查看正文和评论。
 
 [![今日热榜与国内外平台侧栏](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
-首次生成简报前，在「偏好设置」中选择模型服务并填写 API Key，测试连接后保存。返回首页，点击「生成简报」。往期简报按时间保存在「历史记录」中，可通过「复制 Markdown」导出全文。
+首次生成简报前，在「偏好设置」中选择模型服务并填写 API Key，测试连接后保存。返回首页，点击「AI 简报」。往期简报按时间保存在「历史记录」中，可通过「复制 Markdown」导出全文。
 
 | 功能 | 入口 |
 | --- | --- |
@@ -129,5 +131,8 @@
 [完整配置](../configuration.md) · [自定义栏目](../profiles.md) · [投递模板](../configuration.md#webhook-notification) · [第三方许可](../../third_party/licenses/)
 
 <!-- whats-new:start -->
+- **[v0.2.0 — 四端安装包与本地速览](../../CHANGELOG.md)**
 - **[v0.1.0 — 五平台热榜与评论采集](../../CHANGELOG.md)**
 <!-- whats-new:end -->
+
+© 2026 [Batch-Li](../../COPYRIGHT.md)

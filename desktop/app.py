@@ -1,4 +1,4 @@
-"""Native bridge. The website only receives static UI assets and example data."""
+"""Native bridge for local reading, model access and delivery."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 import webbrowser
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -27,7 +28,7 @@ from desktop.sources import bounded_items
 from desktop.preferences import ROOT, Notice, Preferences, Settings, data_directory, system_vault
 from src.ai.client import OpenAIClient
 from src.ai.errors import AIProviderUnavailableError
-from src.models import WeChatConfig
+from src.models import ContentItem, WeChatConfig
 from src.orchestrator import NewsRadarOrchestrator
 from src.services.wechat import (
     ILINK_BASE_URL, SESSION_FILE, ILinkClient, WeChatNotifier, WeChatSession,
@@ -71,12 +72,23 @@ class DesktopStorage(StorageManager):
     def load_subscribers(self):
         return [self.recipient] if self.recipient else []
 
-    def history(self):
-        return [
-            {"id": p.name, "time": datetime.fromtimestamp(p.stat().st_mtime).isoformat(timespec="seconds")}
-            for p in sorted(self.summaries_dir.glob("newsradar-*.md"), reverse=True)
-            if p.is_file() and not p.is_symlink()
-        ]
+    def history(self, query=""):
+        query = query.strip().casefold()
+        entries = []
+        for path in sorted(self.summaries_dir.glob("newsradar-*.md"), reverse=True):
+            if path.is_symlink() or not path.is_file():
+                continue
+            title = "本地速览" if path.name.endswith("-quick-zh.md") else "每日简报"
+            try:
+                stamp = datetime.fromtimestamp(path.stat().st_mtime)
+                if query and query not in f"{stamp:%Y-%m-%d} {title}":
+                    if query not in path.read_text(encoding="utf-8").casefold():
+                        continue
+            except (OSError, UnicodeError):
+                continue
+            entries.append({"id": path.name, "time": stamp.isoformat(timespec="seconds"),
+                            "title": f"{stamp.month}月{stamp.day}日 {title}"})
+        return entries
 
     def read_digest(self, name: str):
         if name not in {entry["id"] for entry in self.history()}:
@@ -110,6 +122,39 @@ def chart_row(item):
     }
 
 
+def source_health(config, report):
+    """Report collection status without forwarding URLs, errors or subscriber details."""
+    # The collector preserves the enabled registry order, including empty sources.
+    health = {}
+    for name, outcome in zip(config.sources.enabled_target_counts(), report.outcomes):
+        if not outcome.items:
+            health[name] = {"status": "empty" if outcome.status == "empty" else "missing"}
+            continue
+        first = outcome.items[0]
+        snapshot = first.metadata.get("chart_provider") == "okdata.online"
+        status = "partial" if outcome.status == "partial_failure" else "direct"
+        health[name] = {"status": "snapshot" if snapshot else status}
+        if "trend_rank" in first.metadata:
+            health[name]["time"] = first.published_at.strftime("%m-%d %H:%M") + " 北京时间"
+    return health
+
+
+@dataclass
+class ReadingBatch:
+    items: list[ContentItem]
+    positions: dict
+    health: dict
+    fetched_at: float
+    updated: str
+
+    def view(self):
+        return {
+            "items": [dict(chart_row(item), relative=self.positions.get(item.id)) for item in self.items],
+            "updated": self.updated,
+            "health": self.health,
+        }
+
+
 class Desktop:
     def __init__(self, directory: Path, vault):
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -120,7 +165,7 @@ class Desktop:
         self._task = None
         self._progress = {}
         self._code = ""
-        self._cache = None
+        self._cache: ReadingBatch | None = None
 
     def _connected(self):
         try:
@@ -132,9 +177,15 @@ class Desktop:
     def _state(self):
         settings = self._settings
         prefs = settings.prefs
+        warning = settings.warning
+        try:
+            stored = {k: bool(settings.read(prefs, k)) for k in ("key", "hook", "password", "apify")}
+        except Notice as exc:
+            # A locked credential store must not block local history or public charts.
+            stored = {}
+            warning = str(exc)
         return {
-            "prefs": prefs.model_dump(), "warning": settings.warning,
-            "stored": {k: bool(settings.read(prefs, k)) for k in ("key", "hook", "password", "apify")},
+            "prefs": prefs.model_dump(), "warning": warning, "stored": stored,
             "connected": self._connected(), "history": self._storage.history(),
         }
 
@@ -187,11 +238,19 @@ class Desktop:
             return
         if action == "read":
             return self._storage.read_digest(data["id"])
+        if action == "history":
+            return self._storage.history(str(data.get("query", ""))[:200])
         if not self._busy.acquire(blocking=False):
             raise Notice("正在处理上一项任务。")
         try:
             if action == "state":
                 return self._state()
+            if action == "archive":
+                text = data.get("markdown")
+                if not isinstance(text, str) or not text.startswith("# 本地速览\n") or len(text) > 1_000_000:
+                    raise Notice("速览内容无效，请重新生成。")
+                self._storage.save_daily_summary(datetime.now().date().isoformat(), text, "quick-zh")
+                return self._storage.history()
             if action == "save":
                 if data["prefs"].get("wechat") and not self._connected():
                     raise Notice("请先扫码连接微信。")
@@ -237,33 +296,42 @@ class Desktop:
         else:
             worker = NewsRadarOrchestrator(cfg, self._storage, console=self._console, base_dir=ROOT)
         try:
-            key = (tuple(prefs.sources), prefs.take, prefs.comments)
             self._progress = {"label": "正在读取热榜"}
-            if (not generate or not self._cache or self._cache[0] != key
-                    or time.monotonic() - self._cache[1] > 300):
-                with settings.feed_credentials():
+            # Saving preferences invalidates the batch. Refresh always goes to the sources.
+            if not generate or not self._cache or time.monotonic() - self._cache.fetched_at > 300:
+                self._cache = None
+                with settings.feed_credentials(cfg):
                     report = await worker.collector.fetch(datetime.now(timezone.utc) - timedelta(hours=24))
                 if not report.items:
                     raise Notice("热榜暂时无法连接，请检查网络后刷新。")
                 positions = relative_positions(report.items, self._storage.data_dir / "observations.sqlite3")
                 items = list(bounded_items(report.items, prefs.take))
-                self._cache = (key, time.monotonic(), items, datetime.now().strftime("%H:%M"), positions)
-            items = self._cache[2]
-            result = {"items": [dict(chart_row(item), relative=self._cache[4].get(item.id)) for item in items], "updated": self._cache[3]}
+                health = source_health(cfg, report)
+                if "twitter" in prefs.sources and not cfg.sources.twitter.enabled:
+                    health["twitter"] = {"status": "credentials"}
+                self._cache = ReadingBatch(items, positions, health, time.monotonic(),
+                                           datetime.now().strftime("%m-%d %H:%M"))
+            items = self._cache.items
+            result = self._cache.view()
             if not generate:
                 return result
             self._progress = {"label": f"正在评选 {len(items)} 条热点"}
             merged = worker.merge_cross_source_duplicates([item.model_copy(deep=True) for item in items])
             scored = await worker.analyze_items(merged)
             self._progress = {"label": "正在合并相同话题"}
-            with settings.feed_credentials():
-                selected = (await worker.select_digest_items(scored)).items
+            with settings.feed_credentials(cfg):
+                selection = await worker.select_digest_items(scored)
+                selected = selection.items
             if not selected:
                 raise Notice("本次没有入选条目，可调低评分门槛。")
             self._progress = {"label": f"正在撰写 {len(selected)} 条摘要"}
             enriched = await worker.enrich_items(selected)
             if not enriched.succeeded_count:
                 raise Notice("摘要生成未完成，请检查模型配置。")
+            result["selection"] = (
+                f"采集 {len(items)} · 达标 {selection.threshold_count} · 入选 {len(selected)}"
+                f" · 摘要完成 {enriched.succeeded_count}"
+            )
             self._progress = {"label": "正在保存并推送" if deliver else "正在保存", "publishing": True}
             try:
                 published = await worker.publisher.publish(
@@ -337,6 +405,10 @@ def main(*, smoke=False):
             app = NewsRadarOrchestrator(Preferences().pipeline(), bridge._storage, base_dir=ROOT)
             assert "social-trends" in app.profiles.names
             assert "<strong>ok</strong>" in render_summary("**ok**")
+            saved = bridge.invoke("archive", {"markdown": "# 本地速览\n\n- [NewsRadar](https://github.com/Batch-Li/NewsRadar)"})
+            assert saved["ok"]
+            reopened = bridge.invoke("read", {"id": saved["value"][0]["id"]})
+            assert reopened["ok"] and "NewsRadar" in reopened["value"]["html"]
             assert "pywebviewready" in document()
             assert system_vault() is not None
         return
