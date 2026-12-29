@@ -98,7 +98,15 @@ def mac_installer(tmp: Path, app: Path, target: Path, arch: str) -> Path:
         subprocess.run([mount / app.name / "Contents/MacOS/NewsRadar", "--smoke-test"],
                        check=True, cwd=tmp, timeout=120)
     finally:
-        subprocess.run(["hdiutil", "detach", mount], check=True)
+        # macOS may briefly keep the freshly launched bundle open after it exits.
+        import time
+        for attempt in range(5):
+            result = subprocess.run(["hdiutil", "detach", mount])
+            if result.returncode == 0:
+                break
+            if result.returncode != 16 or attempt == 4:
+                result.check_returncode()
+            time.sleep(1 + attempt)
     shutil.copyfile(tmp / dmg.name, dmg)
     return dmg
 
@@ -130,7 +138,7 @@ def bundle():
             "--hidden-import", "qrcode.image.svg", "--hidden-import", "keyring.backends.null",
             "--exclude-module", "pytest", "--exclude-module", "tkinter",
         ]
-        for asset in ("index.html", "translate.js", *READER_ASSETS):
+        for asset in ("index.html", "translate.js", "search-page.js", *READER_ASSETS):
             flags.extend(["--add-data", f"{UI / asset}:desktop/ui/{Path(asset).parent.as_posix()}"])
         if windows:
             flags.extend(["--hidden-import", "webview.platforms.edgechromium", "--hidden-import", "webview.platforms.winforms",

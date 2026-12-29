@@ -1,6 +1,6 @@
 # NewsRadar · Votre revue de presse quotidienne
 
-[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.1) · [Configuration](../configuration.md)
+[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.2) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **Français**
 
@@ -14,7 +14,9 @@ La vue du jour réunit les articles par événement et présente les titres orig
 
 Créez une revue à partir des articles non lus, à analyser, suivis ou sélectionnés. Modifiez le texte avant l’envoi. L’onglet « 我的 » donne accès à la consommation, au budget quotidien, aux sauvegardes et aux éditions du matin et du soir. Ces éditions locales utilisent les classements publics. Elles sont préparées quand l’application est ouverte sur ordinateur, ou par le planificateur système sur Android.
 
-La vue du jour, les classements et la revue locale affichent de courts extraits des sources. Le suivi porte sur les titres, leurs traductions et les extraits. Sur ordinateur et Android, vous pouvez activer la recherche sur CCTV pour chaque mot-clé. À l’enregistrement et à chaque actualisation, l’application envoie les mots-clés activés à CCTV et ajoute les articles au suivi. Le mode silencieux suspend la recherche du mot-clé. La version web effectue la recherche sur votre appareil.
+La vue du jour, les classements et la revue locale affichent des extraits. Le suivi porte sur les titres, leurs traductions et les extraits.
+
+Sur ordinateur et Android, ouvrez Suivi → Gérer → Modifier. Choisissez Weibo, Zhihu, Bilibili, Douyin, Xiaohongshu ou CCTV pour chaque mot-clé. L’application envoie le mot-clé aux sites sélectionnés à l’enregistrement et à chaque actualisation. Sélectionnez une plateforme pour filtrer les résultats ou vous connecter à sa demande. Le mode silencieux suspend la recherche. La version web effectue la recherche sur votre appareil.
 
 ## Classements publics
 
@@ -43,12 +45,12 @@ L’application conserve 30 jours de relevés locaux et regroupe les publication
 
 | Plateforme | Fichier | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
-| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
-| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
-| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-Android.apk) · [Lien de secours](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.1) | Ouvrez le fichier APK. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
+| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
+| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
+| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Android.apk) · [Lien de secours](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.2) | Ouvrez le fichier APK. |
 
-[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-0.3.1-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
+[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-0.3.2-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
 
 Sur Android, ouvrez **Mon espace → Rechercher une mise à jour** (我的 → 检查更新). L’application vérifie aussi les nouveautés une fois par jour à l’ouverture. Touchez **Télécharger et installer** (下载并安装), autorisez les installations depuis NewsRadar à la première demande, puis confirmez. Vos abonnements, clés et revues restent sur le téléphone.
 
@@ -174,6 +176,7 @@ Vous trouverez l’édition française dans `data/summaries/newsradar-YYYY-MM-DD
 ## Historique
 
 <!-- whats-new:start -->
+- **[v0.3.2 — Recherche sur les plateformes sociales](../../CHANGELOG.md)**
 - **[v0.3.1 — Recherche par mot-clé et extraits](../../CHANGELOG.md)**
 - **[v0.3.0 — Suivi et lecture](../../CHANGELOG.md)**
 - **[v0.2.3 — Nouveautés des classements et téléchargement Android](../../CHANGELOG.md)**

@@ -29,6 +29,7 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://reader.newsradar.invalid/";
     private final ExecutorService tasks = Executors.newSingleThreadExecutor();
+    private final PlatformSearch platformSearch = new PlatformSearch(this);
     private final Network searchNetwork = new Network();
     private final ExecutorService searches = Executors.newFixedThreadPool(2);
     private final ExecutorService updates = Executors.newSingleThreadExecutor();
@@ -165,12 +166,16 @@ public final class MainActivity extends Activity {
             }
             boolean update="checkUpdate".equals(action) || "installUpdate".equals(action);
             boolean automatic="autoTranslate".equals(action);
-            ("searchNews".equals(action)?searches:update?updates:automatic?translations:tasks).execute(() -> {
+            ("searchNews".equals(action)||"openSearch".equals(action)?searches:update?updates:automatic?translations:tasks).execute(() -> {
                 JSONObject result = new JSONObject();
                 try {
                     JSONObject args = new JSONObject(payload);
                     Object value = switch (action) {
-                        case "searchNews" -> NewsSearch.query(searchNetwork,args.getString("keyword"));
+                        case "searchNews","openSearch" -> {
+                            String site=args.optString("site","cctv"),word=args.getString("keyword");
+                            if ("cctv".equals(site)) yield NewsSearch.query(searchNetwork,word);
+                            yield platformSearch.query(searchNetwork,site,word,"openSearch".equals(action));
+                        }
                         case "readerLoad" -> files.load();
                         case "readerSave" -> { files.save(args); yield true; }
                         case "deliver" -> {
@@ -298,6 +303,7 @@ public final class MainActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        platformSearch.close();
         searches.shutdownNow();
         searchNetwork.cancel();
         tasks.shutdownNow();

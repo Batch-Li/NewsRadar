@@ -4,6 +4,13 @@
   'use strict';
   const platforms=new Set(['weibo','zhihu','bilibili','douyin','xiaohongshu','twitter','reddit',
     'github','hackernews','rss','telegram','bluesky','mastodon','google_news','gdelt','cctv']);
+  const searchSites=Object.freeze(['weibo','zhihu','bilibili','douyin','xiaohongshu','cctv']);
+  window.newsSearchSites=searchSites;
+  function permissions(sites){
+    // v0.3.1 granted CCTV access only. Never infer consent for a new provider.
+    const selected=sites===true?['cctv']:searchSites.filter(id=>Array.isArray(sites)&&sites.includes(id));
+    return selected.length?{sites:selected}:{};
+  }
   const statuses=new Set(['direct','snapshot','cached','published','delayed','partial']);
   const MAX_RECORDS=1600, MAX_BOOKMARKS=200, MAX_VERSIONS=8, MAX_BYTES=1900000;
   const clean=(s,n=500)=>typeof s==='string'?s.replace(/\s+/g,' ').trim().slice(0,n):'';
@@ -114,7 +121,7 @@
   window.newsLibrary=(saved={},onChange=()=>{})=>{
     const follows=new Map(),rules=new Map(),records=new Map(),byKey=new Map();
     let current=new Map(),prefs={},seq=0;
-    const terms=()=>[...follows.values()].map(row=>({...row}));
+    const terms=()=>[...follows.values()].map(row=>({...row,...permissions(row.sites)}));
     const filters=()=>[...rules.values()].map(row=>({...row}));
     function remember(row){
       records.set(row.id,row);
@@ -130,7 +137,7 @@
       if(Number.isSafeInteger(saved.seq)&&saved.seq>=0&&saved.seq<1e12)seq=saved.seq;
       for(const term of Array.isArray(saved.follows)?saved.follows.slice(0,100):[]){
         const keyword=clean(term?.keyword,64);
-        if(keyword)follows.set(fold(keyword),{keyword,category:clean(term.category,32),muted:term.muted===true,...(term.active===true?{active:true}:{})});
+        if(keyword)follows.set(fold(keyword),{keyword,category:clean(term.category,32),muted:term.muted===true,...permissions(term.sites===undefined?term.active===true:term.sites)});
       }
       for(const rule of Array.isArray(saved.rules)?saved.rules.slice(0,100):[]){
         const keyword=clean(rule?.keyword,64);
@@ -148,7 +155,7 @@
         const history=shared&&Array.isArray(item.history)?item.history.slice(0,MAX_VERSIONS)
           .map(validVersion).filter(old=>old&&old.updatedAt>=item.firstSeen&&old.updatedAt<=v.updatedAt).sort(descending):[];
         const row={...v,key,id:item.id,platform:item.platform,url:item.url,firstSeen:item.firstSeen,public:shared,
-          analyzed:item.analyzed===true,read:item.read===true,saved:favorite,split:item.split===true,history};
+          remote:!shared&&searchSites.includes(item.platform),analyzed:item.analyzed===true,read:item.read===true,saved:favorite,split:item.split===true,history};
         if(!shared)row.bookmark={...v,url:row.url};
         remember(row);
         seq=Math.max(seq,parseInt(item.id.slice(1),36));
@@ -160,7 +167,7 @@
       let blocked=false,reduced=false;
       const keywords=[];
       for(const [key,term] of follows){
-        if(row.platform==='cctv'&&(!term.active||term.muted))continue;
+        if(row.remote&&(term.muted||!term.sites?.includes(row.platform)||row.matched&&!row.matched.has(key)))continue;
         if(matches(text,key))keywords.push(term.keyword);
       }
       for(const [key,rule] of rules)if(matches(text,key)){
@@ -206,23 +213,25 @@
       current=new Map();
       let dirty=false;
       for(const item of batch.items||[]){
-        if(!item||!clean(item.title)||(prefs.sources&&!prefs.sources.includes(item.platform)))continue;
-        const shared=publicChart(item.platform,prefs);
+        if(!item||!clean(item.title))continue;
+        const remote=item.platform==='cctv'||(item.remote===true&&searchSites.includes(item.platform));
+        if(!remote&&prefs.sources&&!prefs.sources.includes(item.platform))continue;
+        const shared=!remote&&publicChart(item.platform,prefs);
         const key=identity(item,shared);
         if(!key)continue;
         let row=byKey.get(key);
         if(row&&current.has(row.id))continue;
-        const raw=batch.health?.[item.platform]?.status;
+        const raw=remote?(item.stale?'cached':'direct'):batch.health?.[item.platform]?.status;
         const status=statuses.has(raw)?raw:'cached';
         const title=clean(item.title);
         const summary=excerpt(title,item.detail);
-        const translated=item.platform==='cctv'?'':clean(translate?.(item.title));
+        const translated=remote?'':clean(translate?.(item.title));
         const position=rank(item.rank);
         const direct=status==='direct';
         const observed=Number(item.timestamp)*1000;
         if(!row){
-          const at=(!direct||item.platform==='cctv')&&validTime(observed)&&observed>0&&observed<now?observed:now;
-          row={key,id:'l'+(++seq).toString(36),public:shared,platform:item.platform,url:item.url,
+          const at=(!direct||remote)&&validTime(observed)&&observed>0&&observed<now?observed:now;
+          row={key,id:'l'+(++seq).toString(36),public:shared,remote,platform:item.platform,url:item.url,
             title,excerpt:summary,translated,rank:position,status,firstSeen:at,updatedAt:at,read:!direct,saved:false,split:false,history:[]};
           remember(row);
           dirty||=shared;
@@ -246,17 +255,18 @@
             if(direct&&now>=row.updatedAt&&row.rank!==position){row.rank=position;dirty||=shared;}
           }
         }
+        if(remote)row.matched=item.matched?new Set(item.matched.map(normalWord)):null;
         current.set(row.id,{status,rank:position});
       }
       for(const row of records.values()){
-        if(row.platform==='cctv'&&!row.saved&&!current.has(row.id)){
+        if(row.remote&&!row.saved&&!current.has(row.id)){
           records.delete(row.id);
           byKey.delete(row.key);
         }
       }
       if(records.size>MAX_RECORDS){
         // A broad search must not evict the public reading history.
-        for(const row of ordered().filter(row=>row.public||row.saved||row.platform!=='cctv').slice(MAX_RECORDS)){
+        for(const row of ordered().filter(row=>row.public||row.saved||!row.remote).slice(MAX_RECORDS)){
           if(current.has(row.id)||row.saved)continue;
           records.delete(row.id);
           byKey.delete(row.key);
@@ -268,7 +278,7 @@
 
     function present(row){
       return {id:row.id,platform:row.platform,url:row.url,firstSeen:row.firstSeen,read:row.read,saved:row.saved,
-        analyzed:!!row.analyzed,split:row.split,public:row.public,current:current.has(row.id),...version(row),...current.get(row.id),...flags(row)};
+        analyzed:!!row.analyzed,split:row.split,public:row.public,remote:row.remote,current:current.has(row.id),...version(row),...current.get(row.id),...flags(row)};
     }
     function timeline(rows){
       return rows.flatMap(row=>[present(row),...row.history.map(v=>({
@@ -277,7 +287,7 @@
       }))]).sort(descending);
     }
     function meta(item){
-      const row=typeof item==='string'?records.get(item):byKey.get(identity(item,publicChart(item?.platform,prefs)));
+      const row=typeof item==='string'?records.get(item):byKey.get(identity(item,!item?.remote&&publicChart(item?.platform,prefs)));
       if(row)return present(row);
       return {id:'',read:false,saved:false,split:false,...flags({title:clean(item?.title),translated:clean(item?.translated)})};
     }
@@ -290,7 +300,7 @@
       const rows=[];
       for(const row of records.values()){
         if((active&&!current.has(row.id))||(source&&row.platform!==source))continue;
-        if(row.platform==='cctv'&&view!=='saved'&&(view!=='following'||!current.has(row.id)))continue;
+        if(row.remote&&view!=='saved'&&(view!=='following'||!current.has(row.id)))continue;
         if(view==='saved'&&!row.saved)continue;
         if(view==='unread'&&row.read)continue;
         const {keywords,blocked}=flags(row);
@@ -315,7 +325,7 @@
       const termsByKey=new Map(terms().map(term=>[term.keyword,{...term,count:0,unread:0}]));
       for(const row of records.values()){
         const {keywords,blocked}=flags(row);
-        if(blocked||row.platform==='cctv'&&!current.has(row.id))continue;
+        if(blocked||row.remote&&!current.has(row.id))continue;
         for(const word of keywords){
           const term=termsByKey.get(word);
           term.count++;
@@ -324,11 +334,11 @@
       }
       return [...termsByKey.values()];
     }
-    function follow(value,category='',active=false){
+    function follow(value,category='',sites=[]){
       const keyword=clean(value,64),key=fold(keyword);
       if(!key)return false;
       if(!follows.has(key)&&follows.size>=100)throw new Error('最多关注 100 个关键词');
-      follows.set(key,{keyword,category:clean(category,32),muted:follows.get(key)?.muted||false,...(active===true?{active:true}:{})});
+      follows.set(key,{keyword,category:clean(category,32),muted:follows.get(key)?.muted||false,...permissions(sites)});
       persist();
       return true;
     }
@@ -374,7 +384,8 @@
       if(dirty)persist();
       return changed;
     }
-    return {ingest,list,get,meta,export:backup,active:()=>terms().filter(t=>t.active&&!t.muted).map(t=>t.keyword),follow,unfollow,mute,follows:subscriptions,rule,rules:filters,
+    return {ingest,list,get,meta,export:backup,active:()=>terms().filter(t=>t.sites&&!t.muted).map(t=>t.keyword),
+      searches:()=>terms().filter(t=>!t.muted).flatMap(t=>(t.sites||[]).map(site=>({site,keyword:t.keyword}))),follow,unfollow,mute,follows:subscriptions,rule,rules:filters,
       markAnalyzed:ids=>set(ids,'analyzed',true),markRead:(id,value=true)=>set(id,'read',value),favorite:(id,value=true)=>set(id,'saved',value),
       split:(id,value=true)=>set(id,'split',value)};
   };

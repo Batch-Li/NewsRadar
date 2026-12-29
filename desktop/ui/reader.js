@@ -31,61 +31,133 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     }
     writing=writing.then(()=>api('readerSave',data)).catch(()=>notify('阅读记录保存失败'));
   }
-  // Search results stay outside the chart, model and translation queues.
-  const reports=new Map(),failed=new Set(),pending=new Map();
+  // A job belongs to one explicitly enabled (keyword, site) pair.
+  const jobs=new Map(),sites=window.newsSearchSites;
+  const keyOf=({keyword,site})=>JSON.stringify([keyword,site]);
+  const siteLabel=site=>site==='cctv'?'央视网':brands[site];
+  const needsAction=['login','verify','restricted','timeout','failed'];
+  const statusText={login:'需登录',verify:'需验证',restricted:'访问受限',timeout:'连接超时',failed:'未更新'};
+  const paths={
+    weibo:/^(?:(?:www\.)?weibo\.com\/(?:detail\/\d+|\d+\/[a-zA-Z0-9]+)|m\.weibo\.cn\/(?:detail|status)\/[a-zA-Z0-9]+)$/,
+    zhihu:/^(?:www\.zhihu\.com\/question\/\d+(?:\/answer\/\d+)?|zhuanlan\.zhihu\.com\/p\/\d+)$/,
+    bilibili:/^(?:www\.)?bilibili\.com\/video\/BV[a-zA-Z0-9]+$/,
+    douyin:/^www\.douyin\.com\/(?:video|note)\/\d+$/,
+    xiaohongshu:/^www\.xiaohongshu\.com\/(?:explore|search_result)\/[a-fA-F0-9]{24}$/,
+    cctv:/^[a-zA-Z0-9.-]+\.cctv\.com\/[\w/-]+\.shtml$/
+  };
+  function articles(site,rows){
+    const result=new Map();
+    for(const row of rows.slice(0,30)){
+      if(typeof row?.title!=='string'||!row.title.trim()||typeof row.url!=='string')continue;
+      let link;
+      try{link=new URL(row.url);}catch{continue;}
+      const path=link.hostname+link.pathname.replace(/\/$/,'');
+      if(link.protocol!=='https:'||link.port||link.username||link.password||!paths[site].test(path))continue;
+      // Signed note links and tracking parameters stay in the platform web view.
+      const url='https://'+path.replace('xiaohongshu.com/search_result/','xiaohongshu.com/explore/');
+      if(result.has(url))continue;
+      const timestamp=site==='cctv'?Date.parse((row.published||'').replace(' ','T')+'+08:00')/1000:0;
+      result.set(url,{platform:site,remote:true,url,title:row.title.slice(0,500),detail:row.detail,timestamp});
+      if(result.size>=10)break;
+    }
+    if(rows.length&&!result.size)throw new Error('搜索结果格式已变化');
+    return [...result.values()];
+  }
   function searchRows(){
     const unique=new Map();
-    for(const word of lib.active())for(const row of reports.get(word)||[]){
-      if(!unique.has(row.url))unique.set(row.url,row);
+    for(const job of jobs.values())for(const row of job.rows){
+      let item=unique.get(row.url);
+      if(!item){
+        item={...row,matched:[],stale:true};
+        unique.set(row.url,item);
+      }
+      item.matched.push(job.keyword);
+      if(job.status==='ok')item.stale=false;
     }
     return [...unique.values()];
   }
+  let searchSite='',running=0;
+  const shownJobs=()=>[...jobs.values()].filter(job=>!keyword||job.keyword===keyword);
   function searchStatus(terms,list){
-    const words=terms.filter(t=>t.active&&!t.muted&&(!keyword||keyword===t.keyword)).map(t=>t.keyword);
-    if(web||!words.length)return '';
-    const busy=words.some(w=>pending.has(w));
-    const misses=words.filter(w=>failed.has(w)).length;
-    const message=busy?'正在检索公开新闻':misses?misses+' 个关键词未更新':'公开新闻 · '+list.filter(g=>g.items.some(i=>i.platform==='cctv')).length+' 个事件';
-    return `<div class="searchStatus" role="status">${icon('search',15)}${message}<span class="spacer"></span>${busy?'':btn('lookup',misses?'重试':'重新检索')}</div>`;
+    if(web)return '';
+    const words=new Set(terms.map(t=>t.keyword));
+    const visible=shownJobs().filter(job=>words.has(job.keyword));
+    if(!visible.length)return '';
+    const lines=[];
+    for(const site of sites){
+      const group=visible.filter(job=>job.site===site);
+      if(!group.length)continue;
+      const issue=group.find(job=>needsAction.includes(job.status));
+      const busy=group.some(job=>job.pending);
+      const count=list.filter(g=>g.items.some(i=>i.remote&&i.platform===site)).length;
+      const caption=busy?'检索中':issue?statusText[issue.status]:count+' 条';
+      const action=issue&&!busy?(site==='cctv'?btn('retrySite','重试',site):
+        btn('openSite',issue.status==='login'?'登录':issue.status==='verify'?'验证':'打开',site)):'';
+      lines.push(`<div><button class="resultSource" data-reader="site" data-value="${site}" aria-pressed="${site===searchSite}">${badge(site)}${siteLabel(site)}<small>${caption}</small></button>${action}</div>`);
+    }
+    return `<div class="searchStatus">站内检索<span class="spacer"></span>${btn('lookup','重新检索')}</div>
+      <section class="resultSites" aria-label="站内检索">${lines.join('')}</section>`;
   }
-  function search(only){
+  function search(only='',target=''){
     if(web)return;
-    const words=new Set(lib.active());
-    for(const map of [reports,pending,failed])for(const w of map.keys())if(!words.has(w))map.delete(w);
-    for(const w of words)if((!only||only===w)&&!pending.has(w))pending.set(w,{started:false});
+    const enabled=new Map(lib.searches().map(pair=>[keyOf(pair),pair]));
+    for(const id of jobs.keys())if(!enabled.has(id))jobs.delete(id);
+    for(const [id,pair] of enabled){
+      if((only&&pair.keyword!==only)||(target&&pair.site!==target))continue;
+      const old=jobs.get(id);
+      if(!old?.pending)jobs.set(id,{...pair,id,rows:old?.rows||[],pending:true,status:old?.status});
+    }
     if(only)ingest();
     run();
   }
-  let running=0;
   async function run(){
-    const job=[...pending].find(([,token])=>!token.started);
-    if(!job||running>=2)return;
-    const [word,token]=job;
-    token.started=true;
+    if(running>=2)return;
+    const busy=new Set([...jobs.values()].filter(j=>j.started&&j.pending).map(j=>j.site));
+    const job=[...jobs.values()].find(j=>j.pending&&!j.started&&!busy.has(j.site));
+    if(!job)return;
+    const {id,site,keyword:word}=job;
+    job.started=true;
     running++;
     run();
     try{
-      const rows=await api('searchNews',{keyword:word});
-      if(pending.get(word)!==token)return;
-      reports.set(word,rows.slice(0,10).map(row=>({
-        platform:'cctv',url:row.url,title:row.title,detail:row.detail,
-        timestamp:Date.parse(row.published.replace(' ','T')+'+08:00')/1000
-      })));
-      failed.delete(word);
-    }catch{
-      if(pending.get(word)===token)failed.add(word);
-    }finally{
+      const result=await api('searchNews',{keyword:word,site});
+      if(jobs.get(id)!==job)return;
+      const data=site==='cctv'?{items:result,status:'ok',query:word}:result;
+      if(data.status==='empty'){job.rows=[];job.status='ok';}
+      else if(data.status==='ok'&&data.query===word&&Array.isArray(data.items)){
+        job.rows=articles(site,data.items);
+        job.status='ok';
+      }else job.status=needsAction.includes(data.status)?data.status:'failed';
+    }catch{job.status='failed';}
+    finally{
       running--;
-      if(pending.get(word)===token){
-        pending.delete(word);
+      if(jobs.get(id)===job){
+        job.pending=false;
+        if(['login','verify','restricted'].includes(job.status)){
+          for(const other of jobs.values())if(other.site===site&&other.pending&&!other.started){
+            other.pending=false;other.status=job.status;
+          }
+        }
         ingest();
         if(s.page==='following'&&!s.busy&&!$('#modal').childElementCount)redraw();
       }
       run();
     }
   }
+  async function openSite(site,button){
+    const job=shownJobs().find(j=>j.site===site&&needsAction.includes(j.status));
+    if(!job||web||site==='cctv')return;
+    button.disabled=true;
+    try{
+      const reply=await api('openSearch',{site,keyword:job.keyword});
+      if(jobs.get(job.id)!==job)return;
+      if(reply?.status==='retry')search('',site);
+      else if(reply?.status!=='cancelled')notify('请稍后重新检索');
+      if(s.page==='following'&&!s.busy&&!$('#modal').childElementCount)redraw();
+    }finally{button.disabled=false;}
+  }
   function init(data){
-    reports.clear();pending.clear();failed.clear();
+    jobs.clear();searchSite='';
     if(web&&!window.previewApi)try{data=JSON.parse(localStorage.getItem('newsradar.library.v1'));}catch{}
     lib=window.newsLibrary(data||{},save);
     ingest();
@@ -93,17 +165,14 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
   function ingest(){
     if(!lib)return;
     const extra=web?[]:searchRows();
-    if(extra.length){
-      lib.ingest({items:[...s.items,...extra],health:{...s.health,cctv:{status:'direct'}}},
-        {...s.prefs,sources:[...s.prefs.sources,'cctv']},translate);
-    }else lib.ingest(s,s.prefs,translate);
+    lib.ingest(extra.length?{...s,items:[...s.items,...extra]}:s,s.prefs,translate);
     const live=new Set(s.items.map(i=>lib.meta(i).id));
     selected=new Set([...selected].filter(id=>live.has(id)));
   }
   function row(g){
     const platforms=[...new Set(g.items.map(name))];
     const source=platforms.slice(0,2).join('、')+(platforms.length>2?' 等':'');
-    const status=g.status!=='direct'?healthLabels[g.status]:platforms.length===1&&g.rank?'第 '+g.rank+' 名':'';
+    const status=g.remote?(g.status==='cached'?'上次检索':'站内检索'):g.status!=='direct'?healthLabels[g.status]:platforms.length===1&&g.rank?'第 '+g.rank+' 名':'';
     const label=[source,status,time(g)].filter(Boolean).join(' · ');
     const note=[...g.keywords,g.timeline.length>1?g.timeline.length+' 条记录':'',g.reduced?'减少推荐':''].filter(Boolean).join(' · ');
     const checked=selected.has(g.id);
@@ -113,7 +182,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
       <button class="star" aria-label="${picking?'选择':g.saved?'取消收藏':'收藏'}" aria-pressed="${picking?checked:g.saved}" data-reader="${picking?'choose':'star'}" data-value="${g.id}">${icon(picking?(checked?'check':'plus'):'star',20)}</button></div>`;
   }
   function rows(list,none){
-    const key=[s.page,keyword,category,filter].join('|');
+    const key=[s.page,keyword,category,searchSite,filter].join('|');
     if(viewKey!==key){viewKey=key;pageSize=35;}
     if(lastPage!==s.page){picking=false;selected.clear();lastPage=s.page;}
     shown=list.slice(0,pageSize);
@@ -148,13 +217,14 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     const follows=lib.follows();
     const cats=[...new Set(follows.map(f=>f.category).filter(Boolean))];
     const terms=follows.filter(f=>!category||f.category===category);
-    const list=lib.list({keyword,category});
+    const matches=lib.list({keyword,category});
+    const list=searchSite?matches.filter(g=>g.items.some(i=>i.remote&&i.platform===searchSite)):matches;
     return `<div class="pagehead"><h1>关注</h1><div><button class="text" data-act="refresh" aria-label="刷新关注">${icon('refresh',18)}</button>${btn('manage','管理')}</div></div>
       ${cats.length?'<div class="readerTools">'+['',...cats].map(c=>chip('cat',c||'全部分组',c,category===c)).join('')+'</div>':''}
       <div class="readerTools">${btn('follow','＋ 关注')}${chip('term','全部','',!keyword)}${terms.map(f=>chip('term',f.keyword+(f.muted?' · 静音':f.unread?' · '+f.unread:''),f.keyword,keyword===f.keyword)).join('')}</div>
-      ${searchStatus(terms,list)}
-      <div class="readerHeading"><h2>${esc(keyword||category||'关注动态')}</h2>${list.some(i=>!i.read)?btn('markPage','本页已读'):''}</div>
-      ${rows(list,empty(follows.length?'暂无新动态':'关注关键词','按人物、产品或话题追踪后续报道。',btn('follow','添加关注','','primary')))}`;
+      ${searchStatus(terms,matches)}
+      <div class="readerHeading"><h2>${esc(searchSite?siteLabel(searchSite):keyword||category||'关注动态')}</h2>${list.some(i=>!i.read)?btn('markPage','本页已读'):''}</div>
+      ${rows(list,searchSite?empty('暂无匹配','选择其他平台或返回全部动态。',btn('site','全部动态')):empty(follows.length?'暂无新动态':'关注关键词','按人物、产品或话题追踪后续报道。',btn('follow','添加关注','','primary')))}`;
   }
   function saved(){
     return `<div class="pagehead"><h1>收藏</h1><button class="text" data-nav="${web?'overview':'me'}">${web?'返回今日':'返回我的'}</button></div>`+
@@ -199,7 +269,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
   }
   function manage(){
     sheet('关注与过滤',`<div class="storyActions">${btn('follow','添加关注','','secondary')}${btn('rule','添加过滤词','','secondary')}</div>
-      <div class="compactList">${lib.follows().map(f=>`<div><span>${esc(f.keyword)}<small>${esc([f.category,!web&&f.active?(f.muted?'检索暂停':'主动检索'):''].filter(Boolean).join(' · '))}</small></span>
+      <div class="compactList">${lib.follows().map(f=>`<div><span>${esc(f.keyword)}<small>${esc([f.category,!web&&f.sites?(f.muted?'检索暂停':f.sites.map(siteLabel).join('、')):''].filter(Boolean).join(' · '))}</small></span>
       ${btn('edit','编辑',f.keyword)}${btn('mute',f.muted?'取消静音':'静音',f.keyword)}${btn('unfollow','取消关注',f.keyword)}</div>`).join('')}
       ${lib.rules().map(f=>`<div><span>${esc(f.keyword)} · ${f.mode==='block'?'屏蔽':'减少推荐'}</span>${btn('off','恢复',f.keyword)}</div>`).join('')}</div>`);
   }
@@ -260,8 +330,9 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     switch(a){
       case 'more':pageSize+=35;redraw();return;
       case 'filter':filter=v;picking=false;selected.clear();break;
-      case 'cat':category=v;keyword='';break;
-      case 'term':keyword=v;break;
+      case 'cat':category=v;keyword=searchSite='';break;
+      case 'term':keyword=v;searchSite='';break;
+      case 'site':searchSite=searchSite===v?'':v;pageSize=35;break;
       case 'event':event(v);return;
       case 'pick':picking=!picking;selected.clear();redraw();return;
       case 'choose':if(selected.has(v))selected.delete(v);else selected.add(v);redraw();return;
@@ -278,13 +349,17 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
       case 'read':lib.markRead(v,!item.read);redraw();return;
       case 'split':lib.split(v,!item.split);redraw();return;
       case 'lookup':search(keyword);redraw();return;
+      case 'retrySite':search(keyword,v);redraw();return;
+      case 'openSite':await openSite(v,el);return;
       case 'manage':manage();return;
       case 'follow':case 'edit':case 'rule':{
         const rule=a==='rule';
         editing=a==='edit'?v:'';
         const term=lib.follows().find(f=>f.keyword===editing);
         const cat=term?.category??category;
-        const active=web?'':`<label class="searchChoice"><span>主动检索公开新闻<small>开启后，每次刷新将此关键词发送至央视网搜索。静音时暂停。</small></span><input type="checkbox" id="activeNews" ${term?.active?'checked':''}></label>`;
+        const active=web?'':`<fieldset class="searchOptions"><legend>主动检索</legend>
+          <div>${sites.map(site=>`<label>${badge(site)}<span>${siteLabel(site)}</span><input type="checkbox" data-search-site="${site}" ${term?.sites?.includes(site)?'checked':''}>${icon('check',14)}</label>`).join('')}</div>
+          <small>保存和刷新时，仅向勾选的平台发送关键词。留空只在本机匹配，静音后暂停检索。</small></fieldset>`;
         sheet(rule?'过滤内容':editing?'编辑关注':'添加关注',`${item?'<p>'+esc(title(item))+'</p>':''}
           ${editing?'<h3>'+esc(editing)+'</h3>':input('keyword','关键词')}
           ${rule?'<div class="storyActions">'+btn('reduce','减少推荐','','secondary')+btn('block','屏蔽','','secondary')+'</div>':
@@ -295,18 +370,18 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
         const word=editing||$('#keyword').value.trim();
         if(!word)return notify('请填写关键词');
         if(a==='add'){
-          const active=!web&&$('#activeNews').checked;
-          lib.follow(word,$('#category').value.trim(),active);
+          const selected=web?[]:sites.filter(site=>$(`[data-search-site="${site}"]`)?.checked);
+          lib.follow(word,$('#category').value.trim(),selected);
           search(word.replace(/\s+/g,' '));
         }else lib.rule(word,a);
-        category=keyword='';
+        category=keyword=searchSite='';
         redraw();notify(a==='add'?'已保存关注':'已应用过滤规则');return;
       }
       case 'mute':case 'off':case 'unfollow':
         if(a==='mute')lib.mute(v,!lib.follows().find(f=>f.keyword===v).muted);
         else if(a==='unfollow')lib.unfollow(v);else lib.rule(v,'off');
         if(a!=='off')search(v);
-        category=keyword='';redraw();manage();return;
+        category=keyword=searchSite='';redraw();manage();return;
       case 'health':
         sheet('来源状态',`${sourceStatus()||'<p>等待读取榜单</p>'}<button class="primary" data-act="refresh">刷新榜单</button>`);
         if($('.drawer details'))$('.drawer details').open=true;

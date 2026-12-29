@@ -121,6 +121,21 @@ public class BackgroundReaderTest {
         assertTrue(parse(data).has("library"));
     }
 
+    @Test public void onlyEnabledPlatformsAndCanonicalVideosAreAccepted() throws Exception {
+        assertTrue(PlatformSearch.address("weibo","A & B").endsWith("q=A%20%26%20B"));
+        assertThrows(IllegalArgumentException.class,()->PlatformSearch.address("unknown","新闻"));
+        String card="<a href='//www.bilibili.com/video/BV123/?p=3'><h3>航天</h3></a>";
+        JSONArray rows=PlatformSearch.videos(card+card+card.replace("www.bilibili.com","invalid.example"));
+        assertEquals(1,rows.length());
+        assertEquals("https://www.bilibili.com/video/BV123",rows.getJSONObject(0).getString("url"));
+        JSONObject data=backup();
+        JSONArray sites=new JSONArray().put("weibo").put("zhihu");
+        data.getJSONObject("library").getJSONArray("follows").put(new JSONObject().put("keyword","航天").put("sites",sites));
+        assertTrue(parse(data).has("library"));
+        sites.put("other");
+        assertThrows(Exception.class,()->parse(data));
+    }
+
     private static JSONObject backup() throws Exception {
         return new JSONObject().put("format","NewsRadar-1")
                 .put("library",new JSONObject().put("version",1).put("items",new JSONArray())

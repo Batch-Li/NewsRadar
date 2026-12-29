@@ -104,7 +104,12 @@ final class ReaderFiles {
                     fields(row,"keyword","mode");
                     require(text(row,"mode",6).matches("block|reduce"));
                 } else {
-                    fields(row,"keyword","category","muted","active");
+                    fields(row,"keyword","category","muted","active","sites");
+                    if (row.has("sites")) {
+                        JSONArray selected=array(row,"sites",6);
+                        for (int j=0;j<selected.length();j++)
+                            require(selected.getString(j).matches("weibo|zhihu|bilibili|douyin|xiaohongshu|cctv"));
+                    }
                     if (row.has("active")) require(row.opt("active") instanceof Boolean);
                     if (row.has("category")) text(row,"category",32);
                     if (row.has("muted")) require(row.opt("muted") instanceof Boolean);
@@ -271,7 +276,10 @@ final class ReaderFiles {
                 store.restorePreferences(data.getJSONObject("preferences"));
                 JSONObject restored=data.getJSONObject("library");
                 JSONArray follows=restored.getJSONArray("follows");
-                for (int i=0;i<follows.length();i++) follows.getJSONObject(i).remove("active");
+                for (int i=0;i<follows.length();i++) {
+                    follows.getJSONObject(i).remove("active");
+                    follows.getJSONObject(i).remove("sites");
+                }
                 save(restored);
             } catch (Exception failure) {
                 // Only remove files that this failed transaction created.

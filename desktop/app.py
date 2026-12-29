@@ -27,6 +27,7 @@ from rich.console import Console
 
 from desktop import reader_files
 from desktop.news_search import search_news
+from desktop.platform_search import PlatformSearch
 from src.scrapers.excerpts import story_text
 from desktop.schedule import Schedule
 from desktop.usage import Usage
@@ -209,6 +210,7 @@ class Desktop:
         self._usage = Usage(directory)
         self._storage = DesktopStorage(str(directory))
         self._console = Console(file=io.StringIO(), color_system=None)
+        self._search = PlatformSearch()
         self._busy = threading.Lock()
         self._task = None
         self._progress = {}
@@ -262,8 +264,11 @@ class Desktop:
     def _dispatch(self, action, data):
         if action == "usage":
             return self._usage.summary()
-        if action == "searchNews":
-            return search_news(data.get("keyword"))
+        if action in ("searchNews", "openSearch"):
+            site = data.get("site", "cctv")
+            if site == "cctv" and action == "searchNews":
+                return search_news(data.get("keyword"))
+            return self._search.query(site, data.get("keyword"), interactive=action == "openSearch")
         if action == "readerLoad":
             return reader_files.load(self._storage)
         if action == "readerSave":
@@ -573,4 +578,6 @@ def main(*, smoke=False):
                         lambda message: window.evaluate_js(f"(window.newsNotice || (x=>window.pendingNotice=x))({json.dumps(message)})"))
     window.events.loaded += schedule.start
     window.events.closed += schedule.stop
-    webview.start(gui="edgechromium" if sys.platform == "win32" else "cocoa")
+    window.events.closed += bridge._search.stopped.set
+    webview.start(gui="edgechromium" if sys.platform == "win32" else "cocoa",
+                  private_mode=False, storage_path=str(data_directory() / "Browser"))

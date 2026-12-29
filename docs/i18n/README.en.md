@@ -1,6 +1,6 @@
 # NewsRadar · A personal news digest
 
-[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.1) · [Configuration](../configuration.md)
+[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.2) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · **English** · [日本語](README.ja.md) · [Français](README.fr.md)
 
@@ -14,7 +14,9 @@ Today groups related reports and shows their original headlines, translations an
 
 Build a digest from unread, unprocessed, followed or selected stories. Edit the message before sending. The Me tab includes daily spending limits, usage, backups and scheduled local editions. Morning and evening editions use public charts while the desktop app is open or through the Android system scheduler.
 
-Today, charts and local overviews show short excerpts from each source. Followed words match headlines, translations and excerpts on your device. On desktop and Android, you can enable CCTV News search for individual keywords. Saving or refreshing sends each enabled keyword to CCTV and adds matching reports to Following. Muting a keyword pauses its searches. The web reader matches locally.
+Today, charts and local overviews show excerpts from each source. Followed words match headlines, translations and excerpts on your device.
+
+On desktop and Android, open Following → Manage → Edit and choose Weibo, Zhihu, Bilibili, Douyin, Xiaohongshu or CCTV for each keyword. Saving or refreshing sends the keyword to the selected sites. Select a site to filter results or sign in when prompted. Muting pauses the search. The web reader matches locally.
 
 ## Public charts
 
@@ -41,12 +43,12 @@ For public charts, NewsRadar uses the first 50 positions or the full chart if sh
 
 | Platform | File | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
-| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
-| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
-| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-Android.apk) · [Alternate APK](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.1) | Open the APK to install. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
+| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
+| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
+| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-Android.apk) · [Alternate APK](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.2) | Open the APK to install. |
 
-[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/NewsRadar-0.3.1-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.1/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
+[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/NewsRadar-0.3.2-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.2/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
 
 On Android, open **Me → Check for updates** (我的 → 检查更新). The app also checks once a day when opened. Tap **Download and install** (下载并安装), allow installs from NewsRadar when prompted, then confirm the update. Your subscriptions, keys and saved digests stay on the device.
 
@@ -172,6 +174,7 @@ The English edition is saved to `data/summaries/newsradar-YYYY-MM-DD-en.md`. Run
 ## Changelog
 
 <!-- whats-new:start -->
+- **[v0.3.2 — Search across social platforms](../../CHANGELOG.md)**
 - **[v0.3.1 — Keyword search and excerpts](../../CHANGELOG.md)**
 - **[v0.3.0 — Following and reading](../../CHANGELOG.md)**
 - **[v0.2.3 — New entries and Android update downloads](../../CHANGELOG.md)**

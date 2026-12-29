@@ -264,7 +264,7 @@ test('Only enabled words leave the device and a late result cannot re-enable a m
   const calls=[];
   let resolve;
   const s={items:[],prefs:{sources:[]},health:{},page:'overview'};
-  vm.runInNewContext(fs.readFileSync('desktop/ui/reader.js','utf8'),{window});
+  vm.runInNewContext(fs.readFileSync('desktop/ui/reader.js','utf8'),{window,URL});
   const api=(_,data)=>{calls.push(data.keyword);return new Promise(done=>{resolve=done;});};
   const data={version:1,follows:[{keyword:'公开',active:true},{keyword:'静音',active:true,muted:true},{keyword:'本地'}]};
   const web=window.newsReader({state:s,web:true,api});
@@ -279,4 +279,54 @@ test('Only enabled words leave the device and a late result cannot re-enable a m
   await new Promise(r=>setImmediate(r));
   reader.search();
   assert.deepEqual(calls,['公开']);
+});
+
+test('Search scopes migrate CCTV only, stay independent per word, and do not widen the chart',()=>{
+  const lib=library({version:1,follows:[{keyword:'航天',active:true},{keyword:'科技'}]});
+  assert.deepEqual([...lib.searches()].map(j=>j.site),['cctv']);
+  lib.follow('航天','科学',['weibo','bilibili','weibo','invalid']);
+  lib.follow('科技','科学',['zhihu']);
+  const restored=library(lib.export());
+  assert.deepEqual([...restored.searches()].map(j=>j.site),['weibo','bilibili','zhihu']);
+  const item={...headline('weibo','social','航天科技新进展'),remote:true,matched:['航天']};
+  restored.ingest({items:[item]}, {sources:['zhihu']});
+  assert.equal(restored.list({keyword:'航天'}).length,1);
+  assert.equal(restored.list({keyword:'科技'}).length,0);
+  assert.equal(restored.list(all).length,0);
+  assert.equal(restored.list({view:'unread'}).length,0);
+  assert.equal(restored.export().items.length,0);
+  restored.favorite(restored.meta(item).id);
+  assert.equal(restored.export().items[0].public,false);
+  restored.mute('航天');
+  assert.deepEqual([...restored.searches()].map(j=>j.site),['zhihu']);
+  assert.equal(restored.list().length,0);
+  restored.ingest({items:[]});
+  assert.equal(library(restored.export()).list({view:'saved'}).length,1);
+});
+
+test('A blocked platform cannot stop other searches or pass on tokens and off-site links',async()=>{
+  const sites=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
+  const urls=['https://weibo.com/detail/42','https://www.zhihu.com/question/123/answer/456',
+    'https://www.bilibili.com/video/BV1abc','https://www.douyin.com/video/12345',
+    'https://www.xiaohongshu.com/search_result/0123456789abcdef01234567?xsec_token=private'];
+  const calls=[],state={items:[],health:{},prefs:{sources:[]},page:'overview'};
+  const api=async(action,{keyword,site})=>{
+    assert.equal(action,'searchNews');
+    calls.push(site);
+    if(site==='weibo')return {status:'login'};
+    return {status:'ok',query:keyword,items:[{url:urls[sites.indexOf(site)],title:keyword+site},
+      {url:'https://fake.example/track',title:keyword+'bad'}]};
+  };
+  const esc=String;
+  vm.runInNewContext(fs.readFileSync('desktop/ui/reader.js','utf8'),{window,URL});
+  const reader=window.newsReader({state,api,esc,icon:esc,badge:esc,brands:{}});
+  reader.init({version:1,follows:[{keyword:'航天',sites}]});
+  reader.search();
+  await new Promise(r=>setImmediate(r));
+  const html=reader.following();
+  assert.deepEqual(calls.sort(),[...sites].sort());
+  assert.match(html,/需登录/);
+  assert.match(html,/航天xiaohongshu/);
+  assert.equal((html.match(/class="eventMain"/g)||[]).length,4);
+  assert.doesNotMatch(html,/航天bad/);
 });

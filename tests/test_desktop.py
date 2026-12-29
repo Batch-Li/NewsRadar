@@ -283,7 +283,7 @@ def test_reading_backup_is_portable_and_uses_only_reading_preferences(tmp_path):
     assert "private" not in text and "endpoint" not in text
     reader_files.restore(path, destination._storage, destination._settings)
     from_windows = json.loads(text)
-    from_windows["library"]["follows"][0]["active"] = True
+    from_windows["library"]["follows"][0].update(active=True, sites=["weibo", "cctv"])
     row = from_windows["history"][0]
     row["markdown"] = row["markdown"].replace("\n", "\r\n")
     path.write_text(json.dumps(from_windows), encoding="utf-8")
@@ -311,3 +311,13 @@ def test_reviewed_delivery_preserves_edits_without_model_credentials(tmp_path, m
     assert ui.invoke("deliver", {"text": "已编辑正文"})["ok"]
     assert sent == ["已编辑正文"]
     assert ui.invoke("usage")["value"]["calls"] == 0
+
+
+def test_search_uses_only_fixed_platforms_and_public_video_links():
+    from desktop.platform_search import PlatformSearch, public_videos
+
+    with pytest.raises(ValueError):
+        PlatformSearch().query("invalid", "test")
+    html = ('<a href="//www.bilibili.com/video/BV123/?p=1"><h3>航<em>天</em></h3></a>'
+            '<a href="https://other.invalid/video/BV77"><h3>广告</h3></a>')
+    assert public_videos(html * 2) == [{"title": "航天", "url": "https://www.bilibili.com/video/BV123"}]

@@ -69,6 +69,7 @@ def restore(path, storage, settings):
         for term in obj["library"].get("follows", []):
             if isinstance(term, dict):
                 term.pop("active", None)
+                term.pop("sites", None)
         data = library(obj["library"])
         fields = obj["preferences"]
         for key, (lo, hi) in FIELDS.items():
