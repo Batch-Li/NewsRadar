@@ -1,46 +1,31 @@
 # NewsRadar · A personal news digest
 
-[**Interactive preview**](https://batch-li.github.io/NewsRadar/) · [Windows and macOS beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [Configuration](../configuration.md)
+[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Windows and macOS beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · **English** · [日本語](README.ja.md) · [Français](README.fr.md)
 
-Read the charts from Weibo, Zhihu, Bilibili, Douyin and Xiaohongshu alongside discussions on X and Reddit. Add the repositories and blogs you follow, then choose what earns a place in your daily digest.
+NewsRadar is a personal news reader for Windows and macOS. It collects trending topics, community discussions and subscription updates, selects stories according to your preferences and delivers a daily digest.
 
 [![An engineer reading a morning digest across the lake from a mountain observatory](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
-## Five charts
+## Public charts
 
-NewsRadar started with four charts on one page. Xiaohongshu soon joined Weibo, Zhihu, Bilibili and Douyin. Ten entries from each gave readers a quick way to scan fifty headlines. For some stories, the most useful detail was a few comments further down.
+The web reader checks Weibo, Zhihu, Bilibili, Douyin and Xiaohongshu every 30 minutes. Search across charts, compare rankings and open the source of each story. Each entry shows when the chart was collected or when its snapshot was taken, in Beijing time.
 
-Take the 8 GB graphics card in the preview. A discussion on Zhihu covers running an open model at home. On Bilibili, a creator records the installation and the first exchange with the model. The replies come back quickly. Six minutes into the video, a settings table shows how the creator did it.
+The desktop app fetches enabled sources on startup and on refresh. Story details include engagement figures, excerpts and selected comments. The [interactive demo](https://batch-li.github.io/NewsRadar/demo/) uses sample data for subscriptions, digest settings and delivery.
 
-The model uses 4-bit quantization, and the CPU handles part of the workload. Viewers ask for memory readings during longer conversations. On Reddit, another user shares a week of measurements. NewsRadar keeps these comments alongside the video so readers can find the test conditions before watching.
+<details>
+<summary>Story details and comments</summary>
 
-![A Bilibili video with its test conditions and selected comments](../assets/readme/discussion.png)
+![Story details and comments](../assets/readme/discussion.png)
+
+</details>
 
 ## Two ranking views
 
 **Platform order** (平台原榜) groups entries by source and keeps the original rank, view count and engagement figures. **Relative popularity** (相对热度) compares each entry with its peers. Open an entry to see the figures behind its position.
 
-```mermaid
-flowchart LR
-    A["Public charts"]
-    B["Community posts"]
-    C["Rank ÷ chart size"]
-    D["Peer percentile"]
-    E["Relative popularity"]
-    F["Dated feeds"]
-    G["Latest updates"]
-    A --> C
-    B --> D
-    C --> E
-    D --> E
-    F --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
-
-A Weibo search ranked third out of 50 falls in the top 6%. A Reddit post ranked fourth among 100 posts of similar age in the same subreddit falls in the top 4%. The Reddit post appears first in the relative view.
+![Chart ranks and engagement among peers determine relative popularity. Dated feeds appear under latest updates.](../assets/readme/ranking-en.png)
 
 For public charts, NewsRadar uses the first 50 positions or the full chart if shorter. For posts on X, Bluesky and Mastodon, it compares engagement on the same account. Reddit uses scores within a subreddit. The desktop app keeps 30 days of local observations and groups posts by age. Once a group has at least ten distinct posts with varying engagement, it can supply a ranking. Time-based feeds appear under **Latest updates** (最新动态).
 
@@ -54,7 +39,7 @@ Open [Desktop beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/desk
 | Mac with Apple silicon | `NewsRadar-macOS-arm64-beta` | Unzip `NewsRadar.app.zip` and drag the app to Applications. |
 | Intel Mac | `NewsRadar-macOS-Intel-beta` | Unzip `NewsRadar.app.zip` and drag the app to Applications. |
 
-[![The home view with source filters, search and both ranking options](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
+[![The home view with source filters, search and both ranking options](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. Open **Preferences** (偏好设置). Choose DeepSeek, OpenAI or Qwen and paste your API key. For another OpenAI-compatible Chat Completions endpoint, choose **Custom** (自定义) and enter the base URL, model ID and key.
 2. Click **Test connection** (测试连接), then **Save settings** (保存设置). macOS Keychain or Windows Credential Manager stores the key for that endpoint.
@@ -95,41 +80,29 @@ The [China preset](../../data/config.cn.json) samples up to three comments on ea
 | --- | --- |
 | X | Accounts, keywords and popular replies. Collection uses a separate Apify token and is billed by Apify. |
 | Reddit | Subreddits, users and comments |
-| GitHub | Trending repositories and releases, such as `astral-sh/uv` |
+| GitHub | Trending repositories and releases |
 | Hacker News | Top stories and discussions |
 | RSS and Atom | Blogs and publications, one public feed URL per line |
 | Telegram | Public channels |
 | Bluesky and Mastodon | Public accounts |
 | Google News and GDELT | News by keyword |
 
-The [multi-source example](../../data/config.example.json) also covers GitHub user activity and Mastodon hashtags. Follow companies and markets with an [OpenBB watchlist](../configuration.md#openbb-financial-news).
+The [multi-source configuration](../../data/config.example.json) also covers GitHub user activity and Mastodon hashtags. Follow companies and markets with an [OpenBB watchlist](../configuration.md#openbb-financial-news).
 
 ## Daily digest
 
-The graphics card story makes a useful example of how to organize a digest. Route the video and discussion to one profile to bring the test conditions and results together. Give the developer’s performance write-up its own place in the engineering section.
+NewsRadar scores each story against its editorial profile, merges coverage of the same event and writes a summary for each selection. Digests are organized by section and saved locally. You can search the archive and copy the text as Markdown.
 
-```mermaid
-flowchart LR
-    A["Charts and feeds"]
-    B["Comments"]
-    C["Score by profile"]
-    D["Filter and merge"]
-    E["Write digest"]
-    F["Local archive"]
-    G["Delivery"]
-    A --> C
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    E --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
+![NewsRadar scores stories and comments by profile, merges related coverage and saves or delivers the digest.](../assets/readme/digest-flow-en.png)
 
 The China preset reads up to 30 entries per chart. It keeps candidates that score at least 5 out of 10 on the [editorial rubric](../../profiles/social-trends/analysis.md). Within each profile, NewsRadar merges duplicate coverage and comments into the highest-scoring item. Each platform contributes up to six stories, for a total of up to 30 across the five charts.
 
-![A sample digest covering local inference and community observations](../assets/readme/digest.png)
+<details>
+<summary>Digest view</summary>
+
+![Digest view](../assets/readme/digest.png)
+
+</details>
 
 ### Editorial profiles
 
@@ -143,7 +116,7 @@ The China preset reads up to 30 entries per chart. It keeps candidates that scor
 | [AI story ideas](../../profiles/ai-creator/) | Details worth developing into a story |
 | [Flight simulation](../../profiles/flightsim-news/) | How software and hardware updates affect flying |
 
-For incident reports, you might give extra weight to a detailed investigation in [analysis.md](../../profiles/tech-blog/analysis.md). In [enrichment.md](../../profiles/tech-blog/enrichment.md), ask the summary to preserve the log entry that changed the direction of the investigation. The next run from source picks up both edits.
+Each folder in [profiles](../../profiles/) defines the scoring criteria in `analysis.md` and the summary format in `enrichment.md`.
 
 ### Delivery
 
@@ -161,7 +134,7 @@ cd NewsRadar
 uv run newsradar-trends
 ```
 
-To save the preview, run `uv run newsradar-trends > trends.md`. For an English digest, copy [the preset](../../data/config.cn.json) to `data/config.json` and set `ai.languages` to `["en"]`. Use `["en", "zh"]` for both editions.
+To save the preview, run `uv run newsradar-trends > trends.md`. For an English digest, copy [the preset](../../data/config.cn.json) to `data/config.json` and set `ai.languages` to `["en"]`. You can select multiple output languages.
 
 Set `DEEPSEEK_API_KEY` in the project’s `.env` file and run the command below. The preset sends candidate material and comments to DeepSeek Flash, which bills by usage. You can also [configure another provider](../configuration.md#ai-providers).
 

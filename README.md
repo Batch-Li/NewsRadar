@@ -1,50 +1,33 @@
 # NewsRadar · 全网热点观察站
 
-[**在线预览**](https://batch-li.github.io/NewsRadar/)　·　[Windows 与 macOS 测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml)　·　[中文指南](docs/i18n/README.zh.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[Windows 与 macOS 测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml)　·　[中文指南](docs/i18n/README.zh.md)
 
 **简体中文** · [English](docs/i18n/README.en.md) · [日本語](docs/i18n/README.ja.md) · [Français](docs/i18n/README.fr.md)
 
-NewsRadar 汇集微博、知乎、B 站、抖音和小红书的热榜，以及 X、Reddit 和开发者社区的讨论。订阅账号、博客和开源项目后，简报也会收录这些来源的最新动态。
+NewsRadar 是一款适用于 Windows 和 macOS 的个人新闻阅读器。它汇集国内外热榜、社区讨论与订阅更新，按自定义规则筛选内容，生成每日简报并推送到指定渠道。
 
 [![清晨，工程师在临湖的工作室阅读简报，远处是山间天文台](docs/assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
-## 从五张榜开始
+## 公开热榜
 
-NewsRadar 最初的设计是将微博、知乎、B 站和抖音的热榜放在同一页，方便读者对照各平台正在讨论的话题。随后，小红书也加入了这份清单。
+[网页版](https://batch-li.github.io/NewsRadar/)每 30 分钟定时采集微博、知乎、B 站、抖音和小红书的公开榜单。首页显示标题、排名和榜单时间，支持跨平台搜索和跳转来源。各平台分别标明采集时间或快照时间，统一使用北京时间。
 
-最初，每张榜只取前十条。五十个标题足以勾勒出一天的热门话题，真正值得细读的线索却常常藏在评论里。
+桌面版启动或刷新时直接采集所选来源。条目详情包含内容摘要、互动数据和评论摘选。独立的[功能演示](https://batch-li.github.io/NewsRadar/demo/)使用示例数据，可体验订阅、简报和推送设置。
 
-在线预览中的显卡实测就来自这样一场讨论。知乎用户关心开源模型在家用电脑上的表现，B 站的一位 UP 主用一张 8 GB 显卡演示了完整的部署过程。视频里的第一轮对话很流畅，关键的测试条件却出现在第六分钟的一张参数表里。
+<details>
+<summary>详情界面</summary>
 
-作者使用了 4 位量化版本，并将部分计算交给 CPU。评论区的读者进一步关注长对话时的显存占用，Reddit 上也有人分享了连续一周的测试记录。
+![详情界面](docs/assets/readme/discussion.png)
 
-这正是 NewsRadar 在标题下方保留评论摘选的原因。读者可以先了解讨论中的关键细节，再回到原文或视频查看完整过程。
+</details>
 
-![B 站视频详情，正文下方展示评论摘选和赞数](docs/assets/readme/discussion.png)
-
-## 两种排序
+## 热度排序
 
 「平台原榜」按来源分组，保留各平台的名次、播放量、热度和赞数。「相对热度」按条目在各自参照组中的位置排序。
 
-```mermaid
-flowchart LR
-    A["公开榜单"]
-    B["社区帖子"]
-    C["名次占比"]
-    D["同组互动排名"]
-    E["相对热度"]
-    F["按时间发布的订阅"]
-    G["最新动态"]
-    A --> C
-    B --> D
-    C --> E
-    D --> E
-    F --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
+![榜单名次和同组互动排名用于计算相对热度，订阅更新按时间排列](docs/assets/readme/ranking-zh.png)
 
-例如，一条微博热搜在 50 条中排名第 3，位于前 6%。一篇 Reddit 帖子在同版块、发布时长相近的 100 篇帖子中排名第 4，位于前 4%。按相对热度排序时，Reddit 帖子排在这条微博热搜之前。条目详情中列出了比较范围和原始数据。
+公开榜单按原始名次和参照榜长计算排名占比。社区帖子按账号或版块分组，比较发布时长相近的帖子。占比越小，排序越靠前。按时间发布的订阅列入「最新动态」。
 
 [热度计算](docs/i18n/README.zh.md#热度计算) · [简报选稿](#每日简报)
 
@@ -58,7 +41,7 @@ flowchart LR
 | macOS · Apple 芯片 | `NewsRadar-macOS-arm64-beta` | 展开 `NewsRadar.app.zip`，将应用拖到“应用程序” |
 | macOS · Intel | `NewsRadar-macOS-Intel-beta` | 展开 `NewsRadar.app.zip`，将应用拖到“应用程序” |
 
-[![NewsRadar 在线预览，左侧选择国内外信息源，右侧浏览热点和评论](docs/assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
+[![NewsRadar 在线预览，左侧选择国内外信息源，右侧浏览热点和评论](docs/assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 启动应用即可浏览热榜。首次生成简报时，按以下步骤配置模型。
 
@@ -68,7 +51,7 @@ flowchart LR
 
 ### 个性化
 
-在「偏好设置」的「个性化」中选择内容量。每个来源的读取上限和入选上限都可单独调整。切换档位时，最低评分保持不变。
+在「偏好设置」中选择内容量，也可分别调整读取上限和入选上限。最低评分独立设置，切换档位时保持不变。
 
 | 内容量 | 每个来源读取上限 | 每个来源入选上限 |
 | --- | ---: | ---: |
@@ -108,36 +91,22 @@ flowchart LR
 | Bluesky、Mastodon | 公开账号动态 |
 | Google News、GDELT | 关键词新闻和事件报道 |
 
-[多来源配置示例](data/config.example.json)涵盖 GitHub 用户动态、Mastodon 话题标签等订阅方式。命令行还支持通过 [OpenBB 自选股](docs/configuration.md#openbb-financial-news)追踪股票和公司动态。
+[多来源配置](data/config.example.json)涵盖 GitHub 用户动态、Mastodon 话题标签等订阅方式。命令行还支持通过 [OpenBB 自选股](docs/configuration.md#openbb-financial-news)追踪股票和公司动态。
 
 ## 每日简报
 
-在显卡实测的例子中，视频、提问和讨论分别出现在各平台的榜单上。编写简报时，可将这些材料归入同一栏目，集中呈现测试条件和结果。开发者撰写的性能复盘则可单独归入技术博客栏，保留排查和优化过程。
+NewsRadar 按栏目为候选内容评分，过滤低于门槛的条目。同一栏目中，涉及同一事件的材料和评论合并至得分最高的条目。入选内容按栏目生成摘要，支持本地归档、历史检索和 Markdown 导出。
 
-```mermaid
-flowchart LR
-    A["热榜与订阅"]
-    B["评论摘选"]
-    C["按栏目评分"]
-    D["筛选与去重"]
-    E["生成简报"]
-    F["本地归档"]
-    G["消息推送"]
-    A --> C
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    E --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
+![热榜、订阅和评论按栏目评分，合并同一话题后生成简报，保存到本地并按设置推送](docs/assets/readme/digest-flow-zh.png)
 
-[国内平台配置](data/config.cn.json)默认从五张榜单各读取最多 30 条，按[热点评分规则](profiles/social-trends/analysis.md)筛选出 5 分及以上的内容。同一栏目中涉及同一事件的材料与评论合并至得分最高的条目。每个平台最多入选 6 条，五个平台合计最多 30 条。
+[国内平台配置](data/config.cn.json)默认从每张榜单读取最多 30 条，按[热点评分规则](profiles/social-trends/analysis.md)保留 5 分及以上的内容。每个平台最多入选 6 条，五个平台合计最多 30 条。命令行支持设置[分组上限和简报总量](docs/i18n/README.zh.md#简报选稿)。
 
-![示例简报中的本地推理实测和社区讨论](docs/assets/readme/digest.png)
+<details>
+<summary>简报界面</summary>
 
-命令行支持为不同平台分别设定上限。例如，[摄影旅行简报](docs/i18n/README.zh.md#摄影旅行)最多收录三条 B 站实拍视频、两条小红书旅行笔记，其余三个平台各一条。
+![简报界面](docs/assets/readme/digest.png)
+
+</details>
 
 ### 栏目与选稿
 
@@ -153,7 +122,7 @@ flowchart LR
 | AI 创作选题 | 适合深入报道的新进展 | [ai-creator](profiles/ai-creator/) |
 | 模拟飞行 | 软硬件更新对实际飞行体验的影响 | [flightsim-news](profiles/flightsim-news/) |
 
-如需优先收录故障复盘，可在 [analysis.md](profiles/tech-blog/analysis.md) 中为详述排查过程的文章加分，并在 [enrichment.md](profiles/tech-blog/enrichment.md) 中指定摘要要保留的细节，例如尝试过的方案和改变排查方向的关键日志。新规则在下次从源码运行时生效。
+每个栏目的 `analysis.md` 定义评分标准，`enrichment.md` 指定摘要的结构和内容。相关文件位于 [profiles](profiles/) 目录。
 
 ### 消息推送
 
@@ -178,15 +147,15 @@ cd NewsRadar
 uv run newsradar-trends
 ```
 
-运行 `uv run newsradar-trends > trends.md` 可将榜单保存为 Markdown 文件。生成 AI 简报时，在项目根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`，运行国内版示例。
+运行 `uv run newsradar-trends > trends.md` 可将榜单保存为 Markdown 文件。生成 AI 简报时，在项目根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`，加载国内平台配置。
 
 ```bash
 uv run newsradar -c data/config.cn.json
 ```
 
-该示例使用 DeepSeek Flash 处理候选内容和评论，按模型用量计费。文件保存在 `data/summaries/newsradar-YYYY-MM-DD-zh.md`。换用其他模型可参考[通用接口](docs/i18n/README.zh.md#通用接口)。
+默认模型为 DeepSeek Flash，按用量计费。文件保存在 `data/summaries/newsradar-YYYY-MM-DD-zh.md`。换用其他模型可参考[通用接口](docs/i18n/README.zh.md#通用接口)。
 
-运行配置向导，输入“国内热榜”“机器学习”等关键词，逐项选择订阅。向导将个人设置保存至 `data/config.json`。
+配置向导支持按关键词查找信息源，将订阅和模型设置保存到 `data/config.json`。
 
 ```bash
 uv run newsradar-wizard

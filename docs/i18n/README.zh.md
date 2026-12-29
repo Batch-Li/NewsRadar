@@ -1,14 +1,18 @@
 # NewsRadar 中文指南
 
-[在线预览](https://batch-li.github.io/NewsRadar/) · [桌面测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [项目首页](../../README.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/) · [桌面测试版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [项目首页](../../README.md)
 
 **简体中文** · [English](README.en.md) · [日本語](README.ja.md) · [Français](README.fr.md)
+
+## 网页热榜
+
+网页每 30 分钟定时采集国内五个平台的公开榜单。点击标题可查看原榜名次、排名占比、采集或快照时间，以及来源链接。网页刷新读取已发布的最新榜单。「功能演示」单独展示示例简报和个性化选项。
 
 ## 桌面阅读
 
 「今日热榜」汇集全部订阅。通过侧栏按平台浏览，或在右上角搜索关键词。点击标题可查看正文和评论。
 
-[![今日热榜与国内外平台侧栏](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
+[![今日热榜与国内外平台侧栏](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 首次生成简报前，在「偏好设置」中选择模型服务并填写 API Key，测试连接后保存。返回首页，点击「生成简报」。往期简报按时间保存在「历史记录」中，可通过「复制 Markdown」导出全文。
 
@@ -31,24 +35,7 @@
 
 两个滑块可分别调整，读取上限为 50 条，入选上限为 20 条。最低评分默认为 5 分，切换档位时保留当前评分设置。
 
-```mermaid
-flowchart LR
-    A["热榜与订阅"]
-    B["评论摘选"]
-    C["按栏目评分"]
-    D["筛选与去重"]
-    E["生成简报"]
-    F["本地归档"]
-    G["消息推送"]
-    A --> C
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    E --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
+![热榜、订阅和评论按栏目评分，合并同一话题后生成简报，保存到本地并按设置推送](../assets/readme/digest-flow-zh.png)
 
 ## 信息源
 
@@ -64,19 +51,19 @@ flowchart LR
 
 ### 海外与订阅
 
-以开源项目为例，GitHub 提供版本更新，X 记录开发者动态，Reddit 汇集用户反馈。订阅维护者的博客后，简报还可收录技术复盘和实现细节。
+在「信息源」中管理海外平台、社区和订阅。各平台可单独启用。
 
-| 平台 | 桌面端填写示例 |
+| 平台 | 订阅设置 |
 | --- | --- |
-| X | 账号和关键词可分别填写，多项用逗号分隔。填入 Apify Token 后可开启热门回复，采集按 Apify 用量计费 |
-| Reddit | 版块填 `technology, LocalLLaMA`，也可以另填用户名称 |
-| GitHub | 仓库填 `astral-sh/uv`，留空读取 Trending |
-| Hacker News | 打开开关，读取热门文章和评论 |
-| RSS / Atom | 每行填一个公开订阅地址，例如 `https://simonwillison.net/atom/everything/` |
-| Telegram | 填公开频道的用户名 |
-| Bluesky | 填账号标识，例如 `bsky.app` |
-| Mastodon | 填完整账号，例如 `mastodon@mastodon.social` |
-| Google News、GDELT | 填新闻关键词，例如 `artificial intelligence` |
+| X | 按账号或关键词订阅，支持热门回复。使用独立的 Apify Token，按用量计费 |
+| Reddit | 按版块或用户名订阅，支持评论采集 |
+| GitHub | 指定仓库可跟踪版本发布，留空时读取 Trending |
+| Hacker News | 热门文章和评论 |
+| RSS / Atom | 每行填写一个公开订阅地址 |
+| Telegram | 公开频道用户名 |
+| Bluesky | 账号标识 |
+| Mastodon | 包含实例域名的完整账号 |
+| Google News、GDELT | 新闻关键词 |
 
 ## 热度计算
 
@@ -84,23 +71,7 @@ flowchart LR
 
 「相对热度」按条目在各自参照组中的位置排序。比例越小，排名越靠前。点击条目可查看原始数值和参照组大小。
 
-```mermaid
-flowchart LR
-    A["公开榜单"]
-    B["社区帖子"]
-    C["名次占比"]
-    D["同组互动排名"]
-    E["相对热度"]
-    F["按时间发布的订阅"]
-    G["最新动态"]
-    A --> C
-    B --> D
-    C --> E
-    D --> E
-    F --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
+![榜单名次和同组互动排名用于计算相对热度，订阅更新按时间排列](../assets/readme/ranking-zh.png)
 
 | 来源 | 参照组 | 排序依据 |
 | --- | --- | --- |
@@ -118,40 +89,15 @@ flowchart LR
 
 ![服务预设与简报规则](../assets/readme/settings.png)
 
-在命令行中，将[国内配置](../../data/config.cn.json)复制为 `data/config.json`，将其中的 `ai` 替换为以下内容。已有个人配置时，直接编辑对应字段。
+命令行版在 `data/config.json` 的 `ai` 字段下配置模型，密钥由 `api_key_env` 指定的环境变量提供。`languages` 支持同时选择多种简报语言。
 
-```json
-{
-  "ai": {
-    "provider": "openai",
-    "base_url": "https://api.example.com/v1",
-    "model": "your-model-id",
-    "api_key_env": "NEWSRADAR_API_KEY",
-    "languages": ["zh"]
-  }
-}
-```
-
-将示例中的地址和模型名替换为服务商提供的值。在项目根目录的 `.env` 中设置 `NEWSRADAR_API_KEY`，运行 `uv run newsradar`。候选内容和评论交给选定的模型处理。将 `languages` 改为 `["zh", "en"]` 可同时生成中英文简报。
+[模型配置](../configuration.md#ai-providers) · [国内平台配置](../../data/config.cn.json)
 
 ## 评论采集
 
 「偏好设置」中可开启或关闭 B 站和 Reddit 的评论采集。X 的热门回复开关位于「信息源」的 X 账号设置中。
 
-命令行用户安装 [OpenCLI](https://github.com/jackwener/opencli)，连接已登录的浏览器后，可在个人配置的 `sources` 中为各平台分别开启评论。下面的配置从微博热搜前两条中各选一条相关微博，摘选三条评论。
-
-```json
-{
-  "weibo": {
-    "enabled": true,
-    "profile": "social-trends",
-    "fetch_limit": 30,
-    "comment_provider": "opencli",
-    "comment_item_limit": 2,
-    "fetch_comments": 3
-  }
-}
-```
+命令行版支持按平台配置评论来源和采集数量。[OpenCLI](https://github.com/jackwener/opencli) 通过已登录的浏览器读取评论。
 
 | 字段 | 用途 |
 | --- | --- |
@@ -160,38 +106,24 @@ flowchart LR
 | `comment_item_limit` | 从榜首开始读取评论的条目数，1 至 10 |
 | `fetch_comments` | 每条作品的评论数，0 至 20，填 0 关闭 |
 
-运行 `uv run newsradar-trends -c data/config.json` 可 预览新的榜单与评论。
+## 简报选稿
 
-<a id="八条简报"></a>
+`processing.profile_settings` 按栏目设定评分门槛和话题合并规则。`digest` 控制简报篇幅和栏目顺序。
 
-## 摄影旅行
-
-准备摄影旅行时，可以优先关注实拍视频与旅行笔记。以下配置将 B 站和小红书的入选上限分别设为三条和两条，整份简报最多八条。将其应用到 `data/config.json` 的 `digest` 字段。
-
-```json
-{
-  "digest": {
-    "max_items": 8,
-    "profile_order": ["social-trends"],
-    "category_groups": {
-      "weibo": {"categories": ["weibo"], "limit": 1},
-      "zhihu": {"categories": ["zhihu"], "limit": 1},
-      "bilibili": {"categories": ["bilibili"], "limit": 3},
-      "douyin": {"categories": ["douyin"], "limit": 1},
-      "xiaohongshu": {"categories": ["xiaohongshu"], "limit": 2}
-    }
-  }
-}
-```
-
-`fetch_limit` 决定采集条数，`limit` 决定各组的入选上限。以 B 站为例，默认读取前 30 条，按评分筛选并合并重复话题后，这份配置保留得分最高的三条。评分门槛由 `processing.profile_settings.social-trends.threshold` 指定。
+| 字段 | 用途 |
+| --- | --- |
+| `threshold` | 栏目最低评分，范围为 0 至 10 分 |
+| `topic_dedup` | 合并同一栏目内的重复话题 |
+| `category_groups` | 将来源归入选稿组，分别设置入选上限 `limit` |
+| `max_items` | 限制整份简报的总条数 |
+| `profile_order` | 指定栏目排列顺序 |
 
 ## 消息推送
 
 在桌面端的「消息推送」中保存常用渠道。生成简报时可选「仅保存到本地」或「生成并推送」。
 
 - **微信**　点击「扫码连接」，在手机上确认登录，再给机器人发送一条消息。打开微信推送并保存。
-- **邮箱**　填写 SMTP 服务器、端口、发件邮箱、授权码和收件邮箱。QQ 邮箱可使用 `smtp.qq.com` 和端口 `465`。
+- **邮箱**　填写 SMTP 服务器、端口、发件邮箱、授权码和收件邮箱。
 - **群机器人**　选择飞书、企业微信、钉钉、Slack、Discord、Lark 或通用 Webhook，粘贴机器人地址并保存。
 
 [完整配置](../configuration.md) · [自定义栏目](../profiles.md) · [投递模板](../configuration.md#webhook-notification) · [第三方许可](../../third_party/licenses/)

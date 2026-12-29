@@ -1,46 +1,31 @@
 # NewsRadar · Votre revue de presse quotidienne
 
-[**Démo interactive**](https://batch-li.github.io/NewsRadar/) · [Version bêta pour Windows et macOS](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [Configuration](../configuration.md)
+[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Version bêta pour Windows et macOS](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **Français**
 
-NewsRadar réunit les tendances de Weibo, Zhihu, Bilibili, Douyin et Xiaohongshu avec les discussions sur X et Reddit. Abonnez-vous aux blogs et aux dépôts de code que vous suivez pour retrouver leurs dernières publications dans votre revue de presse.
+NewsRadar est un lecteur d’actualités pour Windows et macOS. Il rassemble les tendances, les discussions et les publications de vos abonnements, sélectionne les sujets selon vos critères et vous envoie une revue de presse quotidienne.
 
 [![Au bord du lac, un ingénieur lit la revue du matin face à un observatoire de montagne](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
-## Cinq classements
+## Classements publics
 
-À ses débuts, NewsRadar affichait sur une même page les classements de Weibo, Zhihu, Bilibili et Douyin. Avec l’arrivée de Xiaohongshu, les dix premiers titres de chaque plateforme donnaient un aperçu de la journée en cinquante titres. Certains détails décisifs se trouvaient pourtant dans les commentaires.
+La version web consulte les classements de Weibo, Zhihu, Bilibili, Douyin et Xiaohongshu toutes les 30 minutes. Vous pouvez lancer une recherche sur les cinq plateformes, consulter les rangs et ouvrir les liens d’origine. Chaque fiche indique l’heure de collecte ou celle du relevé utilisé, à l’heure de Pékin.
 
-Dans la démo, une discussion sur Zhihu porte sur les performances d’un modèle ouvert sur un ordinateur familial. Sur Bilibili, un vidéaste filme l’installation sur une machine équipée d’une carte graphique de 8 Go. Les premières réponses du modèle sont rapides. À la sixième minute, un tableau à l’écran révèle les paramètres du test.
+L’application de bureau interroge les sources sélectionnées au démarrage et à chaque actualisation. Les fiches affichent les réactions, des extraits et les commentaires. La [démo interactive](https://batch-li.github.io/NewsRadar/demo/) propose des données fictives pour découvrir les abonnements, la sélection et l’envoi.
 
-Le vidéaste utilise une version quantifiée sur 4 bits et confie une partie des calculs au processeur central. Dans les commentaires, des spectateurs demandent combien de mémoire vidéo consomme une conversation plus longue. Sur Reddit, un autre utilisateur publie une semaine de relevés. NewsRadar affiche des extraits de ces échanges sous le titre de la vidéo.
+<details>
+<summary>Détail et commentaires</summary>
 
-![La vidéo sur Bilibili, les conditions du test et les commentaires des spectateurs](../assets/readme/discussion.png)
+![Détail et commentaires](../assets/readme/discussion.png)
+
+</details>
 
 ## Deux modes de tri
 
 **Classement d’origine** (平台原榜) regroupe les publications par source et conserve leur rang, le nombre de vues et les indicateurs de la plateforme. **Popularité relative** (相对热度) situe chaque publication dans son groupe de référence. Ouvrez une fiche pour consulter les chiffres du calcul.
 
-```mermaid
-flowchart LR
-    A["Palmarès publics"]
-    B["Publications"]
-    C["Rang ÷ effectif"]
-    D["Comparaison par groupe"]
-    E["Popularité relative"]
-    F["Flux par date"]
-    G["Dernières nouvelles"]
-    A --> C
-    B --> D
-    C --> E
-    D --> E
-    F --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
-
-Un sujet classé 3ᵉ sur 50 sur Weibo figure parmi les 6 % les mieux classés. Sur Reddit, une publication arrive 4ᵉ sur 100 parmi les messages du même forum publiés depuis une durée comparable. Elle fait partie des 4 % de tête et apparaît donc avant le sujet de Weibo.
+![Le rang et les réactions au sein du groupe déterminent la popularité relative. Les flux datés sont classés par date.](../assets/readme/ranking-fr.png)
 
 Pour un classement public, NewsRadar retient les 50 premières places ou la totalité du classement s’il est plus court. Sur X, Bluesky et Mastodon, les réactions se comparent à celles des autres publications du même compte. Sur Reddit, le score se compare à celui des autres messages du même forum.
 
@@ -56,7 +41,7 @@ Ouvrez [Desktop beta](https://github.com/Batch-Li/NewsRadar/actions/workflows/de
 | Mac avec puce Apple | `NewsRadar-macOS-arm64-beta` | Décompressez `NewsRadar.app.zip` et déplacez l’application dans Applications. |
 | Mac avec processeur Intel | `NewsRadar-macOS-Intel-beta` | Décompressez `NewsRadar.app.zip` et déplacez l’application dans Applications. |
 
-[![Les tendances du jour, les filtres par source et la recherche](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
+[![Les tendances du jour, les filtres par source et la recherche](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. Dans **Préférences** (偏好设置), choisissez DeepSeek, OpenAI ou Qwen et saisissez votre clé API. Pour un autre service compatible avec l’API Chat Completions d’OpenAI, choisissez **Personnalisé** (自定义) et indiquez l’URL de base, le nom du modèle et la clé.
 2. Cliquez sur **Tester la connexion** (测试连接), puis sur **Enregistrer** (保存设置). Le trousseau de macOS ou le gestionnaire d’informations d’identification de Windows conserve la clé associée à cette adresse.
@@ -97,41 +82,29 @@ La [configuration pour la Chine](../../data/config.cn.json) reprend jusqu’à t
 | --- | --- |
 | X | Comptes, mots-clés et réponses populaires. La collecte utilise un jeton Apify distinct et la facturation dépend du volume traité. |
 | Reddit | Forums, comptes et commentaires |
-| GitHub | Dépôts populaires et nouvelles versions, par exemple `astral-sh/uv` |
+| GitHub | Dépôts populaires et nouvelles versions |
 | Hacker News | Articles populaires et discussions |
 | RSS et Atom | Blogs et publications, une adresse de flux public par ligne |
 | Telegram | Chaînes publiques |
 | Bluesky et Mastodon | Comptes publics |
 | Google News et GDELT | Actualités par mot-clé |
 
-L’[exemple de configuration](../../data/config.example.json) présente aussi le suivi des comptes GitHub et des mots-dièses sur Mastodon. Une [liste de suivi OpenBB](../configuration.md#openbb-financial-news) permet de suivre l’actualité des entreprises et des marchés.
+La [configuration multisource](../../data/config.example.json) présente aussi le suivi des comptes GitHub et des mots-dièses sur Mastodon. Une [liste de suivi OpenBB](../configuration.md#openbb-financial-news) permet de suivre l’actualité des entreprises et des marchés.
 
 ## Revue quotidienne
 
-Dans l’exemple de la carte graphique, un même profil éditorial peut regrouper la vidéo, les mesures et les commentaires. Une rubrique consacrée aux blogs techniques peut ensuite présenter la démarche du développeur pour améliorer les performances.
+NewsRadar évalue les publications selon les critères de chaque rubrique, regroupe les articles qui traitent du même événement et rédige une synthèse par sujet. Les revues sont classées par rubrique et conservées sur votre appareil. Vous pouvez consulter les archives et copier le texte au format Markdown.
 
-```mermaid
-flowchart LR
-    A["Palmarès et flux"]
-    B["Commentaires"]
-    C["Note par profil"]
-    D["Tri et fusion"]
-    E["Rédaction"]
-    F["Archives locales"]
-    G["Envoi"]
-    A --> C
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    E --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
+![Les publications et les commentaires sont notés par profil et regroupés par sujet avant la rédaction, l’archivage et l’envoi.](../assets/readme/digest-flow-fr.png)
 
 La configuration pour la Chine collecte jusqu’à 30 publications par classement. Elle retient celles qui obtiennent au moins 5 sur 10 selon la [grille de sélection](../../profiles/social-trends/analysis.md). Dans chaque rubrique, NewsRadar rattache les sources et les commentaires sur un même événement à la publication la mieux notée. Chaque plateforme fournit jusqu’à six sujets, soit 30 au maximum pour les cinq classements.
 
-![Une revue consacrée aux essais du modèle en local et aux observations de la communauté](../assets/readme/digest.png)
+<details>
+<summary>Lecture de la revue</summary>
+
+![Lecture de la revue](../assets/readme/digest.png)
+
+</details>
 
 ### Profils éditoriaux
 
@@ -145,7 +118,7 @@ La configuration pour la Chine collecte jusqu’à 30 publications par classemen
 | [Idées de sujets sur l’IA](../../profiles/ai-creator/) | Pistes à approfondir dans un article |
 | [Simulation de vol](../../profiles/flightsim-news/) | Effet des mises à jour sur le pilotage |
 
-Pour privilégier les comptes rendus d’incidents, accordez davantage de points aux enquêtes détaillées dans [analysis.md](../../profiles/tech-blog/analysis.md). Dans [enrichment.md](../../profiles/tech-blog/enrichment.md), demandez au modèle de citer la ligne du journal qui a orienté le diagnostic. Les modifications prennent effet à la prochaine exécution depuis les sources.
+Chaque dossier de [profils](../../profiles/) contient une grille de notation dans `analysis.md` et des consignes de rédaction dans `enrichment.md`.
 
 ### Envoi
 
@@ -163,7 +136,7 @@ cd NewsRadar
 uv run newsradar-trends
 ```
 
-Pour enregistrer cet aperçu, lancez `uv run newsradar-trends > trends.md`. Copiez la [configuration pour la Chine](../../data/config.cn.json) dans `data/config.json` et réglez `ai.languages` sur `["fr"]` pour une revue en français, ou `["fr", "zh"]` pour les deux éditions.
+Pour enregistrer cet aperçu, lancez `uv run newsradar-trends > trends.md`. Copiez la [configuration pour la Chine](../../data/config.cn.json) dans `data/config.json` et réglez `ai.languages` sur `["fr"]` pour une revue en français. Vous pouvez sélectionner plusieurs langues.
 
 Définissez `DEEPSEEK_API_KEY` dans le fichier `.env` à la racine du projet, puis lancez la commande suivante. Le modèle choisi par défaut, DeepSeek Flash, traite les publications et leurs commentaires avec une facturation à l’usage. Vous pouvez aussi [choisir un autre fournisseur](../configuration.md#ai-providers).
 

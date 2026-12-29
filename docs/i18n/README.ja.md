@@ -1,50 +1,31 @@
 # NewsRadar · 毎日のニュースダイジェスト
 
-[**オンラインデモ**](https://batch-li.github.io/NewsRadar/) · [Windows・macOS ベータ版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [Windows・macOS ベータ版](https://github.com/Batch-Li/NewsRadar/actions/workflows/desktop.yml) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
-NewsRadar では、微博、知乎、Bilibili、抖音、小紅書のランキングと、X や Reddit での議論をまとめて読めます。普段から読んでいるブログや開発を追っているリポジトリを登録すると、その日の話題と一緒にダイジェストに掲載されます。
+NewsRadar は Windows と macOS で使えるニュースリーダーです。各サービスのランキングやコミュニティの投稿、購読先の更新を集め、設定した基準に沿って記事を選び、毎日のダイジェストを配信します。
 
 [![山あいの湖と天文台を望む部屋で、朝のダイジェストを読むエンジニア](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
-## 5 つのランキング
+## 公開ランキング
 
-NewsRadar の出発点は、微博、知乎、Bilibili、抖音のランキングを 1 ページに並べることでした。そこに小紅書が加わり、各サイトの上位 10 件、合わせて 50 件の見出しを一覧できるようになりました。
+ウェブ版は 30 分ごとに微博、知乎、Bilibili、抖音、小紅書のランキングを取得します。サービスを横断して検索し、順位と取得日時を確認して掲載元を開けます。保存済みのランキングには記録時刻を表示します。時刻は北京時間です。
 
-見出しを追うだけで、その日の話題はひと通りつかめます。一方、記事や動画をじっくり見るかどうかを決めるときは、コメント欄の一言が参考になることもあります。
+デスクトップ版は起動時と更新時に購読先から情報を取得します。詳細画面には元の順位、反応数、本文とコメントの抜粋を表示します。[機能デモ](https://batch-li.github.io/NewsRadar/demo/)ではサンプルデータを使って購読や配信を設定できます。
 
-デモに登場するのは、ビデオメモリが 8 GB のグラフィックボードです。知乎では家庭用 PC でオープンモデルを動かしたときの性能が話題になり、Bilibili には導入手順の動画が投稿されました。最初のやり取りは軽快です。動作条件が分かるのは、再生開始から 6 分後に映る設定表です。
+<details>
+<summary>記事の詳細とコメント</summary>
 
-投稿者が選んだのは 4 ビット量子化モデルで、計算の一部を CPU に振り分けていました。コメント欄には、会話が長くなったときのメモリ使用量も見たいという声が寄せられます。Reddit には、別の利用者が 1 週間分の測定記録を公開しています。
+![記事の詳細とコメント](../assets/readme/discussion.png)
 
-NewsRadar が見出しの下にコメントを添えるのは、こうした手がかりを動画の再生前に読めるようにするためです。
-
-![Bilibili の動画の概要とコメントの抜粋](../assets/readme/discussion.png)
+</details>
 
 ## 2 つの表示順
 
 **サービス別**（平台原榜）では、元の順位や再生回数、いいね数をサービスごとに確認できます。**相対人気度**（相对热度）では、それぞれの比較対象の中で上位に入る投稿から順に表示します。項目を開くと、比較対象の件数と元の数値が分かります。
 
-```mermaid
-flowchart LR
-    A["公開ランキング"]
-    B["コミュニティの投稿"]
-    C["順位 ÷ 集計件数"]
-    D["同じ条件の投稿と比較"]
-    E["相対人気度"]
-    F["時系列のフィード"]
-    G["新着情報"]
-    A --> C
-    B --> D
-    C --> E
-    D --> E
-    F --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
-
-例えば、微博で 50 件中 3 位の検索語は上位 6% です。Reddit の同じコミュニティで、投稿後の経過時間が近い 100 件のうち 4 位に入った投稿は上位 4% です。相対人気度順では、Reddit の投稿が先に表示されます。
+![ランキングとグループ内の反応から相対人気度を算出し、時系列フィードは新着順に表示](../assets/readme/ranking-ja.png)
 
 公開ランキングの集計対象は上位 50 件です。50 件に満たない場合は全件を使います。X、Bluesky、Mastodon は同一アカウントの反応数、Reddit は同一コミュニティのスコアを比較します。デスクトップ版では直近 30 日間の記録を投稿後の経過時間で分類し、異なる投稿が 10 件以上集まり、反応数に差があるグループから順位を付けます。時系列のフィードは「新着情報」（最新动态）に並びます。
 
@@ -58,7 +39,7 @@ flowchart LR
 | Mac（Apple シリコン） | `NewsRadar-macOS-arm64-beta` | `NewsRadar.app.zip` を展開し、アプリを「アプリケーション」に移動します。 |
 | Mac（Intel） | `NewsRadar-macOS-Intel-beta` | `NewsRadar.app.zip` を展開し、アプリを「アプリケーション」に移動します。 |
 
-[![今日のランキングとサービス別のサイドバー](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/)
+[![今日のランキングとサービス別のサイドバー](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. 「環境設定」（偏好设置）で DeepSeek、OpenAI、Qwen のいずれかを選び、API キーを入力します。ほかの OpenAI 互換サービスを使う場合は「カスタム」（自定义）を選び、Base URL、モデル ID、キーを入力します。
 2. 「接続テスト」（测试连接）を実行し、「設定を保存」（保存设置）を選びます。キーは接続先ごとに macOS のキーチェーンまたは Windows の資格情報マネージャーに保存されます。
@@ -93,47 +74,35 @@ flowchart LR
 | 抖音（Douyin） | 話題、順位、注目度 | 説明文が話題に合う動画 |
 | 小紅書（Xiaohongshu） | その日の話題、順位、注目度 | タイトルが話題に合う投稿 |
 
-[中国向けの設定例](../../data/config.cn.json)では、Bilibili の上位 3 本の動画からコメントを各 3 件まで取得します。ほかの 4 サービスでは、ログイン済みのブラウザに [OpenCLI](https://github.com/jackwener/opencli) を接続し、[コマンドライン版の設定](../configuration.md#chinese-social-charts)でコメント取得を有効にします。小紅書の日次ランキングと各サービスの予備データは [China Trends](https://github.com/okdataapi/china-trends) が提供しています。
+[中国向けの設定](../../data/config.cn.json)では、Bilibili の上位 3 本の動画からコメントを各 3 件まで取得します。ほかの 4 サービスでは、ログイン済みのブラウザに [OpenCLI](https://github.com/jackwener/opencli) を接続し、[コマンドライン版の設定](../configuration.md#chinese-social-charts)でコメント取得を有効にします。小紅書の日次ランキングと各サービスの予備データは [China Trends](https://github.com/okdataapi/china-trends) が提供しています。
 
 | 海外サービスと購読先 | 取得できる内容 |
 | --- | --- |
 | X | アカウントの投稿、キーワード検索、反応の多い返信。取得には別途 Apify トークンを使い、利用量に応じて課金されます。 |
 | Reddit | コミュニティの人気投稿、ユーザーの投稿、コメント |
-| GitHub | Trending と指定リポジトリのリリース。入力例は `astral-sh/uv` |
+| GitHub | Trending と指定リポジトリのリリース |
 | Hacker News | 人気記事と議論 |
 | RSS / Atom | ブログやニュースサイト。公開フィードの URL を 1 行に 1 件ずつ入力します。 |
 | Telegram | 公開チャンネルのメッセージ |
 | Bluesky、Mastodon | 公開アカウントの投稿 |
 | Google News、GDELT | キーワードに関連する記事 |
 
-[複数の情報源を組み合わせた設定例](../../data/config.example.json)には、GitHub のユーザー活動や Mastodon のハッシュタグも含まれています。企業や市場の動向は [OpenBB のウォッチリスト](../configuration.md#openbb-financial-news)で追えます。
+[複数の情報源を組み合わせた設定](../../data/config.example.json)には、GitHub のユーザー活動や Mastodon のハッシュタグも含まれています。企業や市場の動向は [OpenBB のウォッチリスト](../configuration.md#openbb-financial-news)で追えます。
 
 ## 毎日のダイジェスト
 
-先ほどのグラフィックボードの例では、動画と関連する議論を同じ欄にまとめると、テスト条件と結果を照らし合わせやすくなります。開発者による性能改善の記録は、技術ブログ欄に分けて調査の過程を残せます。
+分野ごとの基準で記事を採点し、重複する話題をまとめて要約を作成します。ダイジェストは分野別に整理され、端末に保存されます。過去の記事の検索や Markdown 形式でのコピーにも対応しています。
 
-```mermaid
-flowchart LR
-    A["ランキングと購読先"]
-    B["コメント抜粋"]
-    C["分野別に採点"]
-    D["選定・重複整理"]
-    E["ダイジェスト作成"]
-    F["ローカル保存"]
-    G["配信"]
-    A --> C
-    B --> C
-    C --> D
-    D --> E
-    E --> F
-    E --> G
-    classDef accent fill:#e3f0ff,stroke:#5389cb,color:#103867
-    class E accent
-```
+![記事とコメントの収集、分野ごとの採点、話題の統合と要約、端末への保存と配信](../assets/readme/digest-flow-ja.png)
 
-中国向けの設定例では、各ランキングから最大 30 件を取得し、[選定基準](../../profiles/social-trends/analysis.md)に沿って 10 点満点で 5 点以上の候補を残します。同じ欄で話題が重複した場合は、最高点の記事にほかの資料やコメントをまとめます。掲載数は各サービスで最大 6 件、5 つのサービスで合計 30 件までです。
+中国向けの設定では、各ランキングから最大 30 件を取得し、[選定基準](../../profiles/social-trends/analysis.md)に沿って 10 点満点で 5 点以上の候補を残します。同じ欄で話題が重複した場合は、最高点の記事にほかの資料やコメントをまとめます。掲載数は各サービスで最大 6 件、5 つのサービスで合計 30 件までです。
 
-![ローカル推論のテスト結果とコメントをまとめたダイジェスト](../assets/readme/digest.png)
+<details>
+<summary>ダイジェストの画面</summary>
+
+![ダイジェストの画面](../assets/readme/digest.png)
+
+</details>
 
 ### 編集プロファイル
 
@@ -147,7 +116,7 @@ flowchart LR
 | [AI 関連の企画](../../profiles/ai-creator/) | 記事や動画で掘り下げる題材 |
 | [フライトシミュレーション](../../profiles/flightsim-news/) | 機材やソフトの更新による操縦体験の変化 |
 
-障害調査の記事を重視する場合は、[analysis.md](../../profiles/tech-blog/analysis.md) で調査手順が詳しい記事の評価を上げます。[enrichment.md](../../profiles/tech-blog/enrichment.md) には、調査の方向を変えたログの一行を要約に残すよう指定できます。次にソースから実行したときに反映されます。
+[profiles](../../profiles/) の各フォルダーで、`analysis.md` に採点基準を、`enrichment.md` に要約の構成を指定します。
 
 ### 配信
 
@@ -165,9 +134,9 @@ cd NewsRadar
 uv run newsradar-trends
 ```
 
-`uv run newsradar-trends > trends.md` で一覧を保存できます。日本語のダイジェストを作るには、[設定例](../../data/config.cn.json)を `data/config.json` にコピーし、`ai.languages` に `["ja"]` を指定します。日本語と中国語の両方を作る場合は `["ja", "zh"]` を指定します。
+`uv run newsradar-trends > trends.md` で一覧を保存できます。日本語のダイジェストを作るには、[設定](../../data/config.cn.json)を `data/config.json` にコピーし、`ai.languages` に `["ja"]` を指定します。複数の言語も指定できます。
 
-プロジェクト直下の `.env` に `DEEPSEEK_API_KEY` を設定して、次のコマンドを実行します。設定例では候補記事とコメントを DeepSeek Flash に送り、利用量に応じて料金が発生します。[モデルの設定](../configuration.md#ai-providers)で接続先を変更できます。
+プロジェクト直下の `.env` に `DEEPSEEK_API_KEY` を設定して、次のコマンドを実行します。設定では候補記事とコメントを DeepSeek Flash に送り、利用量に応じて料金が発生します。[モデルの設定](../configuration.md#ai-providers)で接続先を変更できます。
 
 ```bash
 uv run newsradar
