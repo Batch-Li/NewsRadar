@@ -385,9 +385,9 @@ class OpenAIClient(_OpenAIChatClient):
         ),
     }
 
-    def __init__(self, config: AIConfig):
+    def __init__(self, config: AIConfig, *, api_key: Optional[str] = None):
         fallback = "no_key" if config.provider == AIProvider.OLLAMA else None
-        kwargs = {"api_key": _resolve_api_key(config, fallback=fallback)}
+        kwargs = {"api_key": api_key or _resolve_api_key(config, fallback=fallback)}
         base_url = self._resolve_base_url(config)
         if base_url:
             kwargs["base_url"] = base_url

@@ -1,0 +1,5 @@
+pywebview==6.2.1
+keyring==25.7.0
+nh3==0.3.8
+pyinstaller==6.22.3
+pillow>=11,<13

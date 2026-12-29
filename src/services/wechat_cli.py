@@ -51,12 +51,15 @@ def _render_qr(content: str) -> None:
     console.print(content, markup=False, highlight=False)
 
 
-async def _wait_for_login(client: ILinkClient, local_tokens: list[str]) -> dict | None:
+async def _wait_for_login(
+    client: ILinkClient, local_tokens: list[str], *, render_qr=None, request_code=None,
+) -> dict | None:
+    render_qr = render_qr or _render_qr
     qr = await client.get_bot_qrcode(local_tokens)
     if not qr.get("qrcode") or not qr.get("qrcode_img_content"):
         raise ValueError("WeChat did not return a login QR code")
     console.print("Scan with WeChat and confirm:")
-    _render_qr(qr["qrcode_img_content"])
+    render_qr(qr["qrcode_img_content"])
     base_url, verify_code = ILINK_BASE_URL, None
     refreshes = 0
     scanned = False
@@ -75,7 +78,8 @@ async def _wait_for_login(client: ILinkClient, local_tokens: list[str]) -> dict 
             if host:
                 base_url = host if host.startswith("http") else f"https://{host}"
         elif state == "need_verifycode":
-            verify_code = input("Verification code shown in WeChat: ").strip() or None
+            code = await request_code() if request_code else input("Verification code shown in WeChat: ")
+            verify_code = code.strip() or None
         elif state == "verify_code_blocked":
             console.print("[red]Too many failed verification attempts.[/red]")
             return None
@@ -86,7 +90,7 @@ async def _wait_for_login(client: ILinkClient, local_tokens: list[str]) -> dict 
             qr = await client.get_bot_qrcode(local_tokens)
             if not qr.get("qrcode") or not qr.get("qrcode_img_content"):
                 raise ValueError("WeChat did not return a replacement QR code")
-            _render_qr(qr["qrcode_img_content"])
+            render_qr(qr["qrcode_img_content"])
             base_url, verify_code, scanned = ILINK_BASE_URL, None, False
         await asyncio.sleep(1)
     console.print("[red]Login timed out. Run 'newsradar-wechat login' again.[/red]")

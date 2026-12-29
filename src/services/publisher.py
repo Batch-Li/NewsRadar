@@ -71,14 +71,17 @@ class DigestPublisher:
             self.console.print(f"{self.icons['email']} Checking for new email subscriptions...")
             self.email.check_subscriptions(self.storage)
 
-    async def publish(self, items: list[ContentItem], *, total_fetched: int, date: str) -> list[PublishedDigest]:
+    async def publish(
+        self, items: list[ContentItem], *, total_fetched: int, date: str,
+        copy_for_pages: bool = True,
+    ) -> list[PublishedDigest]:
         published = []
         for lang in self.languages:
             localized = localized_items(items, lang)
             summary = await self.summarizer.generate_summary(localized, date, total_fetched, language=lang)
             path = self.storage.save_daily_summary(date, summary, language=lang)
             self.console.print(f"{self.icons['save']} Saved {lang.upper()} summary to: {path}\n", markup=False)
-            digest = PublishedDigest(lang, pages_saved=self._publish_pages(summary, date, lang))
+            digest = PublishedDigest(lang, pages_saved=copy_for_pages and self._publish_pages(summary, date, lang))
             published.append(digest)
 
             if self.email:
