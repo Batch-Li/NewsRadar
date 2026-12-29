@@ -3,6 +3,10 @@ plugins {
     id 'com.android.application' version '8.5.2'
 }
 
+def releaseVersion = file('../pyproject.toml').getText('UTF-8').find(/(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"\s*$/) { line, version -> version }
+if (!releaseVersion) throw new GradleException("Missing project version")
+def (major, minor, patch) = releaseVersion.tokenize('.').collect { it.toInteger() }
+if (major >= 2100 || minor >= 1000 || patch >= 1000) throw new GradleException("Invalid Android version")
 def shared = layout.buildDirectory.dir("generated/newsradar")
 tasks.register("prepareReader", Sync) {
     into shared
@@ -20,12 +24,14 @@ tasks.register("prepareReader", Sync) {
 android {
     namespace 'io.github.batchli.newsradar'
     compileSdk 35
+    buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId 'io.github.batchli.newsradar'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '0.2.0'
+        // The first distributed APK already used version code 2.
+        versionCode = releaseVersion == '0.2.0' ? 2 : major * 1000000 + minor * 1000 + patch
+        versionName = releaseVersion
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -33,6 +39,12 @@ android {
     }
     sourceSets.main.assets.srcDir(shared.map { it.dir('assets') })
     sourceSets.main.res.srcDir(shared.map { it.dir('res') })
+}
+
+dependencies {
+    implementation 'androidx.core:core:1.13.1'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }
 
 tasks.named('preBuild').configure { dependsOn 'prepareReader' }

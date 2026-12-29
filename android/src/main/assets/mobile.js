@@ -4,6 +4,11 @@
   const pending=new Map();
   let serial=0, generation=0, progress={}, last=null;
   let prefs;
+  const batchLifetime=5*60*1000;
+  // Subscription addresses may contain private tokens. Keep this cache in memory only.
+  const feeds=new Map();
+  const feedLifetime=12*60*60*1000;
+  const feedTime=ms=>new Date(ms+8*3600000).toISOString().slice(5,19).replace('T',' ');
   const domestic=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
   const defaults={sources:domestic,endpoint:'https://api.deepseek.com',model:'deepseek-flash',
     take:30,limit:6,threshold:5,webhook:false,platform:'feishu',xFeed:'',rss:'',reddit:'technology',github:''};
@@ -65,43 +70,81 @@
     return items;
   }
   async function refresh(token,cacheOnly=false){
-    const result={items:[],health:{},updated:'',offline:false};
+    const result={items:[],health:{},updated:'',offline:false,delayed:false,latestStatus:''};
+    if(!cacheOnly)last=null;
     const names=prefs.sources.filter(n=>domestic.includes(n));
     if(names.length){
       try{
-        const charts=await window.chartApi(cacheOnly?'cached':'refresh');
-        result.updated=charts.updated;
-        result.offline=charts.offline;
+        const charts=await window.chartApi(cacheOnly?'cached':'refresh',cacheOnly?null:{
+          sources:names,load:()=>call('charts',{sources:names})
+        });
+        ensure(token);
         for(const name of names){
           result.items.push(...charts.items.filter(r=>r.platform===name).slice(0,prefs.take));
           result.health[name]=charts.health[name];
         }
-      }catch{for(const name of names)result.health[name]={status:'missing'};}
+        // Display the newest selected source, even when the public file also contains newer, disabled sources.
+        const newest=result.items.reduce((a,b)=>!a||b.timestamp>a.timestamp?b:a,null);
+        if(newest){
+          result.updated=result.health[newest.platform].time;
+          result.delayed=result.health[newest.platform].status==='delayed';
+          result.latestStatus=result.health[newest.platform].status;
+          result.offline=result.items.every(i=>result.health[i.platform].status==='cached');
+        }
+      }catch{
+        ensure(token);
+        for(const name of names)result.health[name]={status:'missing'};
+      }
     }
     if(cacheOnly)return result;
+    let newestFeed=0;
     for(const platform of prefs.sources.filter(n=>!domestic.includes(n))){
       const items=[];
-      let failures=0;
+      let failures=0,fetched=0,latest=0,expiresAt=Infinity;
       for(const url of feedUrls(platform,prefs)){
         ensure(token);
         progress={label:'正在读取 '+labels[platform]};
-        try{items.push(...parseFeed(platform,await call('feed',{url})));}catch{failures++;}
+        const key=platform+'|'+url;
+        let feed;
+        try{
+          const rows=parseFeed(platform,await call('feed',{url}));
+          ensure(token);
+          feed={rows,time:Date.now()};
+          feeds.set(key,feed);
+          fetched+=rows.length;
+        }catch{
+          ensure(token);
+          failures++;
+          feed=feeds.get(key);
+        }
+        if(!feed?.rows.length||Date.now()>=feed.time+feedLifetime)continue;
+        items.push(...feed.rows);
+        latest=Math.max(latest,feed.time);
+        expiresAt=Math.min(expiresAt,feed.time+feedLifetime);
       }
       result.items.push(...items.sort((a,b)=>b.timestamp-a.timestamp).slice(0,prefs.take));
-      result.health[platform]={status:items.length?(failures?'partial':'direct'):failures?'missing':'empty'};
+      const status=fetched?(failures?'partial':'direct'):items.length?'cached':failures?'missing':'empty';
+      const preciseTime=latest?feedTime(latest):'';
+      result.health[platform]={status,preciseTime,expiresAt};
+      if(latest>newestFeed&&preciseTime.slice(0,16)>=result.updated){
+        newestFeed=latest;
+        result.updated=preciseTime.slice(0,16);
+        result.latestStatus=status;
+        result.delayed=false;
+      }
     }
     ensure(token);
     if(!result.items.length)throw new Error('未获取到榜单，请检查网络或订阅设置。');
-    if(!result.updated)result.updated=new Date().toLocaleString('zh-CN',{hour12:false});
-    last=result;
+    result.offline=result.items.every(i=>result.health[i.platform].status==='cached');
+    last={result,until:Math.min(Date.now()+batchLifetime,
+      ...Object.values(result.health).map(info=>info.expiresAt??Infinity))};
     return result;
   }
   const esc=text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  const plain=text=>String(text).replace(/\s+/g,' ').replace(/[<>[\]`*\\]/g,'').trim();
   function read(markdown){
     const html=markdown.split('\n').map(line=>{
       const link=line.match(/^- \[(.*)\]\((https:\/\/.+)\)$/);
-      if(link&&safeUrl(link[2]))return '<p><a href="'+esc(link[2])+'">'+esc(link[1].replace(/\\(.)/g,'$1'))+'</a></p>';
+      if(link&&safeUrl(link[2]))return '<p class="'+(markdown.startsWith('# 每日简报')?'citation':'savedLink')+'"><a href="'+esc(link[2])+'">'+esc(link[1].replace(/\\(.)/g,'$1'))+'</a></p>';
       const match=line.match(/^(#{1,3}|>) (.+)$/);
       if(!match)return line?'<p>'+esc(line)+'</p>':'';
       const tag=match[1]==='>'?'blockquote':'h'+match[1].length;
@@ -110,44 +153,20 @@
     return {html,markdown};
   }
   async function generate(deliver,token){
-    const {items}=last||await refresh(token);
-    const unique=Array.from(new Map(items.map(item=>[item.url,item])).values());
-    const ranked=[];
-    for(let start=0;start<unique.length;start+=30){
-      ensure(token);
-      progress={label:'正在分析 '+Math.min(start+30,unique.length)+' / '+unique.length};
-      const batch=unique.slice(start,start+30).map((item,i)=>({id:i,title:item.title,source:labels[item.platform]}));
-      const response=await call('model',{items:batch});
-      ensure(token);
-      let parsed;
-      try{parsed=JSON.parse(response.slice(response.indexOf('{'),response.lastIndexOf('}')+1));}catch{}
-      if(!Array.isArray(parsed?.items))throw new Error('未收到结构化摘要，请检查模型设置。');
-      for(const r of parsed.items){
-        if(!Number.isInteger(r?.id)||!batch[r.id]||typeof r.summary!=='string'||!r.summary.trim()||
-           !Number.isFinite(r.score)||r.score<prefs.threshold||r.score>10)continue;
-        ranked.push({...unique[start+r.id],score:r.score,summary:plain(r.summary).slice(0,420)});
+    const batchData=last&&Date.now()<last.until?last.result:await refresh(token);
+    ensure(token);
+    const status=batchData.offline?'本地缓存':batchData.delayed?'更新延迟':'';
+    const stamp=[batchData.updated,status].filter(Boolean).join(' · ');
+    const groups=prefs.sources.map(name=>batchData.items.filter(item=>item.platform===name));
+    const items=[];
+    for(let i=0;i<prefs.take;i++){
+      for(const group of groups){
+        const item=group[i];
+        if(item&&safeUrl(item.url))items.push({title:item.title,url:item.url,source:labels[item.platform]});
       }
     }
-    const counts={},seen=new Set(),lines=[];
-    for(const row of ranked.sort((a,b)=>b.score-a.score)){
-      const key=row.title.replace(/\s+/g,'').toLowerCase();
-      if(seen.has(key)||(counts[row.platform]||0)>=prefs.limit)continue;
-      counts[row.platform]=(counts[row.platform]||0)+1;
-      seen.add(key);
-      lines.push('## '+plain(row.title),'',row.summary,'',
-        '- ['+labels[row.platform]+' · '+row.score+' 分]('+row.url.replaceAll('(','%28').replaceAll(')','%29')+')','');
-    }
-    if(!seen.size)throw new Error('本次没有入选条目，可调整最低评分。');
-    const selection='采集 '+items.length+' · 入选 '+seen.size;
-    const markdown=['# 每日简报','', '> '+selection,'',...lines].join('\n');
-    progress={label:'正在保存简报',publishing:true};
-    const history=await call('archive',{markdown,ai:true});
-    let delivery='';
-    if(deliver){
-      progress={label:'正在推送',publishing:true};
-      try{delivery=await call('push',{text:markdown});}catch{delivery='简报已保存，请检查推送设置。';}
-    }
-    return {digest:read(markdown),history,delivery,selection};
+    const analysis=await call('startAnalysis',{items,stamp,threshold:prefs.threshold,limit:prefs.limit,deliver});
+    return {...batchData,analysis};
   }
   window.mobileApi=async(action,data={})=>{
     const token=generation;
@@ -165,7 +184,7 @@
           }
         }
         const state=await call(action,data);
-        if(action==='save'){generation++;last=null;}
+        if(action==='save'){generation++;last=null;feeds.clear();}
         prefs=state.prefs={...defaults,...state.prefs};
         if(action==='state')Object.assign(state,await refresh(generation,true));
         return state;
@@ -175,7 +194,8 @@
         await call('model',{test:true,prefs:data.prefs,key:data.key});
         ensure(token);
         return '连接成功';
-      case 'initial':return refresh(token);
+      case 'initial':
+        try{return await refresh(token);}finally{if(generation===token)progress={};}
       case 'refresh':
         progress={label:'正在读取热榜'};
         try{return await refresh(token);}finally{progress={};}

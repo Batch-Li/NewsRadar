@@ -174,4 +174,37 @@ def test_publish_only_reviewed_release_at_tested_commit(project, monkeypatch):
     assert create.call_args.args[0][:8] == [
         "gh", "release", "create", "v2.0.0", "--target", sha, "--title", "v2.0.0: Custom Profiles"
     ]
+    assert "--draft" in create.call_args.args[0]
     assert create.call_args.kwargs["input"] == "Highlights\n\nPrevious notes."
+
+
+def test_verify_asset_inventory_and_provenance(project, monkeypatch):
+    import hashlib
+    from zipfile import ZipFile
+
+    folder = project / "packages"
+    folder.mkdir()
+    sha = "a" * 40
+    for name in ("NewsRadar-Android.apk", "NewsRadar-Windows-x64-Setup.exe",
+                 "NewsRadar-macOS-arm64.dmg", "NewsRadar-macOS-Intel.dmg"):
+        (folder / name).write_bytes(name.encode())
+    with ZipFile(folder / "NewsRadar-2.0.0-Source.zip", "w") as source:
+        source.comment = sha.encode()
+
+    def digest(path):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    manifest = folder / "SHA256SUMS.txt"
+    manifest.write_text("".join(f"{digest(p)}  {p.name}\n" for p in folder.iterdir()))
+    assets = [{"name": p.name, "state": "uploaded", "size": p.stat().st_size,
+               "digest": "sha256:" + digest(p)} for p in folder.iterdir()]
+    metadata = {"tagName": "v2.0.0", "targetCommitish": sha, "assets": assets}
+    monkeypatch.setattr(release, "output", lambda *args: sha if args[0] == "git" else json.dumps(metadata))
+    release.verify_assets(folder)
+    metadata["assets"] = assets[:-1]
+    with pytest.raises(SystemExit, match="incomplete"):
+        release.verify_assets(folder)
+    metadata["assets"] = assets
+    assets[0]["digest"] = "sha256:" + "0" * 64
+    with pytest.raises(SystemExit, match="checksum mismatch"):
+        release.verify_assets(folder)

@@ -28,7 +28,7 @@ class PublishedDigest:
     """A saved local digest and the outcomes of its optional destinations."""
 
     language: str
-    pages_saved: bool
+    pages_saved: bool | None  # None when no Jekyll export was requested.
     deliveries: dict[str, DeliveryCount] = field(default_factory=dict)
 
 
@@ -73,7 +73,7 @@ class DigestPublisher:
 
     async def publish(
         self, items: list[ContentItem], *, total_fetched: int, date: str,
-        copy_for_pages: bool = True,
+        copy_for_pages: bool = False,
     ) -> list[PublishedDigest]:
         published = []
         for lang in self.languages:
@@ -81,7 +81,7 @@ class DigestPublisher:
             summary = await self.summarizer.generate_summary(localized, date, total_fetched, language=lang)
             path = self.storage.save_daily_summary(date, summary, language=lang)
             self.console.print(f"{self.icons['save']} Saved {lang.upper()} summary to: {path}\n", markup=False)
-            digest = PublishedDigest(lang, pages_saved=copy_for_pages and self._publish_pages(summary, date, lang))
+            digest = PublishedDigest(lang, pages_saved=self._publish_pages(summary, date, lang) if copy_for_pages else None)
             published.append(digest)
 
             if self.email:
@@ -115,7 +115,7 @@ class DigestPublisher:
                 style="yellow", markup=False,
             )
             return False
-        self.console.print(f"{self.icons['document']} Copied {lang.upper()} summary to GitHub Pages: {path}\n", markup=False)
+        self.console.print(f"{self.icons['document']} Copied {lang.upper()} summary to local Jekyll post: {path}\n", markup=False)
         return True
 
     async def notify_failure(self, error: Exception) -> None:

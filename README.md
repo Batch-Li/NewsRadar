@@ -1,6 +1,6 @@
 # NewsRadar · 全网热点观察站
 
-[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.0)　·　[中文指南](docs/i18n/README.zh.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1)　·　[中文指南](docs/i18n/README.zh.md)
 
 **简体中文** · [English](docs/i18n/README.en.md) · [日本語](docs/i18n/README.ja.md) · [Français](docs/i18n/README.fr.md)
 
@@ -10,7 +10,7 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 ## 公开热榜
 
-[网页版](https://batch-li.github.io/NewsRadar/)每 30 分钟定时采集微博、知乎、B 站、抖音和小红书的公开榜单。首页显示标题、排名和榜单时间，支持跨平台搜索和跳转来源。各平台分别标明采集时间或快照时间，统一使用北京时间。
+[网页版](https://batch-li.github.io/NewsRadar/)通过 GitHub Actions 采集微博、知乎、B 站、抖音和小红书的公开榜单，任务计划每 30 分钟执行一次。首页显示标题、排名和榜单时间，支持跨平台搜索和跳转来源。各平台分别标明采集时间或快照时间，统一使用北京时间。
 
 桌面版启动或刷新时直接采集所选来源。条目详情包含内容摘要、互动数据和评论摘选。独立的[功能演示](https://batch-li.github.io/NewsRadar/demo/)使用示例数据，可体验订阅、简报和推送设置。
 
@@ -35,18 +35,20 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
-| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Android.apk) | 打开 APK 安装 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
+| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | 打开 APK 安装 |
 
-[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-0.2.0-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
+[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
+
+Android 版可在「设置 → 检查更新」下载新版。打开应用时每天自动检查一次。首次更新时，按系统提示允许 NewsRadar 安装应用，再确认安装。原有订阅、密钥和简报保留在手机上。
 
 ## 本地速览
 
 打开「本地速览」可按来源阅读标题和原文，复制为 Markdown。桌面和 Android 版还可保存速览，在历史记录中按日期、正文或类型检索。速览在本机生成，无需模型密钥。
 
-「来源状态」显示采集时间、快照和缺失来源。网页刷新失败时可回看浏览器中仍有效的榜单。Android 版读取公开热榜，支持 RSS、GitHub 发布、Reddit、Hacker News 和 X 的 RSS 订阅，支持系统分享与群机器人推送。
+「来源状态」显示采集时间、快照和缺失来源。网页刷新失败时可回看浏览器中仍有效的榜单。Android 版直接刷新微博、知乎、B 站和抖音，小红书读取公开日榜。刷新后会显示新增条数与来源状态。海外订阅支持 RSS、GitHub 发布、Reddit、Hacker News 和 X 的 RSS 订阅。
 
 [![NewsRadar 在线预览，左侧选择国内外信息源，右侧浏览热点和评论](docs/assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -56,7 +58,7 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 1. 在「偏好设置」中选择模型服务。DeepSeek、OpenAI 和通义千问已预设接口地址和模型名，填写 API Key 即可。接入其他 OpenAI 兼容服务时，选择「自定义」，填写 Base URL、模型名和密钥。
 2. 点击「测试连接」，保存设置。密钥由 macOS 钥匙串或 Windows 凭据管理器保管，Android 版使用系统密钥库加密保存。
-3. 在「今日热榜」中点击「AI 简报」。最新简报保存在「我的简报」，往期版本可从「历史记录」打开。
+3. 桌面版在「今日热榜」中点击「AI 简报」。Android 版从底部进入「简报」，点击「后台分析」。分析期间可继续阅读或切换应用，完成后可从通知打开简报。在「历史记录」中可检索每日简报与本地速览。
 
 ### 个性化
 
@@ -77,7 +79,7 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 ## 信息源
 
-在侧栏选择平台可单独浏览其内容。账号、社区和博客订阅统一在「信息源」中管理。
+桌面版在侧栏切换平台，Android 版在热榜上方横滑选择。桌面版的「信息源」和 Android 版的「订阅」用于管理账号、社区与博客。
 
 | 国内平台 | 热榜 | 评论 |
 | --- | --- | --- |
@@ -135,7 +137,7 @@ NewsRadar 按栏目为候选内容评分，过滤低于门槛的条目。同一�
 
 ### 消息推送
 
-在桌面侧栏打开「消息推送」，配置收件地址或连接机器人。生成简报时，选择「仅保存到本地」或「生成并推送」。
+在桌面侧栏打开「消息推送」，配置收件地址或连接机器人。Android 版从「设置」进入「消息推送」配置群机器人。生成简报时，选择「仅保存到本地」或「生成并推送」。
 
 | 渠道 | 设置 |
 | --- | --- |
@@ -171,15 +173,18 @@ uv run newsradar-wizard
 uv run newsradar
 ```
 
+[每日任务](scripts/daily-run.sh)读取最近 24 小时的内容，生成本地简报并按设置投递。导出 Jekyll 文章时可加 `--export-pages`，文件写入 `docs/_posts/`。
+
 ## 扩展
 
 - [自定义栏目](docs/profiles.md) · [全文提取](docs/extractors.md) · [往期检索](docs/profiles.md#historical-news-search)
 - [Agent Skill](docs/agent-skill.md) 让助手配置订阅和投递。[MCP 服务](src/mcp/README.md) 支持分步采集、筛选和生成简报。
-- [配置手册](docs/configuration.md) · [开发指南](CONTRIBUTING.md) · [第三方许可](third_party/licenses/)
+- [数据与隐私](docs/i18n/README.zh.md#数据与隐私) · [配置手册](docs/configuration.md) · [开发指南](CONTRIBUTING.md) · [第三方许可](third_party/licenses/)
 
 ## 版本记录
 
 <!-- whats-new:start -->
+- **[v0.2.1 — 应用内更新、后台分析与来源刷新](CHANGELOG.md)**
 - **[v0.2.0 — 四端安装包与本地速览](CHANGELOG.md)**
 - **[v0.1.0 — 五平台热榜与评论采集](CHANGELOG.md)**
 <!-- whats-new:end -->

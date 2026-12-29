@@ -1,6 +1,6 @@
 # NewsRadar · Votre revue de presse quotidienne
 
-[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.0) · [Configuration](../configuration.md)
+[**Classements publics**](https://batch-li.github.io/NewsRadar/) · [Démo interactive](https://batch-li.github.io/NewsRadar/demo/) · [Téléchargements](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · [日本語](README.ja.md) · **Français**
 
@@ -10,7 +10,7 @@ NewsRadar est un lecteur d’actualités pour Windows, macOS et Android. Il rass
 
 ## Classements publics
 
-La version web consulte les classements de Weibo, Zhihu, Bilibili, Douyin et Xiaohongshu toutes les 30 minutes. Vous pouvez lancer une recherche sur les cinq plateformes, consulter les rangs et ouvrir les liens d’origine. Chaque fiche indique l’heure de collecte ou celle du relevé utilisé, à l’heure de Pékin.
+La collecte des classements de Weibo, Zhihu, Bilibili, Douyin et Xiaohongshu est programmée toutes les 30 minutes. Vous pouvez lancer une recherche sur les cinq plateformes, consulter les rangs et ouvrir les liens d’origine. Chaque fiche indique l’heure de collecte ou celle du relevé utilisé, à l’heure de Pékin.
 
 L’application de bureau interroge les sources sélectionnées au démarrage et à chaque actualisation. Les fiches affichent les réactions, des extraits et les commentaires. La [démo interactive](https://batch-li.github.io/NewsRadar/demo/) propose des données fictives pour découvrir les abonnements, la sélection et l’envoi.
 
@@ -35,24 +35,26 @@ L’application conserve 30 jours de relevés locaux et regroupe les publication
 
 | Plateforme | Fichier | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
-| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
-| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
-| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Android.apk) | Ouvrez le fichier APK. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | Lancez le programme d’installation. |
+| Mac avec puce Apple | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | Faites glisser NewsRadar dans Applications. |
+| Mac Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | Faites glisser NewsRadar dans Applications. |
+| Android 8.0 ou version ultérieure | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | Ouvrez le fichier APK. |
 
-[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-0.2.0-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
+[Code source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [Sommes de contrôle](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [Droits d’auteur](../../COPYRIGHT.md)
+
+Sur Android, ouvrez **Réglages → Rechercher une mise à jour** (设置 → 检查更新). L’application vérifie aussi les nouveautés une fois par jour à l’ouverture. Touchez **Télécharger et installer** (下载并安装), autorisez les installations depuis NewsRadar à la première demande, puis confirmez. Vos abonnements, clés et revues restent sur le téléphone.
 
 ## Aperçu local
 
 L’**aperçu local** (本地速览) regroupe les titres et les liens par source sur votre appareil, sans clé API. Copiez les liens au format Markdown. Sur ordinateur et sur Android, enregistrez les éditions et recherchez-les par date, texte ou type.
 
-L’**état des sources** (来源状态) indique les heures de collecte, les relevés et les sources indisponibles. La version web conserve les classements récents en cas d’échec de l’actualisation. Android prend en charge les classements publics, RSS, les versions GitHub, Reddit, Hacker News et les flux RSS pour X. Le menu de partage et les webhooks permettent d’envoyer la revue.
+L’**état des sources** (来源状态) indique les heures de collecte, les relevés et les sources indisponibles. La version web conserve les classements récents en cas d’échec de l’actualisation. Android interroge directement quatre plateformes et consulte le classement quotidien de Xiaohongshu. Il prend aussi en charge RSS, les versions GitHub, Reddit, Hacker News et les flux RSS pour X. Le menu de partage et les webhooks permettent d’envoyer la revue.
 
 [![Les tendances du jour, les filtres par source et la recherche](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. Dans **Préférences** (偏好设置), choisissez DeepSeek, OpenAI ou Qwen et saisissez votre clé API. Pour un autre service compatible avec l’API Chat Completions d’OpenAI, choisissez **Personnalisé** (自定义) et indiquez l’URL de base, le nom du modèle et la clé.
-2. Cliquez sur **Tester la connexion** (测试连接), puis sur **Enregistrer** (保存设置). Le trousseau de macOS ou le gestionnaire d’informations d’identification de Windows conserve la clé associée à cette adresse.
-3. Dans **Tendances du jour** (今日热榜), cliquez sur **Générer la revue** (AI 简报). La dernière édition se trouve dans **Ma revue** (我的简报) et les précédentes dans **Historique** (历史记录).
+2. Cliquez sur **Tester la connexion** (测试连接), puis sur **Enregistrer** (保存设置). Le trousseau de macOS ou le gestionnaire d’informations d’identification de Windows conserve la clé associée à cette adresse. Sur Android, la clé est chiffrée à l’aide d’Android Keystore.
+3. Sur ordinateur, choisissez **Revue IA** (AI 简报) dans **Tendances du jour** (今日热榜). Sur Android, touchez **Revue** (简报), puis **Analyser en arrière-plan** (后台分析). Vous pouvez changer d’application et ouvrir la revue depuis la notification de fin d’analyse. L’**historique** (历史记录) regroupe les aperçus et les revues enregistrés.
 
 ### Personnalisation
 
@@ -160,6 +162,7 @@ Vous trouverez l’édition française dans `data/summaries/newsradar-YYYY-MM-DD
 ## Historique
 
 <!-- whats-new:start -->
+- **[v0.2.1 — Mise à jour intégrée, analyse en arrière-plan et actualisation des sources](../../CHANGELOG.md)**
 - **[v0.2.0 — Programmes d’installation et aperçu local](../../CHANGELOG.md)**
 - **[v0.1.0 — Tendances et commentaires](../../CHANGELOG.md)**
 <!-- whats-new:end -->

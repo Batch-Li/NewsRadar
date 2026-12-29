@@ -17,8 +17,9 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     $('#query').focus();
   }
   function health(){
-    $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="drawer" role="dialog" aria-label="来源状态">
+    $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="drawer sourcesPanel" role="dialog" aria-label="来源状态">
        <div class="detailnav"><h2>来源状态</h2>${action('close','x','关闭')}</div>
+       <div class="sourceFeedback" role="status"></div>
        ${sourceStatus()||'<p>正在读取榜单</p>'}
        <button class="primary" data-act="refresh">${icon('refresh')}刷新热榜</button></section>`;
     const details=$('.drawer details');
@@ -26,7 +27,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
   }
   function row({index,title,platform,rank,metric,time,author},label,compare){
     const info=state.health[platform];
-    const stale=['partial','cached','snapshot'].includes(info?.status);
+    const stale=['partial','cached','snapshot','delayed','published'].includes(info?.status);
     const caption=[brands[platform][0],stale?healthLabels[info.status]:'',info?.time||time||metric||author].filter(Boolean);
     return `<button class="story" data-item="${index}">
       ${badge(platform)}<span class="storyBody"><span>${esc(title)}</span><small>${esc(caption.join('  ·  '))}</small></span>
@@ -37,15 +38,18 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     const platform=state.source;
     const items=state.items.filter(row=>!platform||platform===row.platform);
     const health=state.health[platform];
-    const clock=health?.time||state.updated;
+    const clock=platform?health?.time:state.updated;
+    const status=platform?health?.status:state.latestStatus;
+    const labelTime=state.offline||status==='cached'?'缓存':status==='snapshot'?'快照':status==='published'?'已发布榜单':
+      status==='delayed'?'更新延迟':clock?'更新':'';
     const label=platform?brands[platform][0]:'今日热榜';
     const count=state.loading&&!items.length?'正在读取热点…':platform?items.length+' 条动态':new Set(items.map(i=>i.platform)).size+' 个来源 · '+items.length+' 条热点';
-    const warn=state.offline||Object.values(state.health).some(r=>['missing','partial','cached'].includes(r.status));
+    const warn=state.offline||Object.values(state.health).some(r=>['missing','partial','cached','delayed','published'].includes(r.status));
     const list=state.loading&&!items.length?'<div class="loadingRows" role="status" aria-label="更新中">'+'<div></div>'.repeat(5)+'</div>':rows();
     const chips=['',...state.prefs.sources].map(name=>`<button ${name?'data-source="'+name+'"':'data-nav="today"'} aria-pressed="${name===platform}">${name?brands[name][0]:'全部'}</button>`).join('');
     return `<section class="sky">
         <h1>${label}</h1><p>${count}</p>
-        <button data-act="platform-health" class="${warn?'warn':''}">${icon('history',14)}${clock?esc(clock):'来源状态'} ${state.offline||health?.status==='cached'?'缓存':health?.status==='snapshot'?'快照':clock?'更新':''}${icon('next',13)}</button>
+        <button data-act="platform-health" class="${warn?'warn':''}">${icon('history',14)}${clock?esc(clock):'来源状态'} ${labelTime}${icon('next',13)}</button>
       </section>
       <div class="switches"><nav class="platforms" aria-label="平台">${chips}</nav>
       <div class="sorter">${platform?'<strong>平台原榜</strong>':
@@ -57,19 +61,91 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     return `<div class="pagehead"><h1>我的简报</h1><button data-nav="history" class="text">${icon('history',18)}历史记录</button></div>
       <section class="firstDigest">${icon('digest',42)}<h2>每日简报</h2>
       <p>按订阅和评分筛选热点，合并话题并生成摘要。</p>
-      <button class="primary" data-act="generate">${icon('spark')}${state.stored.key?'生成简报':'连接模型'}</button>
+      <button class="primary" data-act="generate">${icon('spark')}${state.stored.key?'后台分析':'连接模型'}</button>
       <button class="text" data-nav="quick">阅读本地速览</button></section>
       ${state.history.length?`<div class="recent"><h2>最近保存</h2><div class="group">${historyRows(state.history.slice(0,3))}</div></div>`:''}`;
+  }
+  function analysis(){
+    const slot=$('#analysis');
+    if(!slot)return;
+    const job=state.analysis;
+    const active=job?.state==='running';
+    slot.hidden=!active;
+    if(!active){slot.innerHTML='';return;}
+    slot.innerHTML=`<span class="spinner"></span><span>${esc(job.label)}</span><span class="spacer"></span>
+      ${job.cancelable?'<button class="text" data-act="stop-analysis">取消</button>':''}`;
+  }
+  let checking,installing=false;
+  function updateBadge(){
+    const release=state.release;
+    $('.tabbar [data-nav="settings"]')?.classList.toggle('hasUpdate',!!release?.available);
+    const label=$('[data-update-version]');
+    if(label)label.textContent=release?.available?'新版 '+release.version:'v'+state.version;
+  }
+  function updateSheet(message=''){
+    const release=state.release;
+    const available=!!release?.available&&!message;
+    const title=message||(available?'发现新版本':'已是最新版本');
+    const size=available?(release.size/1048576).toFixed(1)+' MB':'';
+    $('#modal').innerHTML=`<div class="shade" data-act="close"></div>
+      <section class="drawer updatePanel" role="dialog" aria-label="软件更新">
+        <div class="detailnav"><h2>软件更新</h2>${action('close','x','关闭')}</div>
+        <div class="releaseHead"><img src="icon.svg" width="50" height="50" alt="">
+          <div><strong>${esc(title)}</strong><small>NewsRadar ${esc(state.version)}${available?' → '+esc(release.version)+' · '+size:''}</small></div>
+        </div>
+        ${available&&release.notes?'<p>'+esc(release.notes)+'</p>':''}
+        ${available?'<button class="primary" data-act="install-update">下载并安装</button>':
+          message?'<button class="primary" data-act="check-update">重新检查</button>':''}
+        <button class="text" data-act="release-page">查看发布记录 ${icon('open',15)}</button>
+      </section>`;
+  }
+  async function checkUpdate(automatic=false){
+    if(installing || (automatic&&checking))return;
+    if(!automatic)$('#modal').innerHTML='<div class="shade" data-act="close"></div><section class="prompt" role="status" data-checking><span class="spinner"></span><h2>正在检查更新</h2><button class="text" data-act="close">取消</button></section>';
+    if(!checking)checking=window.mobileApi('checkUpdate',{automatic}).finally(()=>{checking=null;});
+    try{
+      state.release=await checking;
+      updateBadge();
+      if(!automatic&&$('[data-checking]'))updateSheet();
+      else if(automatic&&state.release.available&&!$('#modal').childElementCount&&state.page==='today'&&!state.busy){
+        const seen='newsradar.announced';
+        if(localStorage.getItem(seen)!==state.release.version){
+          updateSheet();
+          localStorage.setItem(seen,state.release.version);
+        }
+      }
+    }catch(error){
+      if(!automatic&&$('[data-checking]'))updateSheet(error.message);
+    }
+  }
+  async function installUpdate(){
+    if(installing||!state.release?.available)return;
+    installing=true;
+    const button=$('[data-act="install-update"]');
+    button.disabled=true;
+    button.textContent='正在下载并校验…';
+    try{
+      await window.mobileApi('installUpdate',{version:state.release.version});
+    }catch(error){
+      if(button.isConnected)updateSheet(error.message);
+    }finally{
+      installing=false;
+      button.disabled=false;
+      button.textContent='下载并安装';
+    }
   }
   function draw(views){
     const page=state.page;
     const extra=page==='settings'?`<h2>更多</h2><div class="group">
       <button class="more" data-nav="push">${icon('push')}消息推送<span class="spacer"></span>${icon('next',15)}</button>
+      <button class="more" data-act="check-update">${icon('refresh')}检查更新<span class="spacer"></span><small data-update-version></small>${icon('next',15)}</button>
       <button class="more" data-act="about"><img src="icon.svg" width="24" height="24" alt="">关于 NewsRadar<span class="spacer"></span><small>Batch-Li</small>${icon('next',15)}</button></div>`:'';
-    $('#root').innerHTML=`<main class="${['feeds','settings','push','history'].includes(page)?'grouped':''}">${page==='today'?header():''}<div class="scroll"><div class="content ${page}">${page==='today'?today():views[page]()}${extra}</div></div></main>${tabbar()}<div id="modal"></div>`;
+    $('#root').innerHTML=`<main class="${['feeds','settings','push','history'].includes(page)?'grouped':''}">${page==='today'?header():''}<div class="scroll"><div class="content ${page}">${page==='today'?today():views[page]()}${extra}</div></div></main><div id="analysis" role="status" hidden></div>${tabbar()}<div id="modal"></div>`;
+    analysis();
+    updateBadge();
     const active=$('.platforms [aria-pressed=true]');
     if(active)active.parentElement.scrollLeft=Math.max(0,active.offsetLeft-(active.parentElement.clientWidth-active.offsetWidth)/2);
     if(page==='today'&&state.query)search();
   }
-  return {row,draw,search,health,emptyDigest};
+  return {row,draw,search,health,emptyDigest,analysis,checkUpdate,installUpdate};
 };

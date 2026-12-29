@@ -5,6 +5,7 @@ NewsRadar 使用 Python 3.11.5 及以上版本和 uv。在仓库根目录运行�
 ```bash
 uv sync --locked --extra dev
 uv run --locked --extra dev pytest
+node --test tests/reader.test.cjs
 ```
 
 - 新增信息源时，在 `src/models.py` 中定义配置和注册项，在 `src/scrapers/` 实现采集，再接入 `SourceCollector`。用离线样例覆盖正常返回、空结果和单源失败。
@@ -28,3 +29,8 @@ uv run --no-sync python -m desktop.launch
 ## Android
 
 使用 JDK 17 和 Android SDK 35。在 `android/` 目录运行 `./gradlew assembleRelease`，Windows 使用 `gradlew.bat assembleRelease`。未签名 APK 位于 `android/build/outputs/apk/release/`。使用本机专用密钥签名，私钥和密码保留在仓库外。
+
+
+## 发布
+
+版本号取自 `pyproject.toml`。合并发布 PR 后，工作流创建草稿。将同一提交构建的三个桌面安装包、已签名的 APK、`git archive` 导出的源码 ZIP 和 `SHA256SUMS.txt` 上传到草稿。使用 `python3 scripts/release.py verify-assets <安装包目录>` 核对文件、提交号与 SHA-256，完成安装验收后再发布。

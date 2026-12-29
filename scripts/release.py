@@ -1,6 +1,7 @@
-"""Remind the maintainer, prepare a version bump or publish a CI-tested release PR."""
+"""Remind the maintainer, prepare a version bump, draft a release or verify its assets."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import subprocess
 import tomllib
 from datetime import date, datetime, timezone
 from pathlib import Path
+from zipfile import ZipFile
 
 
 CHANGELOG = Path("CHANGELOG.md")
@@ -234,9 +236,50 @@ def publish() -> None:
         return
     subprocess.run(
         ["gh", "release", "create", tag, "--target", sha, "--title", release_title(tag),
-         "--notes-file", "-"],
+         "--draft", "--notes-file", "-"],
         input=f"{highlights.strip()}\n\n{notes.strip()}".strip(), text=True, check=True,
     )
+
+
+def verify_assets(directory: Path) -> None:
+    """Check a local release folder against GitHub without publishing or uploading."""
+    version = project_version()
+    tag = f"v{version}"
+    source = f"NewsRadar-{version}-Source.zip"
+    files = {
+        "NewsRadar-Android.apk", "NewsRadar-Windows-x64-Setup.exe",
+        "NewsRadar-macOS-arm64.dmg", "NewsRadar-macOS-Intel.dmg", source,
+    }
+    manifest = "SHA256SUMS.txt"
+    expected = files | {manifest}
+    if {p.name for p in directory.iterdir() if not p.name.startswith(".")} != expected:
+        raise SystemExit(f"Expected only {', '.join(sorted(expected))} in the release folder.")
+    release = json.loads(output("gh", "release", "view", tag, "--json", "tagName,targetCommitish,assets"))
+    commit = output("git", "rev-parse", "HEAD")
+    if release["tagName"] != tag or release["targetCommitish"] != commit:
+        raise SystemExit("Release target differs from the checked-out commit.")
+    assets = {asset["name"]: asset for asset in release["assets"]}
+    if assets.keys() != expected or len(release["assets"]) != len(expected):
+        raise SystemExit("GitHub release assets are incomplete or unexpected.")
+    hashes = {}
+    for name in sorted(expected):
+        path, asset = directory / name, assets[name]
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise SystemExit(f"Invalid release file: {name}")
+        with path.open("rb") as stream:
+            digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        if (asset["state"] != "uploaded" or asset["size"] != path.stat().st_size
+                or asset.get("digest") != f"sha256:{digest}"):
+            raise SystemExit(f"Upload or checksum mismatch: {name}")
+        if name != manifest:
+            hashes[name] = digest
+    entries = (directory / manifest).read_text(encoding="utf-8").splitlines()
+    if sorted(entries) != sorted(f"{digest}  {name}" for name, digest in hashes.items()):
+        raise SystemExit("SHA256SUMS.txt differs from the local files.")
+    with ZipFile(directory / source) as archive:
+        if archive.comment != commit.encode("ascii"):
+            raise SystemExit("Source archive was not exported from the release commit.")
+    print(f"{tag}: verified all six release assets at {commit[:12]}.")
 
 
 def sync_whats_new() -> None:
@@ -280,13 +323,17 @@ if __name__ == "__main__":
     prepare_cmd = commands.add_parser("prepare")
     prepare_cmd.add_argument("bump", choices=["patch", "minor", "major"])
     prepare_cmd.add_argument("--title", default="")
-    commands.add_parser("publish")
+    commands.add_parser("publish", help="Create a draft for a reviewed release PR")
+    verify = commands.add_parser("verify-assets", help="Compare local packages with GitHub")
+    verify.add_argument("directory", type=Path)
     commands.add_parser("sync-whats-new")
     args = parser.parse_args()
     if args.command == "remind":
         remind(datetime.now(timezone.utc).date())
     elif args.command == "prepare":
         prepare(args.bump, args.title)
+    elif args.command == "verify-assets":
+        verify_assets(args.directory)
     elif args.command == "sync-whats-new":
         sync_whats_new()
     else:

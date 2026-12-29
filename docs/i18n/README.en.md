@@ -1,6 +1,6 @@
 # NewsRadar · A personal news digest
 
-[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.0) · [Configuration](../configuration.md)
+[**Public charts**](https://batch-li.github.io/NewsRadar/) · [Interactive demo](https://batch-li.github.io/NewsRadar/demo/) · [Downloads](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1) · [Configuration](../configuration.md)
 
 [简体中文](../../README.md) · **English** · [日本語](README.ja.md) · [Français](README.fr.md)
 
@@ -10,7 +10,7 @@ NewsRadar is a personal news reader for Windows, macOS and Android. It collects 
 
 ## Public charts
 
-The web reader checks Weibo, Zhihu, Bilibili, Douyin and Xiaohongshu every 30 minutes. Search across charts, compare rankings and open the source of each story. Each entry shows when the chart was collected or when its snapshot was taken, in Beijing time.
+The web reader schedules a check of Weibo, Zhihu, Bilibili, Douyin and Xiaohongshu every 30 minutes. Search across charts, compare rankings and open the source of each story. Each entry shows when the chart was collected or when its snapshot was taken, in Beijing time.
 
 The desktop app fetches enabled sources on startup and on refresh. Story details include engagement figures, excerpts and selected comments. The [interactive demo](https://batch-li.github.io/NewsRadar/demo/) uses sample data for subscriptions, digest settings and delivery.
 
@@ -33,24 +33,26 @@ For public charts, NewsRadar uses the first 50 positions or the full chart if sh
 
 | Platform | File | Installation |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
-| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
-| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
-| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Android.apk) | Open the APK to install. |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | Run the installer. |
+| Mac with Apple silicon | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | Drag NewsRadar to Applications. |
+| Intel Mac | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | Drag NewsRadar to Applications. |
+| Android 8.0 or later | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | Open the APK to install. |
 
-[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-0.2.0-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
+[Source](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [Checksums](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [Copyright](../../COPYRIGHT.md)
+
+On Android, open **Settings → Check for updates** (设置 → 检查更新). The app also checks once a day when opened. Tap **Download and install** (下载并安装), allow installs from NewsRadar when prompted, then confirm the update. Your subscriptions, keys and saved digests stay on the device.
 
 ## Local overview
 
 Open **Local overview** (本地速览) to read headlines grouped by source and copy the links as Markdown. The overview runs on your device without a model key. Desktop and Android users can save it and search the archive by date, text or type.
 
-**Source status** (来源状态) shows collection times, snapshots and missing sources. The web reader keeps recent public charts for failed refreshes. Android reads the public charts and supports RSS, GitHub releases, Reddit, Hacker News and RSS feeds for X. Send a digest through the system share menu or a chat webhook.
+**Source status** (来源状态) shows collection times, snapshots and missing sources. The web reader keeps recent public charts for failed refreshes. Android refreshes four platforms directly and reads the Xiaohongshu daily chart. It also supports RSS, GitHub releases, Reddit, Hacker News and RSS feeds for X. Send a digest through the system share menu or a chat webhook.
 
 [![The home view with source filters, search and both ranking options](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. Open **Preferences** (偏好设置). Choose DeepSeek, OpenAI or Qwen and paste your API key. For another OpenAI-compatible Chat Completions endpoint, choose **Custom** (自定义) and enter the base URL, model ID and key.
-2. Click **Test connection** (测试连接), then **Save settings** (保存设置). macOS Keychain or Windows Credential Manager stores the key for that endpoint.
-3. In **Today** (今日热榜), select **Generate digest** (AI 简报). Open **My digest** (我的简报) for the latest edition or **History** (历史记录) for earlier ones.
+2. Click **Test connection** (测试连接), then **Save settings** (保存设置). macOS Keychain or Windows Credential Manager stores the key for that endpoint. Android encrypts the key using Android Keystore.
+3. On desktop, choose **AI digest** (AI 简报) in **Today** (今日热榜). On Android, tap **Digest** (简报) and **Analyze in background** (后台分析). You can switch apps and open the finished digest from its notification. **History** (历史记录) includes saved overviews and digests.
 
 ### Personalization
 
@@ -158,6 +160,7 @@ The English edition is saved to `data/summaries/newsradar-YYYY-MM-DD-en.md`. Run
 ## Changelog
 
 <!-- whats-new:start -->
+- **[v0.2.1 — In-app updates, background analysis and source refresh](../../CHANGELOG.md)**
 - **[v0.2.0 — Installers and local overview](../../CHANGELOG.md)**
 - **[v0.1.0 — Five social charts and comment previews](../../CHANGELOG.md)**
 <!-- whats-new:end -->

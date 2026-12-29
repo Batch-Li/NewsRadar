@@ -6,10 +6,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.net.ssl.HttpsURLConnection;
 
 final class Network {
-    private volatile HttpsURLConnection active;
+    private final Set<HttpsURLConnection> active = ConcurrentHashMap.newKeySet();
 
     static URL secure(String value) throws IOException {
         URL url = new URL(value);
@@ -20,8 +22,7 @@ final class Network {
     }
 
     void cancel() {
-        HttpsURLConnection connection = active;
-        if (connection != null) connection.disconnect();
+        for (HttpsURLConnection connection : active) connection.disconnect();
     }
 
     String get(String url) throws IOException {
@@ -30,14 +31,29 @@ final class Network {
     }
 
     String request(String url, String json, String key) throws IOException, ReaderStore.Notice {
+        return request(url,json,key,false,null);
+    }
+
+    String chart(String url, String referer) throws IOException, ReaderStore.Notice {
+        return request(url,null,null,true,referer);
+    }
+
+    private String request(String url, String json, String key, boolean chart, String referer)
+            throws IOException, ReaderStore.Notice {
         HttpsURLConnection conn = (HttpsURLConnection) secure(url).openConnection();
-        active = conn;
+        active.add(conn);
         try {
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(json == null ? 16000 : 90000);
+            conn.setConnectTimeout(chart ? 4500 : 10000);
+            conn.setReadTimeout(chart ? 5500 : json == null ? 16000 : 90000);
             conn.setUseCaches(false);
             conn.setInstanceFollowRedirects(false);
-            conn.setRequestProperty("User-Agent", "NewsRadar/0.2.0 (Android)");
+            conn.setRequestProperty("User-Agent", "NewsRadar/" + BuildConfig.VERSION_NAME + " (Android)");
+            if (chart) {
+                conn.setRequestProperty("Accept","application/json");
+                conn.setRequestProperty("Cache-Control","no-cache");
+                conn.setRequestProperty("User-Agent","Mozilla/5.0 (compatible; NewsRadar/"+BuildConfig.VERSION_NAME+")");
+                if (referer!=null) conn.setRequestProperty("Referer",referer);
+            }
             if (key != null) conn.setRequestProperty("Authorization", "Bearer " + key);
             if (json != null) {
                 conn.setRequestMethod("POST");
@@ -60,7 +76,7 @@ final class Network {
                 return buffer.toString("UTF-8");
             }
         } finally {
-            active = null;
+            active.remove(conn);
             conn.disconnect();
         }
     }

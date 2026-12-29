@@ -127,7 +127,7 @@ def test_run_warns_on_incomplete_delivery_without_failing_the_digest(pipeline, t
     if channel == "Pages":
         (tmp_path / "docs").write_text("not a directory")
 
-    asyncio.run(orchestrator.run())
+    asyncio.run(orchestrator.run(export_pages=True))
 
     output = " ".join(orchestrator.console.file.getvalue().split())
     assert "NewsRadar completed with warnings" in output
@@ -154,7 +154,7 @@ def test_partial_enrichment_excludes_failures_from_digest_and_delivery(pipeline,
         succeeded_ids=[successful.id], failures={failed.id: "Invalid enrichment tool plan"},
     )))
 
-    asyncio.run(orchestrator.run())
+    asyncio.run(orchestrator.run(export_pages=True))
 
     output = " ".join(orchestrator.console.file.getvalue().split())
     assert "NewsRadar completed with warnings" in output
@@ -242,11 +242,21 @@ def test_empty_selection_still_publishes_empty_digest(pipeline, monkeypatch):
     orchestrator.publisher.webhook.send_failure.assert_not_awaited()
 
 
+def test_private_archive_is_not_staged_for_pages_by_default(pipeline, tmp_path):
+    orchestrator, _ = pipeline
+    orchestrator.select_digest_items.return_value.items = []
+    asyncio.run(orchestrator.run())
+    assert list(orchestrator.storage.summaries_dir.glob("*.md"))
+    assert not (tmp_path / "docs").exists()
+    assert "Pages copy failed" not in orchestrator.console.file.getvalue()
+    orchestrator.publisher.webhook.send_daily_summary.assert_awaited_once()
+
+
 def test_pages_write_failure_does_not_block_local_archive_or_delivery(pipeline, tmp_path):
     orchestrator, _ = pipeline
     (tmp_path / "docs").write_text("not a directory")
     publisher = orchestrator.publisher
-    asyncio.run(publisher.publish([], total_fetched=2, date="2026-04-01"))
+    asyncio.run(publisher.publish([], total_fetched=2, date="2026-04-01", copy_for_pages=True))
 
     summary = (orchestrator.storage.summaries_dir / "newsradar-2026-04-01-zh.md").read_text(encoding="utf-8")
     assert "Failed to copy" in orchestrator.console.file.getvalue()
@@ -356,7 +366,7 @@ def test_published_pages_post_escapes_liquid_while_preserving_other_outputs(pipe
     monkeypatch.setattr(orchestrator, "select_digest_items", AsyncMock(return_value=SimpleNamespace(items=[item])))
     monkeypatch.setattr(orchestrator, "enrich_items", AsyncMock(return_value=EnrichmentBatchResult(succeeded_ids=[item.id])))
 
-    asyncio.run(orchestrator.run())
+    asyncio.run(orchestrator.run(export_pages=True))
 
     summary_path, = orchestrator.storage.summaries_dir.glob("*.md")
     summary = summary_path.read_text(encoding="utf-8")

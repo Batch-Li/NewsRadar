@@ -1,6 +1,6 @@
 # NewsRadar · 毎日のニュースダイジェスト
 
-[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.0) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.2.1) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
@@ -10,7 +10,7 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 ## 公開ランキング
 
-ウェブ版は 30 分ごとに微博、知乎、Bilibili、抖音、小紅書のランキングを取得します。サービスを横断して検索し、順位と取得日時を確認して掲載元を開けます。保存済みのランキングには記録時刻を表示します。時刻は北京時間です。
+ウェブ版は微博、知乎、Bilibili、抖音、小紅書のランキングを 30 分間隔で取得するよう設定されています。サービスを横断して検索し、順位と取得日時を確認して掲載元を開けます。保存済みのランキングには記録時刻を表示します。時刻は北京時間です。
 
 デスクトップ版は起動時と更新時に購読先から情報を取得します。詳細画面には元の順位、反応数、本文とコメントの抜粋を表示します。[機能デモ](https://batch-li.github.io/NewsRadar/demo/)ではサンプルデータを使って購読や配信を設定できます。
 
@@ -33,24 +33,26 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 | 環境 | ファイル | インストール方法 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
-| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-Android.apk) | APK を開いてインストールします。 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
+| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-Android.apk) | APK を開いてインストールします。 |
 
-[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/NewsRadar-0.2.0-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.0/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/NewsRadar-0.2.1-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.2.1/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+
+Android 版では「設定 → 更新を確認」（设置 → 检查更新）から最新版を取得できます。起動時にも 1 日 1 回確認します。「下载并安装」をタップし、初回は NewsRadar からのインストールを許可して更新します。購読設定、キー、保存済みのダイジェストは端末に残ります。
 
 ## ローカル一覧
 
 「本地速览」では、モデルの API キーを使わずに見出しとリンクを情報源別に整理し、Markdown 形式でコピーできます。デスクトップ版と Android 版は端末への保存と、日付、本文、種類による履歴検索に対応しています。
 
-「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版は公開ランキング、RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
+「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版では 4 サービスのランキングを直接更新し、小紅書の日次ランキングを取得します。RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
 
 [![今日のランキングとサービス別のサイドバー](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
 1. 「環境設定」（偏好设置）で DeepSeek、OpenAI、Qwen のいずれかを選び、API キーを入力します。ほかの OpenAI 互換サービスを使う場合は「カスタム」（自定义）を選び、Base URL、モデル ID、キーを入力します。
-2. 「接続テスト」（测试连接）を実行し、「設定を保存」（保存设置）を選びます。キーは接続先ごとに macOS のキーチェーンまたは Windows の資格情報マネージャーに保存されます。
-3. 「今日のランキング」（今日热榜）で「ダイジェストを作成」（AI 简报）を選びます。最新版は「我的简报」、過去のダイジェストは「历史记录」から開けます。
+2. 「接続テスト」（测试连接）を実行し、「設定を保存」（保存设置）を選びます。キーは接続先ごとに macOS のキーチェーンまたは Windows の資格情報マネージャーに保存されます。Android 版は Android Keystore の鍵で認証情報を暗号化します。
+3. デスクトップ版は「今日热榜」で「AI 简报」を選びます。Android 版は画面下部の「简报」から「后台分析」をタップします。ほかのアプリを使用中も分析が続き、完了通知からダイジェストを開けます。「历史记录」では、保存した一覧とダイジェストを検索できます。
 
 ### 表示件数
 
@@ -158,6 +160,7 @@ uv run newsradar
 ## 更新履歴
 
 <!-- whats-new:start -->
+- **[v0.2.1 — アプリ内更新、バックグラウンド分析、情報源の更新](../../CHANGELOG.md)**
 - **[v0.2.0 — インストーラーとローカル一覧](../../CHANGELOG.md)**
 - **[v0.1.0 — ランキングとコメント](../../CHANGELOG.md)**
 <!-- whats-new:end -->

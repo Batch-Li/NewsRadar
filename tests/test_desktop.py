@@ -118,6 +118,7 @@ def test_desktop_generation_and_delivery(tmp_path, monkeypatch):
     result = ui.invoke("generate", {"deliver":True})
     assert sent == ["https://example.org/messages"]
     assert len(result["value"]["history"]) == 2
+    assert all(entry["kind"] == "digest" for entry in result["value"]["history"])
     assert not any(os.getenv(name) for name in ENV.values())
 
 
@@ -156,6 +157,7 @@ def test_locked_vault_keeps_public_sources_and_archives_available(tmp_path, monk
     text = "# 本地速览\n\n- [NewsRadar](https://example.org/1)"
     entry = ui.invoke("archive", {"markdown": text})["value"][0]
     assert entry["id"].endswith("-quick-zh.md")
+    assert entry["kind"] == "quick"
     assert ui.invoke("history", {"query": "newsradar"})["value"] == [entry]
     assert ui.invoke("history", {"query": "未收录"})["value"] == []
     assert not ui.invoke("archive", {"markdown": "invalid"})["ok"]

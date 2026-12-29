@@ -54,11 +54,13 @@
     '自定义':['','']
   };
   const channels={feishu:'飞书',wecom:'企业微信',dingtalk:'钉钉',lark:'Lark',slack:'Slack',discord:'Discord',generic:'通用 Webhook'};
-  const state={page:'today',source:'',sort:'rank',query:'',items:[],updated:'',digest:null,history:[],prefs:{},stored:{},busy:false,
+  const state={version:$('meta[name=application-version]')?.content,page:'today',source:'',sort:'rank',query:'',items:[],updated:'',digest:null,history:[],prefs:{},stored:{},busy:false,
     health:{},offline:false,quickText:''};
   const dateLabel = (d,week=true)=> d.toLocaleDateString('zh-CN',{month:'long',day:'numeric',...(week?{weekday:'long'}:{})});
   let timer, noticeTimer;
   function notify(text) {
+    const feedback=mobile&&$('.sourceFeedback');
+    if(feedback){feedback.textContent=text;return;}
     $('#toast').textContent=text;
     $('#toast').classList.add('show');
     clearTimeout(noticeTimer);
@@ -81,7 +83,7 @@
       const count=state.items.filter(i=>i.platform===id).length;
       return `<button data-source="${id}" ${state.source===id?'aria-current="page"':''}>${badge(id)}${brands[id][0]}<small>${charts?count:state.prefs.sources.includes(id)?(count||''): '+'}</small></button>`;
     }).join('');
-    const about='<button class="about" data-act="about" aria-label="关于 NewsRadar">NewsRadar 0.2.0 · Batch-Li</button>';
+    const about=`<button class="about" data-act="about" aria-label="关于 NewsRadar">NewsRadar ${esc(state.version)} · Batch-Li</button>`;
     const logo='<div class="wordmark"><img src="icon.svg" alt="" width="34" height="34">NewsRadar</div>';
     if(charts)return `${logo}<div class="side-scroll">${nav('today')}${nav('quick')}
       <h3>国内平台</h3>${sources(state.prefs.sources)}</div>
@@ -120,7 +122,7 @@
       ${platform?'<button class="text spacer-left" data-nav="today">全部热点</button>':`<div class="segments" role="group" aria-label="排序"><button data-sort="rank" aria-pressed="${state.sort==='rank'}">相对热度</button><button data-sort="feed" aria-pressed="${state.sort==='feed'}">平台原榜</button></div>`}</div>
       <div id="rows">${platform&&!enabled?blank('feeds','添加订阅','feeds','配置信息源'):rows()}</div>`;
   }
-  const healthLabels={direct:'已采集',snapshot:'榜单快照',cached:'本地缓存',partial:'部分更新',empty:'暂无新内容',missing:'未获取',credentials:'凭据不可用'};
+  const healthLabels={direct:'已采集',published:'已发布榜单',delayed:'更新延迟',snapshot:'榜单快照',cached:'本地缓存',partial:'部分更新',empty:'暂无新内容',missing:'未获取',credentials:'凭据不可用'};
   function sourceStatus() {
     if(demo||!state.prefs.sources.length)return '';
     const names=state.source?[state.source]:state.prefs.sources;
@@ -132,10 +134,10 @@
       const count=state.items.filter(item=>item.platform===name).length;
       return `<div class="statusline"><span class="source">${badge(name)}${brands[name][0]}</span>
         <small>${count} 条</small><span class="state-${status}">${healthLabels[status]}</span>
-        <small>${esc(info.time||'')}</small></div>`;
+        <small>${esc(info.preciseTime||info.time||'')}</small></div>`;
     }).join('');
-    if(!state.updated&&!state.offline)return '';
-    const attention=counts.cached||counts.partial||counts.missing||counts.credentials||state.offline;
+    if(!state.updated&&!state.offline&&!Object.keys(state.health).length)return '';
+    const attention=counts.cached||counts.published||counts.delayed||counts.partial||counts.missing||counts.credentials||state.offline;
     const summary=Object.keys(healthLabels).filter(k=>counts[k]).map(k=>healthLabels[k]+' '+counts[k]).join(' · ');
     return `<details class="health${attention?' attention':''}"><summary>
       ${icon('next',14)}<strong>${state.offline?'上次保存的榜单':'来源状态'}</strong>
@@ -242,15 +244,15 @@
     if(!entries.length)return '<div class="actionrow">没有匹配的简报</div>';
     return entries.map(entry=>{
         const date=new Date(entry.time);
-        return `<button class="issue" data-read="${esc(entry.id)}">${icon('digest',22)}<span>${esc(entry.title||dateLabel(date)+' 每日简报')}<small>${date.toLocaleString('zh-CN',{hour12:false})}</small></span>${icon('next',16)}</button>`;
+        return `<button class="issue" data-read="${esc(entry.id)}">${icon(entry.kind==='quick'?'quick':'digest',22)}<span>${esc(entry.title||dateLabel(date)+' 每日简报')}<small>${date.toLocaleString('zh-CN',{hour12:false})}</small></span>${icon('next',16)}</button>`;
       }).join('');
   }
   function reading() {
     const issue=state.digest;
-    if(!issue) return mobile?phone.emptyDigest():blank('digest','第一份简报','generate','生成简报');
+    if(!issue) return mobile?phone.emptyDigest():blank('digest','第一份简报','generate',state.stored.key?'生成简报':'连接模型');
     return `<div class="readingtop"><button class="text" data-nav="history">${icon('history')}历史记录</button><span class="spacer"></span>
       ${readerActions()}
-      ${demo?'':`<button class="primary" data-act="generate">${icon('spark',16)}生成简报</button>`}</div>
+      ${demo?'':`<button class="primary" data-act="generate">${icon('spark',16)}${mobile?'后台分析':'生成简报'}</button>`}</div>
       ${issue.selection?`<p class="selection">${esc(issue.selection)}</p>`:''}
       <article>${issue.html}</article>`;
   }
@@ -377,7 +379,7 @@
     state.page=page;state.source=source;state.query='';
     document.body.classList.remove('expanded');
     if(page==='digest'&&!state.digest){
-      const entry=mobile?state.history.find(e=>e.id.endsWith('-ai')):state.history[0];
+      const entry=state.history.find(e=>e.kind!=='quick');
       if(entry)state.digest=await api('read',{id:entry.id});
     }
     draw();
@@ -391,8 +393,9 @@
       draw();
     }catch(error){
       if(error.message==='操作已取消')throw error;
-      if(charts){
-        state.items=[];state.updated='';state.health={};
+      if(charts||mobile){
+        state.items=[];state.updated='';
+        state.health=Object.fromEntries(state.prefs.sources.map(name=>[name,{status:'missing'}]));
       }else if(!demo){
         state.health=Object.fromEntries(state.prefs.sources.map(name=>[name,{
           ...state.health[name],status:state.items.some(row=>row.platform===name)?'cached':'missing'
@@ -405,6 +408,7 @@
   }
   async function generate(deliver=false) {
     if(demo) return navigate('digest');
+    if(mobile&&state.analysis?.state==='running'){notify('已有简报正在分析');return;}
     if(!state.stored.key) {await navigate('settings');$('[name=key]').focus();return;}
     const p=state.prefs;
     const targets=[p.webhook&&channels[p.platform],p.email&&p.recipient,p.wechat&&'微信'].filter(Boolean);
@@ -415,8 +419,48 @@
     }
     await runDigest(deliver);
   }
+  let monitor;
+  function watchAnalysis(){
+    clearTimeout(monitor);
+    phone.analysis();
+    if(state.analysis?.state!=='running')return;
+    monitor=setTimeout(async()=>{
+      try{
+        const job=await api('analysis');
+        if(job.id!==state.analysis?.id)return;
+        if(job.state==='running'){
+          state.analysis=job;
+          watchAnalysis();
+          return;
+        }
+        const history=await api('history',{query:''});
+        state.analysis=job;
+        state.history=history;
+        phone.analysis();
+        if(job.state==='done'){
+          state.digest=null;
+          if(state.page==='digest'&&!state.busy&&!$('#modal').childElementCount)await navigate('digest');
+          else if(state.page==='history'&&!$('#archiveQuery')?.value)draw();
+        }
+        notify(job.label);
+      }catch(error){warn(error);watchAnalysis();}
+    },1200);
+  }
+  async function openLatestDigest(){
+    if(state.busy)return;
+    state.history=await api('history',{query:''});
+    state.digest=null;
+    await navigate('digest');
+  }
   async function runDigest(deliver) {
     const result=await task('正在准备简报','generate',{deliver});
+    pendingCharts=null;
+    if(mobile){
+      Object.assign(state,result);
+      draw();
+      watchAnalysis();
+      return;
+    }
     result.digest.selection=result.selection;
     Object.assign(state,result);
     state.offline=false;
@@ -466,7 +510,7 @@
       if(/^https:\/\//.test(d.link))window.open(d.link,'_blank','noopener,noreferrer');
     }else if(d.link) await api('open',{url:d.link});
     else if(d.nav){
-      if(mobile&&d.nav==='digest')state.digest=null;
+      if(d.nav==='digest')state.digest=null;
       await navigate(d.nav);
     }
     else if(d.source){
@@ -483,12 +527,38 @@
     else if(d.read){state.digest=await api('read',{id:d.read});await navigate('digest');}
     else switch(d.act){
       case 'platform-health': phone.health();break;
+      case 'check-update': await phone.checkUpdate();break;
+      case 'install-update': await phone.installUpdate();break;
+      case 'release-page': await api('open',{url:'https://github.com/Batch-Li/NewsRadar/releases/latest'});break;
+      case 'stop-analysis':
+        await api('stopAnalysis',{id:state.analysis.id});
+        state.analysis=await api('analysis');
+        if(state.analysis.state!=='running')notify(state.analysis.label);
+        watchAnalysis();
+        break;
       case 'focus-search':phone.search();break;
       case 'stop-search':applyCharts();state.query='';draw();break;
       case 'menu': document.body.classList.toggle('expanded');break;
-      case 'refresh':
+      case 'refresh':{
         if(mobile&&state.loading){notify('正在读取最新榜单');break;}
-        await refresh();notify(demo?'示例已刷新':state.offline?'正在查看缓存':'已读取最新可用榜单');break;
+        const visible=items=>items.filter(i=>!state.source||state.source===i.platform);
+        const previous=new Map(visible(state.items).map(i=>[i.platform+'|'+i.url,i]));
+        const fromPanel=mobile&&el.closest('.sourcesPanel');
+        try{await refresh();}finally{if(fromPanel)phone.health();}
+        if(demo){notify('示例已刷新');break;}
+        let added=0,changed=0;
+        for(const item of visible(state.items)){
+          const before=previous.get(item.platform+'|'+item.url);
+          if(!before)added++;
+          else if(before.rank!==item.rank||before.title!==item.title)changed++;
+        }
+        const statuses=Object.entries(state.health).filter(([id])=>!state.source||id===state.source).map(([,info])=>info.status);
+        const fallbacks=statuses.filter(s=>['cached','delayed','published','partial','missing','credentials'].includes(s)).length;
+        const message=added?'新增 '+added+' 条':changed?changed+' 条有变化':'榜单未变';
+        notify(state.offline?'已显示本地缓存':fallbacks===statuses.length&&fallbacks?'来源未更新，请查看来源状态':
+          message+(fallbacks?' · '+fallbacks+' 个来源未更新':''));
+        break;
+      }
       case 'archive':
         if(!web&&state.page==='quick'&&state.quickText){
           state.history=await task('正在保存速览','archive',{markdown:state.quickText});
@@ -502,8 +572,9 @@
       case 'about':
         document.body.classList.remove('expanded');
         $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="prompt" role="dialog" aria-modal="true">
-          <img width="60" height="60" src="icon.svg" alt=""><h2>NewsRadar 0.2.0</h2>
+          <img width="60" height="60" src="icon.svg" alt=""><h2>NewsRadar ${esc(state.version)}</h2>
           <p>© 2026 Batch-Li</p>
+          ${mobile?'<button class="secondary" data-act="check-update">检查更新</button>':''}
           <button class="secondary" data-act="repo">GitHub · Batch-Li/NewsRadar</button>
           <button class="text" data-act="license">版权与第三方许可</button>
           <button class="primary" data-act="close">完成</button></section>`;
@@ -590,13 +661,20 @@
     draw();
     if(state.warning)notify(state.warning);
     if(!mobile)return refresh();
+    if(state.openDigest)await openLatestDigest();
+    watchAnalysis();
+    phone.checkUpdate(true);
+    document.addEventListener('visibilitychange',()=>{
+      if(!document.hidden)phone.checkUpdate(true);
+    });
     try{
       pendingCharts=await api('initial');
     }catch(error){
       if(error.message!=='操作已取消')warn(error);
     }finally{
       state.loading=false;
-      if(!state.busy&&!$('#modal').childElementCount&&
+      const panel=$('.sourcesPanel');
+      if(!state.busy&&(!$('#modal').childElementCount||panel)&&
          (state.page==='today'||(state.page==='quick'&&!$('article')))){
         applyCharts();
         if($('.phoneSearch'))$('#rows').innerHTML=rows();
@@ -604,12 +682,14 @@
           const top=$('.scroll').scrollTop;
           draw();
           $('.scroll').scrollTop=top;
+          if(panel)phone.health();
         }
       }
     }
   }
   if(mobile){
     document.body.classList.add('android');
+    window.openLatestDigest=()=>openLatestDigest().catch(warn);
     window.mobileBack=()=>{
       if(state.busy){api('cancel');return true;}
       if($('#modal')?.childElementCount){$('#modal').innerHTML='';if(pendingCharts&&state.page==='today'){applyCharts();draw();}return true;}

@@ -26,6 +26,7 @@ from rich.console import Console
 from desktop.heat import METRICS, relative_positions
 from desktop.sources import bounded_items
 from desktop.preferences import ROOT, Notice, Preferences, Settings, data_directory, system_vault
+from src import __version__
 from src.ai.client import OpenAIClient
 from src.ai.errors import AIProviderUnavailableError
 from src.models import ContentItem, WeChatConfig
@@ -46,7 +47,7 @@ def document() -> str:
     for asset in ("landscape.svg", "icon.svg"):
         art = base64.b64encode((UI / asset).read_bytes()).decode()
         html = html.replace(asset, "data:image/svg+xml;base64," + art)
-    return html
+    return html.replace("__VERSION__", __version__)
 
 
 def render_summary(text: str) -> str:
@@ -78,7 +79,8 @@ class DesktopStorage(StorageManager):
         for path in sorted(self.summaries_dir.glob("newsradar-*.md"), reverse=True):
             if path.is_symlink() or not path.is_file():
                 continue
-            title = "本地速览" if path.name.endswith("-quick-zh.md") else "每日简报"
+            quick = path.name.endswith("-quick-zh.md")
+            title = "本地速览" if quick else "每日简报"
             try:
                 stamp = datetime.fromtimestamp(path.stat().st_mtime)
                 if query and query not in f"{stamp:%Y-%m-%d} {title}":
@@ -86,7 +88,8 @@ class DesktopStorage(StorageManager):
                         continue
             except (OSError, UnicodeError):
                 continue
-            entries.append({"id": path.name, "time": stamp.isoformat(timespec="seconds"),
+            entries.append({"id": path.name, "kind": "quick" if quick else "digest",
+                            "time": stamp.isoformat(timespec="seconds"),
                             "title": f"{stamp.month}月{stamp.day}日 {title}"})
         return entries
 

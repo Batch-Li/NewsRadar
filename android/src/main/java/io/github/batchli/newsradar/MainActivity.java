@@ -29,6 +29,9 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final String ORIGIN = "https://reader.newsradar.invalid/";
     private final ExecutorService tasks = Executors.newSingleThreadExecutor();
+    private final ExecutorService updates = Executors.newSingleThreadExecutor();
+    private AppUpdater updater;
+    private volatile String pendingVersion;
     private final Network network = new Network();
     private WebView browser;
     private ReaderStore store;
@@ -36,6 +39,8 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         store = new ReaderStore(this);
+        updater = new AppUpdater(this);
+        if (state!=null) pendingVersion=state.getString("updateVersion");
         browser = new WebView(this);
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(Color.WHITE);
@@ -116,23 +121,44 @@ public final class MainActivity extends Activity {
 
         @JavascriptInterface public void request(int id, String action, String payload) {
             if (tasks.isShutdown()) return;
-            tasks.execute(() -> {
+            boolean update="checkUpdate".equals(action) || "installUpdate".equals(action);
+            (update?updates:tasks).execute(() -> {
                 JSONObject result = new JSONObject();
                 try {
                     JSONObject args = new JSONObject(payload);
                     Object value = switch (action) {
+                        case "checkUpdate" -> updater.check(args.optBoolean("automatic"));
+                        case "installUpdate" -> {
+                            pendingVersion=args.getString("version");
+                            updater.install(pendingVersion,false);
+                            yield true;
+                        }
                         case "open", "copy", "share" -> {
                             runOnUiThread(() -> external(action, args));
                             yield true;
                         }
-                        case "model" -> store.model(network, args);
-                        case "push" -> store.deliver(network, args.getString("text"));
+                        case "model" -> store.model(network, args.put("test",true));
+                        case "charts" -> PublicCharts.load(network, args.getJSONArray("sources"));
+                        case "startAnalysis" -> AnalysisService.start(MainActivity.this, args);
+                        case "analysis" -> AnalysisService.status();
+                        case "stopAnalysis" -> AnalysisService.cancelJob(args.getLong("id"));
+                        case "save" -> {
+                            if (AnalysisService.running()) throw new ReaderStore.Notice("请等本次分析完成后保存设置。");
+                            yield store.run(action,args);
+                        }
                         case "feed" -> network.get(args.getString("url"));
+                        case "state" -> {
+                            JSONObject state=(JSONObject)store.run(action,args);
+                            state.put("analysis",AnalysisService.status());
+                            state.put("openDigest",getIntent().getBooleanExtra("openDigest",false));
+                            yield state;
+                        }
                         default -> store.run(action, args);
                     };
                     result.put("value", value);
                 } catch (Exception e) {
                     String reason = e instanceof ReaderStore.Notice ? e.getMessage() :
+                            update ? ("checkUpdate".equals(action)?"暂时无法检查更新":"下载失败，请重试") :
                             (e instanceof IOException ? "连接失败，请检查网络和服务地址。" : "操作未完成，请检查设置。");
                     try { result.put("error", reason); } catch (Exception ignored) {}
                 }
@@ -144,6 +170,36 @@ public final class MainActivity extends Activity {
         }
     }
 
+    @Override protected void onSaveInstanceState(Bundle state) {
+        state.putString("updateVersion",pendingVersion);
+        super.onSaveInstanceState(state);
+    }
+
+    @Override protected void onActivityResult(int request,int result,Intent data) {
+        super.onActivityResult(request,result,data);
+        if (request!=AppUpdater.PERMISSION || pendingVersion==null) return;
+        String version=pendingVersion;
+        pendingVersion=null;
+        if (!getPackageManager().canRequestPackageInstalls()) {
+            updater.toast("尚未允许安装应用");
+            return;
+        }
+        updater.toast("正在下载并校验更新");
+        updates.execute(()->{
+            try { updater.install(version,true); }
+            catch (Exception e) {
+                String message=e instanceof ReaderStore.Notice?e.getMessage():"下载失败，请重试";
+                runOnUiThread(()->updater.toast(message));
+            }
+        });
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (intent.getBooleanExtra("openDigest",false))
+            browser.evaluateJavascript("window.openLatestDigest && window.openLatestDigest()",null);
+    }
+
     @Override public void onBackPressed() {
         browser.evaluateJavascript("window.mobileBack && window.mobileBack()", handled -> {
             if (!"true".equals(handled)) finish();
@@ -152,6 +208,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         tasks.shutdownNow();
+        updates.shutdownNow();
+        updater.close();
         network.cancel();
         browser.removeJavascriptInterface("Reader");
         browser.destroy();

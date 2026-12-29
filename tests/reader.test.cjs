@@ -1,0 +1,128 @@
+// NewsRadar · Copyright © 2026 Batch-Li
+// Exercise the production browser and Android readers with an in-memory clock and bridge.
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const time = '2026-12-29T18:00:00+08:00';
+function board(title, stamp=time) {
+  return {platform:'weibo', time:stamp, size:50, snapshot:false,
+    entries:[{rank:1, title, url:'https://s.weibo.com/weibo?q=news'}]};
+}
+function reader(sources=['weibo']) {
+  let now=Date.parse(time), payload, live, feed;
+  const storage=new Map(), calls=[];
+  const window={Reader:{
+    request(id, action, json) {
+      const data=JSON.parse(json);
+      calls.push({action,data});
+      let value;
+      if(action==='state')value={prefs:{sources},history:[],stored:{key:true}};
+      else if(action==='charts')value=live;
+      else if(action==='feed'&&feed)value=feed;
+      else if(action==='feed')return window.readerReply(id,{error:'offline'});
+      else if(action==='startAnalysis')value={id:1,state:'running'};
+      else throw Error('Unexpected action '+action);
+      window.readerReply(id,{value});
+    }
+  }};
+  const context=vm.createContext({
+    window, URL, AbortController, setTimeout, clearTimeout,
+    Date:class extends Date {static now(){return now;}},
+    DOMParser:class {
+      parseFromString(title) {
+        const item={querySelector:key=>key==='title'?{textContent:title}:
+          key.startsWith('link')?{getAttribute:()=>'https://news.ycombinator.com/item?id=1'}:null};
+        return {querySelector:key=>key==='feed,rss,channel',querySelectorAll:()=>[item]};
+      }
+    },
+    localStorage:{getItem:key=>storage.get(key),setItem:(key,value)=>storage.set(key,value)},
+    fetch:async()=>({ok:!!payload,json:async()=>payload})
+  });
+  for(const path of ['desktop/ui/charts.js','android/src/main/assets/mobile.js']){
+    vm.runInContext(fs.readFileSync(path,'utf8'),context,{filename:path});
+  }
+  return {calls,charts:window.chartApi,mobile:window.mobileApi,
+    feed:title=>{feed=title;},
+    direct:(...boards)=>{live={updated:time,boards};},
+    advance:minutes=>{now+=minutes*60000;},
+    serve:(...boards)=>{payload=boards.length?{updated:time,boards}:null;}};
+}
+
+test('RSS refresh retains the last successful fetch time during an outage and respects expiry',async()=>{
+  const r=reader(['hackernews']);
+  await r.mobile('state');
+  r.feed('订阅标题');
+  const initial=await r.mobile('initial');
+  assert.equal(initial.health.hackernews.status,'direct');
+  r.advance(1);
+  r.feed(null);
+  const local=await r.mobile('refresh');
+  assert.equal(local.items[0].title,'订阅标题');
+  assert.equal(local.offline,true);
+  assert.equal(local.health.hackernews.preciseTime,'12-29 18:00:00');
+  r.advance(12*60);
+  await assert.rejects(r.mobile('refresh'),/未获取到榜单/);
+});
+
+test('An older response cannot replace a newer cached board or extend its expiry',async()=>{
+  const r=reader();
+  r.serve(board('当前榜单'));
+  await r.charts('refresh');
+  r.serve(board('回退榜单','2026-12-29T17:00:00+08:00'));
+  const cached=await r.charts('refresh');
+  assert.equal(cached.items[0].title,'当前榜单');
+  assert.equal(cached.updated,'12-29 18:00');
+  assert.equal(cached.offline,true);
+  r.advance(12*60);
+  await assert.rejects(r.charts('refresh'),/暂无可用榜单/);
+});
+
+test('Selected sources retain their own timestamps and delay status',async()=>{
+  const r=reader();
+  await r.mobile('state');
+  r.serve(board('热榜','2026-12-29T16:00:00+08:00'),
+    {...board('其他平台'),platform:'zhihu',entries:[{title:'标题',rank:1,url:'https://www.zhihu.com/question/1'}]});
+  const result=await r.mobile('initial');
+  assert.equal(result.items.length,1);
+  assert.equal(result.updated,'12-29 16:00');
+  assert.equal(result.health.weibo.status,'delayed');
+  r.serve();
+  assert.equal((await r.mobile('refresh')).offline,true);
+});
+
+test('Manual refresh uses direct responses and keeps the original time on fallback',async()=>{
+  const r=reader();
+  await r.mobile('state');
+  r.serve(board('网站数据','2026-12-29T17:58:00+08:00'));
+  assert.equal((await r.mobile('initial')).health.weibo.status,'published');
+  r.direct(board('实时榜单'));
+  const updated=await r.mobile('refresh');
+  assert.equal(updated.items[0].title,'实时榜单');
+  assert.equal(updated.health.weibo.status,'direct');
+  r.direct();
+  const fallback=await r.mobile('refresh');
+  assert.equal(fallback.health.weibo.status,'cached');
+  assert.equal(fallback.updated,'12-29 18:00');
+  assert.equal(fallback.items[0].title,'实时榜单');
+});
+
+test('Android refreshes the digest input and requests delivery only when selected',async()=>{
+  const r=reader();
+  await r.mobile('state');
+  r.serve(board('启动时'));
+  await r.mobile('initial');
+  r.advance(6);
+  r.serve(board('生成时','2026-12-29T18:06:00+08:00'));
+  const result=await r.mobile('generate',{deliver:false});
+  assert.equal(r.calls.find(c=>c.action==='startAnalysis').data.items[0].title,'生成时');
+  assert.equal(result.items[0].title,'生成时');
+  assert.equal(r.calls.at(-1).data.deliver,false);
+  await r.mobile('generate',{deliver:true});
+  assert.equal(r.calls.at(-1).data.deliver,true);
+  r.advance(12*60);
+  r.serve();
+  await assert.rejects(r.mobile('generate',{deliver:true}),/未获取到榜单/);
+  assert.equal(r.calls.filter(c=>c.action==='startAnalysis').length,2);
+});

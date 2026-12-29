@@ -166,7 +166,7 @@ button:disabled{opacity:.7;cursor:default}
 .health[open] summary svg{transform:rotate(90deg)}
 .health strong{font-weight:530;flex-shrink:0}
 .health summary small{margin-left:auto;text-align:right}
-.health.attention summary,.state-cached,.state-partial,.state-missing{color:#9d5614}
+.health.attention summary,.state-cached,.state-delayed,.state-partial,.state-missing{color:#9d5614}
 .health.attention{background:#fff8ee}
 .statusline{border-top:1px solid #c3ced74a}
 .statusline .source{min-width:116px;font-size:13px}

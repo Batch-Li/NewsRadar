@@ -100,7 +100,8 @@ jobs:
           <!-- release-checklist -->
           ${note:+$note
           }Review the changelog, What's New (for minor/major), and version files. Text above the marker becomes the release introduction.
-          Squash and merge after CI passes. Keep the release title. If main advances, close this PR and prepare a fresh one."
+          Squash and merge after CI passes. Keep the release title. If main advances, close this PR and prepare a fresh one.
+          After merging, attach the signed Android package, three desktop installers, source archive and SHA256SUMS.txt to the draft. Verify the files before publication."
 
   publish:
     if: >-
@@ -120,7 +121,7 @@ jobs:
           ref: ${{ github.event.workflow_run.head_sha }}
           fetch-depth: 2
           persist-credentials: false
-      - name: Publish only a merged release PR at the tested commit
+      - name: Prepare a draft from a merged release PR at the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release.py publish

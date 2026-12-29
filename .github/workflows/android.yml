@@ -17,7 +17,7 @@ jobs:
         working-directory: android
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
-          ./gradlew --no-daemon assembleRelease
+          ./gradlew --no-daemon testReleaseUnitTest assembleRelease
       - name: Check embedded reader and notices
         run: |
           apk=$(find android/build/outputs/apk/release -name '*-unsigned.apk' -print -quit)

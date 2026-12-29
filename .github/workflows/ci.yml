@@ -44,6 +44,13 @@ jobs:
       - name: Check CLI version
         run: uv run --locked --extra dev newsradar --version
 
+      - name: Test browser and Android readers offline
+        if: matrix.python-version == '3.12'
+        run: |
+          node --check desktop/ui/app.js
+          node --check android/src/main/assets/phone.js
+          node --test tests/reader.test.cjs
+
       - name: Run tests
         run: uv run --locked --extra dev pytest
 

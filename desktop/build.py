@@ -29,7 +29,7 @@ def web_reader(target: Path, script: str):
     if script == "charts.js":
         html = html.replace("default-src 'none'", "default-src 'none'; connect-src 'self'")
         html = html.replace("<title>NewsRadar</title>", "<title>NewsRadar · 公开热榜</title>")
-    (target / "index.html").write_text(html, encoding="utf-8")
+    (target / "index.html").write_text(html.replace("__VERSION__", VERSION), encoding="utf-8")
 
 
 def site():

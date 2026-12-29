@@ -1326,11 +1326,13 @@ docker compose run --rm --entrypoint uv newsradar run newsradar-wechat login
 docker compose run --rm --entrypoint uv newsradar run newsradar-wechat test --lang zh
 ```
 
+## Archives and delivery
+
+NewsRadar saves each digest in `data/summaries/` or `<data-dir>/summaries/`. The [daily script](../scripts/daily-run.sh) runs the last 24 hours of news and delivers through the channels enabled in your configuration. It accepts the same options as `newsradar`. The [scheduled workflow template](../.github/workflows/daily-summary.yml.disabled) uses the runner's temporary storage and configured delivery channels.
+
 ## Static Site
 
-NewsRadar writes generated summaries to `data/summaries/` (or `<data-dir>/summaries/` when `--data-dir` is set) and copies publishable Markdown into `docs/` for the GitHub Pages site. The repository includes a disabled daily workflow template at [`.github/workflows/daily-summary.yml.disabled`](../.github/workflows/daily-summary.yml.disabled). Configure it for your deployment and rename it to `daily-summary.yml` to enable scheduled generation.
-
-To use GitHub Pages, enable Pages for the repository and run the scheduled workflow or trigger it manually. The generated site is built from the `docs/` directory.
+[Public charts](../.github/workflows/preview.yml) builds the reader from public rankings and a separate demo. For a personal Jekyll site, pass `--export-pages` to generate a local copy in `docs/_posts/`. Review the exported posts before deploying that site.
 
 ## MCP Server
 

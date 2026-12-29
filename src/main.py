@@ -42,6 +42,8 @@ def main():
     parser = argparse.ArgumentParser(description="NewsRadar - AI-Driven Information Aggregation System")
     parser.add_argument("--version", action="version", version=f"NewsRadar {__version__}")
     parser.add_argument("--hours", type=_hours_argument, help="Force fetch from last N hours")
+    parser.add_argument("--export-pages", action="store_true",
+                        help="Also export a local Jekyll post to docs/_posts")
     add_data_dir_arguments(parser)
     add_log_level_argument(parser)
     args = parser.parse_args()
@@ -107,7 +109,7 @@ def main():
             sys.exit(2)
 
         orchestrator = NewsRadarOrchestrator(config, storage, console=console)
-        asyncio.run(orchestrator.run(force_hours=window))
+        asyncio.run(orchestrator.run(force_hours=window, export_pages=args.export_pages))
 
     except KeyboardInterrupt:
         console.print(f"\n[yellow]{icons['warning']} Interrupted by user[/yellow]")

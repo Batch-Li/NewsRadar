@@ -71,12 +71,13 @@ class NewsRadarOrchestrator:
             throttle_sec=self.config.ai.throttle_sec,
         )
 
-    async def run(self, force_hours: Optional[int] = None) -> None:
+    async def run(self, force_hours: Optional[int] = None, *, export_pages: bool = False) -> None:
         """Execute the complete workflow.
 
         Args:
             force_hours: Hours already returned by collection_hours(). This
                 method does not check the window again.
+            export_pages: Write a local Jekyll copy of the digest when requested.
         """
         reset_usage()
         summary = RunSummary(self.console, self.icons)
@@ -121,6 +122,7 @@ class NewsRadarOrchestrator:
                 selected.items,
                 total_fetched=report.total_fetched,
                 date=datetime.now(timezone.utc).date().isoformat(),
+                copy_for_pages=export_pages,
             )
             summary.publication(published)
         except Exception as exc:
