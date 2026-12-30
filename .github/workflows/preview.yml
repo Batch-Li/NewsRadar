@@ -5,8 +5,10 @@ on:
     paths: ['desktop/ui/**', 'desktop/build.py', 'desktop/charts.py', 'desktop/heat.py', 'src/scrapers/china_trends.py', 'src/scrapers/excerpts.py', '.github/workflows/preview.yml']
   schedule:
     - cron: '12,42 * * * *'
-  release:
-    types: [published]
+  # The Pages environment accepts main. A release event itself runs on a tag.
+  workflow_run:
+    workflows: [Release]
+    types: [completed]
   workflow_dispatch:
 
 permissions:
@@ -18,7 +20,10 @@ concurrency:
 
 jobs:
   preview:
-    if: github.event_name != 'release' || !github.event.release.prerelease
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'release' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
