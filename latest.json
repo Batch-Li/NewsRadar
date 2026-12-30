@@ -1,1 +1,15 @@
-{"assets":[{"browser_download_url":"https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Android.apk","digest":"sha256:efe59e22208d597c7ce6004c461f4fc6bf32a4387f98bd1bec58896812a0c82f","name":"NewsRadar-Android.apk","size":2147538,"state":"uploaded"}],"body":"## 小红书热榜\n\n- 刷新时优先读取最新热搜。榜单延迟时查询小时归档，保留时间较新的结果。\n- Android 会同时比较公开榜单和本机缓存，避免旧日榜覆盖新热搜。\n- 「来源状态」显示榜单的采集时间，刷新后可查看新增和排名变化。\n\n[公开热榜](https://batch-li.github.io/NewsRadar/) · [Android 备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.3) · [热搜数据来源](https://github.com/solarhell/hot-search-crawler)\n\n© 2026 Batch-Li\n","draft":false,"prerelease":false,"tag_name":"v0.3.3"}
+{
+  "tag_name": "v0.4.0",
+  "draft": false,
+  "prerelease": false,
+  "body": "## 六张国内热榜\n\n- 新增百度热搜和今日头条。手机、桌面与网页统一展示六张国内热榜，支持原榜和相对热度两种排序。\n- 旧版默认订阅自动更新，自选来源、关注词和历史收藏保留。仅订阅过已停用来源的用户可重新选择平台。\n- 关注词可分别在微博、知乎、B 站、抖音和央视网开启主动检索，未勾选时仅在本机匹配。\n- 重写采集、简报与推送模块，修复跨平台链接重复、多语言简报和旧配置迁移问题。\n\n[公开热榜](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/) · [Android 备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.4.0)\n\n© 2026 Batch-Li\n",
+  "assets": [
+    {
+      "name": "NewsRadar-Android.apk",
+      "size": 2155718,
+      "state": "uploaded",
+      "digest": "sha256:434fbec0f5e46e0334ea9debc9f49873f1b048cd593ed5e063f37835dadec67a",
+      "browser_download_url": "https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Android.apk"
+    }
+  ]
+}
