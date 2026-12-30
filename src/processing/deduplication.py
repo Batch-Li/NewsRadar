@@ -1,7 +1,7 @@
-"""Cross-source URL matching and merging of AI-identified topic groups."""
+"""URL equivalence for ingestion and topic grouping for analyzed stories."""
 
-from collections import defaultdict
 from collections.abc import Callable
+from copy import deepcopy
 from urllib.parse import unquote_plus, urlsplit
 
 from rich.markup import escape
@@ -13,148 +13,128 @@ from .filtering import score_of
 
 
 _TRACKING_QUERY_PARAMETERS = {
-    "_ga",
-    "dclid",
-    "fbclid",
-    "gclid",
-    "igshid",
-    "li_fat_id",
-    "mc_cid",
-    "mc_eid",
-    "msclkid",
-    "ttclid",
-    "twclid",
-    "vero_id",
+    "_ga", "dclid", "fbclid", "gclid", "igshid", "li_fat_id", "mc_cid",
+    "mc_eid", "msclkid", "ttclid", "twclid", "vero_id",
 }
 
 
+def _is_tracking(pair: str) -> bool:
+    key = unquote_plus(pair.partition("=")[0]).lower()
+    return key.startswith("utm_") or key in _TRACKING_QUERY_PARAMETERS
+
+
 def deduplication_url_key(url: str) -> tuple[str, str, str, str, int | None, str, str]:
-    """Ignore fragments and tracking, preserving other query parts in order."""
-    parsed = urlsplit(url)
-    scheme = parsed.scheme.lower()
-    host = (parsed.hostname or "").lower()
-    port = parsed.port
-    if (scheme, port) in {("http", 80), ("https", 443)}:
+    location = urlsplit(url)
+    port = location.port
+    if (location.scheme, port) in {("https", 443), ("http", 80)}:
         port = None
-
-    query_parts = []
-    for part in parsed.query.split("&") if parsed.query else []:
-        name = unquote_plus(part.partition("=")[0]).lower()
-        if name.startswith("utm_") or name in _TRACKING_QUERY_PARAMETERS:
-            continue
-        query_parts.append(part)
-
+    # Preserve the wire spelling and order of the remaining parameters.
+    query = "&".join(pair for pair in location.query.split("&") if not _is_tracking(pair))
     return (
-        scheme,
-        parsed.username or "",
-        parsed.password or "",
-        host,
+        location.scheme,
+        location.username or "",
+        location.password or "",
+        location.hostname or "",
         port,
-        parsed.path.rstrip("/") or "/",
-        "&".join(query_parts),
+        location.path.rstrip("/") or "/",
+        query,
     )
 
 
 def merge_content(primary: ContentItem, dup: ContentItem) -> None:
-    """Append distinct source text and typed comments to their respective fields."""
-    main = (primary.content or "").strip()
-    dup_main = (dup.content or "").strip()
-    if dup_main and dup_main not in main:
-        header = f"--- From {dup.source_type.value} ---"
-        main = f"{main}\n\n{header}\n{dup_main}" if main else f"{header}\n{dup_main}"
-    primary.content = main or None
+    """Append new text and discussion to a chosen story, preserving comment types."""
+    body = (primary.content or "").strip()
+    addition = (dup.content or "").strip()
+    if addition and addition not in body:
+        label = f"--- From {dup.source_type.value} ---\n"
+        body = "\n\n".join(filter(None, (body, label + addition)))
+    primary.content = body or None
 
-    seen = {comment_identity(comment) for comment in primary.comments}
-    for comment in dup.comments:
-        identity = comment_identity(comment)
-        if identity not in seen:
-            seen.add(identity)
-            primary.comments.append(comment.model_copy(deep=True))
+    known = set(map(comment_identity, primary.comments))
+    for reply in dup.comments:
+        identity = comment_identity(reply)
+        if identity not in known:
+            primary.comments.append(reply.model_copy(deep=True))
+            known.add(identity)
+
+
+def _text_size(story: ContentItem) -> int:
+    return len(story.content or "") + sum(len(reply.text) for reply in story.comments)
+
+
+def _combine_url_matches(matches: list[ContentItem]) -> ContentItem:
+    best = max(range(len(matches)), key=lambda i: _text_size(matches[i]))
+    result = matches[best].model_copy(deep=True)
+    if len(matches) == 1:
+        return result
+    for index, extra in enumerate(matches):
+        if index == best:
+            continue
+        merge_content(result, extra)
+        for key, value in extra.metadata.items():
+            # Vote counts are meaningful only on their native platform.
+            if key == "score" and result.source_type != extra.source_type:
+                continue
+            if result.metadata.get(key) is None:
+                result.metadata[key] = deepcopy(value)
+    result.metadata["merged_sources"] = list(dict.fromkeys(m.source_type.value for m in matches))
+    return result
 
 
 def merge_cross_source_duplicates(items: list[ContentItem]) -> list[ContentItem]:
-    """Group by URL and requested profile route, leaving the inputs untouched."""
-    url_groups: dict[tuple[object, ...], list[ContentItem]] = defaultdict(list)
-    for position, item in enumerate(items):
-        if item.metadata.get(URL_IS_FALLBACK_KEY):
-            # A stand-in URL (e.g. a feed URL) does not identify the entry.
-            url_groups[("fallback-url", position)].append(item)
-            continue
-        url_groups[(deduplication_url_key(str(item.url)), profile_route_key(item.profile))].append(item)
-
-    merged = []
-    for group in url_groups.values():
-        copies = [item.model_copy(deep=True) for item in group]
-        if len(copies) == 1:
-            merged.append(copies[0])
-            continue
-
-        primary = max(
-            copies,
-            key=lambda item: len(item.content or "")
-            + sum(len(comment.text) for comment in item.comments),
-        )
-        for item in copies:
-            if item is primary:
-                continue
-            for key, value in item.metadata.items():
-                # A score on one platform says nothing about votes on another.
-                if key == "score" and item.source_type != primary.source_type:
-                    continue
-                if primary.metadata.get(key) is None:
-                    primary.metadata[key] = value
-            merge_content(primary, item)
-
-        primary.metadata["merged_sources"] = list(
-            dict.fromkeys(item.source_type.value for item in copies)
-        )
-        merged.append(primary)
-
-    return merged
+    """A fallback is the feed's address and carries no story identity."""
+    by_route: dict[object, list[ContentItem]] = {}
+    for story in items:
+        if story.metadata.get(URL_IS_FALLBACK_KEY):
+            key = object()
+        else:
+            key = (deduplication_url_key(str(story.url)), profile_route_key(story.profile))
+        by_route.setdefault(key, []).append(story)
+    return [_combine_url_matches(bucket) for bucket in by_route.values()]
 
 
 def format_topic_items(items: list[ContentItem]) -> str:
-    """Number prompt entries in the order used to interpret the AI response."""
-    lines = []
-    for i, item in enumerate(items):
-        analysis = item.processing.analysis if item.processing else None
-        tags = ", ".join(analysis.tags) if analysis and analysis.tags else "—"
-        summary = analysis.summary if analysis else "—"
-        lines.append(f"[{i}] {item.title}\n    Tags: {tags}\n    Summary: {summary}")
-    return "\n\n".join(lines)
+    descriptions = []
+    for position, story in enumerate(items):
+        analysis = story.processing.analysis if story.processing else None
+        tags = ", ".join(analysis.tags) if analysis else ""
+        summary = analysis.summary if analysis else ""
+        descriptions.append(
+            f"[{position}] {story.title}\n    Tags: {tags or '—'}\n    Summary: {summary or '—'}"
+        )
+    return "\n\n".join(descriptions)
 
 
 def _topic_clusters(groups: object, size: int) -> list[list[int]]:
-    """Discard invalid indices and join overlapping groups transitively."""
+    """Interpret the model's overlapping lists as connected components."""
     if not isinstance(groups, list):
         return []
-    parent = list(range(size))
 
-    def find(idx: int) -> int:
-        while parent[idx] != idx:
-            parent[idx] = parent[parent[idx]]
-            idx = parent[idx]
-        return idx
-
-    grouped: set[int] = set()
+    links: dict[int, set[int]] = {}
     for group in groups:
         if not isinstance(group, list):
             continue
-        members = sorted({
-            idx
-            for idx in group
-            if isinstance(idx, int) and not isinstance(idx, bool) and 0 <= idx < size
-        })
-        if len(members) < 2:
+        valid = {n for n in group if type(n) is int and 0 <= n < size}
+        if len(valid) < 2:
             continue
-        grouped.update(members)
-        for idx in members[1:]:
-            parent[find(idx)] = find(members[0])
+        # A star is sufficient to connect a whole group, even for large lists.
+        center = valid.pop()
+        links.setdefault(center, set()).update(valid)
+        for index in valid:
+            links.setdefault(index, set()).add(center)
 
-    clusters: dict[int, list[int]] = defaultdict(list)
-    for idx in sorted(grouped):
-        clusters[find(idx)].append(idx)
-    return list(clusters.values())
+    components = []
+    for first in sorted(links):
+        if first not in links:
+            continue
+        stack, members = [first], []
+        while stack:
+            index = stack.pop()
+            if index in links:
+                members.append(index)
+                stack.extend(links.pop(index))
+        components.append(sorted(members))
+    return components
 
 
 def merge_topic_groups(
@@ -163,21 +143,18 @@ def merge_topic_groups(
     *,
     log: Callable[[str], None] | None = None,
 ) -> list[ContentItem]:
-    """Merge into the highest-scored item in place; ties keep the earlier item."""
-    dropped: set[int] = set()
+    omitted = set()
     for members in _topic_clusters(groups, len(items)):
-        primary_idx = max(members, key=lambda idx: score_of(items[idx], float("-inf")))
-        primary = items[primary_idx]
-        for dup_idx in members:
-            if dup_idx == primary_idx:
+        winner = max(members, key=lambda i: score_of(items[i]))
+        primary = items[winner]
+        for index in members:
+            if index == winner:
                 continue
-            dup = items[dup_idx]
-            merge_content(primary, dup)
+            extra = items[index]
             if log is not None:
-                log(
-                    f"   [dim]dedup: keep [{primary_idx}] {escape(primary.title)}[/dim]\n"
-                    f"   [dim]       drop [{dup_idx}] {escape(dup.title)}[/dim]"
-                )
-            dropped.add(dup_idx)
+                log(f"   [dim]dedup: keep [{winner}] {escape(primary.title)}[/dim]")
+                log(f"   [dim]       drop [{index}] {escape(extra.title)}[/dim]")
+            merge_content(primary, extra)
+            omitted.add(index)
 
-    return [item for i, item in enumerate(items) if i not in dropped]
+    return [story for position, story in enumerate(items) if position not in omitted]

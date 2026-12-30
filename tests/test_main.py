@@ -1,106 +1,84 @@
-import shlex
+"""Exercise the real parser with a recording pipeline and no external I/O."""
+
+import sys
 import tomllib
+from io import StringIO
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from rich.console import Console
 
-from src import main as main_module
-from src.services import webhook_cli
+from src import main
+from src.models import Config
 from src.storage.manager import ConfigError
 
 
-def test_version_matches_project_without_config_or_banner(monkeypatch, capsys, tmp_path):
+@pytest.fixture
+def launch(monkeypatch, tmp_path):
+    output = StringIO()
+    monkeypatch.setattr(main, "console", Console(file=output, width=200, color_system=None))
+    monkeypatch.setattr(main, "load_dotenv", Mock())
+    monkeypatch.setattr(main, "configure_logging", Mock())
+    monkeypatch.setattr(main, "NewsRadarOrchestrator", Mock())
+    monkeypatch.setattr(main, "StorageManager", Mock())
+    main.NewsRadarOrchestrator.return_value.run = AsyncMock()
+    storage = main.StorageManager.return_value
+    storage.config_path = tmp_path / "config.json"
+    storage.load_config.return_value = Config(
+        ai={"provider": "ollama", "api_key_env": "", "model": "local-test"}, sources={}
+    )
+
+    def invoke(*args, exit_code=None):
+        monkeypatch.setattr(sys, "argv", ["newsradar", *args])
+        if exit_code is None:
+            main.main()
+        else:
+            with pytest.raises(SystemExit) as exit_info:
+                main.main()
+            assert exit_info.value.code == exit_code
+        return output.getvalue()
+
+    return invoke
+
+
+def test_version_is_the_packaged_version_even_without_setup(launch, capsys):
     project = Path(__file__).resolve().parents[1] / "pyproject.toml"
-    expected = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr("sys.argv", ["newsradar", "--version"])
-
-    with pytest.raises(SystemExit) as exc_info:
-        main_module.main()
-
-    assert exc_info.value.code == 0
-    output = capsys.readouterr()
-    assert output.out == f"NewsRadar {expected}\n"
-    assert output.err == ""
+    version = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
+    output = launch("--version", exit_code=0)
+    assert (output + capsys.readouterr().out).strip() == f"NewsRadar {version}"
+    main.StorageManager.assert_not_called()
 
 
-@pytest.fixture(params=[main_module, webhook_cli], ids=["main", "webhook"])
-def cli(request, monkeypatch):
-    module = request.param
-    monkeypatch.setattr(module, "StorageManager", Mock())
-    monkeypatch.setattr(module, "configure_logging", Mock())
-    monkeypatch.setattr(module, "load_dotenv", lambda: None)
-    monkeypatch.setattr(module, "console", Console(width=120, force_terminal=False))
-    return module
+def test_run_options_reach_the_correct_components(launch):
+    launch("-d", "local data", "-c", "night.json", "-l", "info", "--hours", "9", "--export-pages")
+    main.StorageManager.assert_called_once_with(data_dir="local data", config_path="night.json")
+    main.configure_logging.assert_called_once_with(main.console, level="INFO")
+    main.NewsRadarOrchestrator.return_value.run.assert_awaited_once_with(force_hours=9, export_pages=True)
 
 
-@pytest.mark.parametrize(
-    "args, data_dir, config_path, level",
-    [
-        ([], "data", None, "WARNING"),
-        (
-            ["--data-dir", "state", "--config", "custom.json", "--log-level", "debug"],
-            "state",
-            "custom.json",
-            "DEBUG",
-        ),
-    ],
-)
-def test_cli_forwards_options(monkeypatch, cli, args, data_dir, config_path, level):
-    cli.StorageManager.return_value.load_config.side_effect = ConfigError("invalid config")
-    monkeypatch.setattr("sys.argv", ["newsradar", *args])
-
-    with pytest.raises(SystemExit):
-        cli.main()
-
-    cli.StorageManager.assert_called_once_with(data_dir=data_dir, config_path=config_path)
-    cli.configure_logging.assert_called_once_with(cli.console, level=level)
-
-
-def test_config_error_preserves_literal_markup(monkeypatch, capsys, cli):
-    cli.StorageManager.return_value.load_config.side_effect = ConfigError("invalid [/bold red] config")
-    monkeypatch.setattr("sys.argv", ["newsradar"])
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
-    assert exc.value.code == 1
-    assert "Error loading configuration: invalid [/bold red] config" in capsys.readouterr().out
-
-
-def test_fatal_error_preserves_literal_markup(monkeypatch, capsys):
-    monkeypatch.setattr(main_module, "configure_logging", Mock())
-    monkeypatch.setattr(main_module, "console", Console(width=120, force_terminal=False))
-    monkeypatch.setattr(main_module, "load_dotenv", Mock(side_effect=RuntimeError("bad [name]")))
-    monkeypatch.setattr("sys.argv", ["newsradar"])
-    with pytest.raises(SystemExit) as exc:
-        main_module.main()
-    assert exc.value.code == 1
-    assert "Fatal error: bad [name]" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("has_example", [False, True])
-def test_missing_custom_config_shows_literal_path_without_wizard(monkeypatch, tmp_path, capsys, has_example):
-    config_path = tmp_path / "[name]" / "newsradar.json"
-    monkeypatch.chdir(tmp_path)
-    example = Path("data/config.example.json")
-    if has_example:
-        example.parent.mkdir()
-        example.touch()
-    monkeypatch.setattr(main_module, "console", Console(width=500, force_terminal=False))
-    monkeypatch.setattr(main_module, "configure_logging", Mock())
-    monkeypatch.setattr(main_module, "load_dotenv", lambda: None)
-    monkeypatch.setattr("sys.argv", ["newsradar", "--config", str(config_path)])
-
-    with pytest.raises(SystemExit) as exc:
-        main_module.main()
-
-    assert exc.value.code == 1
-    rendered = capsys.readouterr().out
-    assert f"Expected config: {config_path}" in rendered
-    assert "newsradar-wizard" not in rendered
-    if has_example:
-        assert f"mkdir -p {shlex.quote(str(config_path.parent))}" in rendered
-        assert f"cp {shlex.quote(str(example))} {shlex.quote(str(config_path))}" in rendered
+@pytest.mark.parametrize("stage", ["load", "run"])
+def test_errors_preserve_literal_rich_markup(launch, stage):
+    detail = "[red]profile[/red] [topic] is invalid"
+    if stage == "load":
+        main.StorageManager.return_value.load_config.side_effect = ConfigError(detail)
     else:
-        assert "config.example.json" not in rendered
+        main.NewsRadarOrchestrator.return_value.run.side_effect = RuntimeError(detail)
+    assert detail in launch(exit_code=1)
+    if stage == "load":
+        main.NewsRadarOrchestrator.assert_not_called()
+
+
+def test_missing_explicit_file_names_the_destination_without_launching_setup(launch):
+    store = main.StorageManager.return_value
+    store.config_path = Path("archive [blue]/late [issue].json")
+    store.load_config.side_effect = FileNotFoundError()
+    output = launch("--config", str(store.config_path), exit_code=1)
+    assert str(store.config_path) in output
+    assert "newsradar-wizard" not in output
+    main.NewsRadarOrchestrator.assert_not_called()
+
+
+def test_invalid_hour_argument_stops_before_config(launch):
+    launch("--hours", "morning", exit_code=2)
+    main.StorageManager.assert_not_called()

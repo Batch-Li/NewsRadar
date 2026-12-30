@@ -1,32 +1,33 @@
-"""Link handling for display and comparison, not network request validation."""
+"""Validate links for display and quote them for use in Markdown."""
 
 from urllib.parse import quote, urlsplit
 
 
 def http_link(value: object) -> str | None:
-    """Return a trimmed absolute HTTP(S) link without encoding or HTML escaping."""
-    raw = str(value).strip()
-    if not raw or any(ord(char) < 32 or ord(char) == 127 for char in raw):
+    """Keep the author's spelling and escaped query string for a valid HTTP link."""
+    text = str(value).strip()
+    if any(ord(c) < 32 or ord(c) == 127 for c in text):
         return None
     try:
-        parsed = urlsplit(raw)
-        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        link = urlsplit(text)
+        if link.scheme not in {"http", "https"} or not link.hostname:
             return None
-        parsed.port  # Accessing the property validates the port.
-    except (TypeError, ValueError):
+        # urllib parses and range-checks the port lazily.
+        _ = link.port
+    except ValueError:
         return None
-    return raw
+    return text
 
 
 def encode_digest_url(url: str) -> str:
-    """Encode Markdown delimiters such as parentheses, preserving existing escapes.
-
-    Square brackets are kept only in the host, where IPv6 addresses need them.
-    """
-    encoded = quote(url, safe=":/?#[]@!$&'*,;=~%+")
+    """Protect Markdown delimiters while preserving IPv6 brackets and existing escapes."""
+    safe = ":/?#@!$&'*+,;=%"
     try:
-        host = urlsplit(encoded).netloc
+        authority = urlsplit(url).netloc
     except ValueError:
-        return encoded
-    before, separator, after = encoded.partition(f"//{host}")
-    return before + separator + after.replace("[", "%5B").replace("]", "%5D")
+        authority = ""
+    prefix, _, tail = url.partition("//")
+    if not authority or not tail.startswith(authority):
+        return quote(url, safe=safe + "[]")
+    head = prefix + "//" + authority
+    return quote(head, safe=safe + "[]") + quote(tail[len(authority):], safe=safe)

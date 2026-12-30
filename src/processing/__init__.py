@@ -1,4 +1,4 @@
-"""Profile-driven content processing."""
+"""Editorial profiles and digest preparation."""
 
 from .profiles import LoadedProfile, ProfileRegistry
 

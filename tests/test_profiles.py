@@ -1,156 +1,124 @@
+"""Profile discovery, route validation and separation of runtime settings."""
+
 import json
-import shutil
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-import src.processing.profiles as profile_module
-from src.models import Config, ProcessingConfig, ProfileSettingsConfig
-from src.processing import ProfileRegistry
+from src.models import Config, ProfileSettingsConfig, RSSSourceConfig
+from src.processing import profiles
+from src.processing.profiles import ProfileRegistry
 
 
-def test_loads_builtin_profiles():
-    registry = ProfileRegistry.load(
-        Path(__file__).resolve().parents[1] / "profiles", "tech-news"
+@pytest.fixture
+def config():
+    return Config(
+        ai={"model": "local", "provider": "openai", "api_key_env": "UNUSED"},
+        sources={},
     )
 
-    for profile_id in ("tech-news", "tech-blog", "finance-news"):
-        profile = registry.get(profile_id)
-        assert profile.match_prompt
-        assert profile.analysis_prompt
-        assert profile.enrichment_prompt
 
-    tech_impact = next(
-        block
-        for block in registry.get("tech-news").definition.enrichment.blocks
-        if block.id == "impact"
+@pytest.fixture
+def workspace(tmp_path, config):
+    config.processing.profiles_dir = "sections"
+    config.processing.default_profile = "oceans"
+    module = tmp_path / "sections" / "oceans"
+    module.mkdir(parents=True)
+    for task in ["match", "rank", "publish"]:
+        (module / f"{task}.md").write_text(f"Guide for {task}", encoding="utf-8")
+
+    def write(**changes):
+        spec = {
+            "id": "oceans",
+            "name": "Marine science",
+            "display_names": {"zh": "海洋科学"},
+            "match": "match.md",
+            "analysis": "rank.md",
+            "enrichment": {"prompt": "publish.md", "blocks": [{"id": "field-notes"}]},
+            **changes,
+        }
+        (module / "profile.json").write_text(json.dumps(spec), encoding="utf-8")
+        return ProfileRegistry.from_config(config, base_dir=tmp_path)
+
+    return write
+
+
+def test_workspace_resolution_preserves_relative_config(config, workspace):
+    before = config.model_dump()
+    registry = workspace()
+    assert config.model_dump() == before
+    assert registry.ids == {"oceans"}
+    profile = registry.get("oceans")
+    assert (profile.match_prompt, profile.analysis_prompt, profile.enrichment_prompt) == (
+        "Guide for match", "Guide for rank", "Guide for publish"
     )
-    finance_impact = next(
-        block
-        for block in registry.get("finance-news").definition.enrichment.blocks
-        if block.id == "impact"
-    )
-    assert tech_impact.optional is True
-    assert finance_impact.optional is True
+    assert registry.names["oceans"] == {"default": "Marine science", "zh": "海洋科学"}
 
 
-def test_from_config_resolves_workspace_profiles_without_mutating_config(tmp_path):
-    source_profiles = Path(__file__).resolve().parents[1] / "profiles"
-    for profile_id in ("tech-blog", "tech-news"):
-        shutil.copytree(source_profiles / profile_id, tmp_path / "custom" / profile_id)
-    config = Config.model_validate({
-        "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-        "sources": {"hackernews": {"profile": ["tech-news", " tech-blog "]}},
-        "processing": {"profiles_dir": "custom", "default_profile": "tech-blog"},
-        "digest": {"profile_order": ["tech-news"]},
-    })
-    original = config.model_dump()
+@pytest.mark.parametrize("packaged", [False, True])
+def test_builtin_catalog_and_packaged_fallback(config, tmp_path, monkeypatch, packaged):
+    root = Path(__file__).resolve().parents[1]
+    if packaged:
+        monkeypatch.setattr(profiles, "BUILTIN_PROFILES_DIR", root / "profiles")
+        monkeypatch.chdir(tmp_path)
+    registry = ProfileRegistry.from_config(config, base_dir=tmp_path if packaged else root)
+    assert {"tech-news", "tech-blog", "finance-news", "science-news", "social-trends"} <= registry.ids
+    assert registry.get("tech-blog").definition.content.sampling == "head-middle-tail"
+    assert registry.names["tech-news"]["zh"] == "科技新闻"
+    assert registry.candidate_ids([" tech-blog ", "tech-news"]) == ("tech-blog", "tech-news")
+    for entry in registry.profiles:
+        assert entry.id in registry.ids
+        assert all(text.strip() for text in (
+            entry.analysis_prompt, entry.match_prompt, entry.enrichment_prompt
+        ))
+        assert entry.definition.enrichment.blocks
 
-    registry = ProfileRegistry.from_config(config, base_dir=tmp_path)
 
-    assert registry.default_profile == "tech-blog"
-    assert registry.ids == {"tech-news", "tech-blog"}
-    assert registry.digest_order(config.digest) == ["tech-news", "tech-blog"]
-    assert config.model_dump() == original
+@pytest.mark.parametrize("field", ["match", "analysis"])
+def test_prompt_must_stay_within_its_own_profile(tmp_path, workspace, field):
+    (tmp_path / "sections" / "outside.md").write_text("unrelated")
+    with pytest.raises(ValueError, match="(?i)profile directory"):
+        workspace(**{field: "../outside.md"})
+
+
+@pytest.mark.parametrize("field,value", [("threshold", 3), ("topic_dedup", False)])
+def test_policy_is_not_a_prompt_setting(workspace, field, value):
+    with pytest.raises(ValidationError, match=field):
+        workspace(**{field: value})
+
+
+@pytest.mark.parametrize("blocks", [[], [{"id": "check"}, {"id": "check"}], [{"id": "Two Words"}]])
+def test_output_block_identifiers_are_required_and_distinct(workspace, blocks):
+    with pytest.raises(ValueError):
+        workspace(enrichment={"prompt": "publish.md", "blocks": blocks})
 
 
 @pytest.mark.parametrize(
-    ("route", "message"),
+    "route,message",
     [
-        ([], "cannot be empty"),
-        (["tech-news", ""], "non-empty strings"),
-        (["tech-news", "tech-news"], "must be unique"),
-        (["tech-news", " tech-news "], "must be unique"),
-        (["tech-news", "auto"], "cannot contain 'auto'"),
-        (["tech-news", "missing"], "Unknown processing profile"),
+        ([], "empty"),
+        (["  "], "non-empty"),
+        (["tech-blog", " tech-blog "], "unique"),
+        (["auto", "tech-news"], "auto"),
+        (["tech-news", "ocean-reports"], "ocean-reports"),
+        ("unregistered", "unregistered"),
     ],
 )
-def test_rejects_invalid_profile_candidate_lists(route, message):
-    registry = ProfileRegistry.load(
-        Path(__file__).resolve().parents[1] / "profiles", "tech-news"
-    )
-
+def test_invalid_feed_route_is_rejected_on_loading(config, route, message):
+    config.sources.rss = [RSSSourceConfig(name="Reef", url="https://reef.test/feed", profile=route)]
     with pytest.raises(ValueError, match=message):
-        registry.validate_source_references({"profile": route})
+        ProfileRegistry.from_config(config)
 
 
-def test_default_profiles_fall_back_to_packaged_resources(tmp_path, monkeypatch):
-    packaged_profiles = tmp_path / "packaged-profiles"
-    source_profiles = Path(__file__).resolve().parents[1] / "profiles"
-    shutil.copytree(source_profiles, packaged_profiles)
-    working_dir = tmp_path / "working"
-    working_dir.mkdir()
-    monkeypatch.chdir(working_dir)
-    monkeypatch.setattr(profile_module, "BUILTIN_PROFILES_DIR", packaged_profiles)
-
-    registry = ProfileRegistry.load(Path("profiles"), "tech-news")
-
-    assert registry.get("tech-news").analysis_prompt
-
-
-def test_rejects_runtime_filter_settings_in_profile(tmp_path):
-    profile_dir = tmp_path / "invalid"
-    profile_dir.mkdir()
-    for name in ("match.md", "analysis.md", "enrichment.md"):
-        (profile_dir / name).write_text("prompt", encoding="utf-8")
-    (profile_dir / "profile.json").write_text(
-        json.dumps(
-            {
-                "id": "invalid",
-                "name": "Invalid",
-                "match": "match.md",
-                "analysis": "analysis.md",
-                "filter": {"enabled": True, "threshold": 7.0},
-                "enrichment": {
-                    "prompt": "enrichment.md",
-                    "blocks": [{"id": "body", "type": "section", "tools": []}],
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ValueError, match="Extra inputs are not permitted"):
-        ProfileRegistry.load(tmp_path, "invalid")
-
-
-@pytest.mark.parametrize("threshold", [-0.1, 10.1])
-def test_rejects_profile_threshold_outside_score_range(threshold):
+@pytest.mark.parametrize("value", [-0.1, 10.1, float("nan"), float("inf")])
+def test_score_threshold_range(value):
     with pytest.raises(ValidationError):
-        ProfileSettingsConfig(threshold=threshold)
+        ProfileSettingsConfig(threshold=value)
 
 
-def test_profile_settings_default_to_no_filter_and_topic_dedup():
-    settings = ProcessingConfig().profile_settings.get("tech-news")
-
-    assert settings is None
-    defaults = ProfileSettingsConfig()
-    assert defaults.threshold is None
-    assert defaults.topic_dedup is True
-
-
-def test_rejects_prompt_path_outside_profile_directory(tmp_path):
-    profile_dir = tmp_path / "invalid"
-    profile_dir.mkdir()
-    (tmp_path / "outside.md").write_text("prompt", encoding="utf-8")
-    (profile_dir / "analysis.md").write_text("prompt", encoding="utf-8")
-    (profile_dir / "enrichment.md").write_text("prompt", encoding="utf-8")
-    (profile_dir / "profile.json").write_text(
-        json.dumps(
-            {
-                "id": "invalid",
-                "name": "Invalid",
-                "match": "../outside.md",
-                "analysis": "analysis.md",
-                "enrichment": {
-                    "prompt": "enrichment.md",
-                    "blocks": [{"id": "body", "type": "section", "tools": []}],
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    with pytest.raises(ValueError, match="escapes"):
-        ProfileRegistry.load(tmp_path, "invalid")
+def test_default_policy_and_inclusive_bounds():
+    settings = ProfileSettingsConfig()
+    assert settings.threshold is None and settings.topic_dedup is True
+    for score in [0, 10]:
+        assert ProfileSettingsConfig(threshold=score).threshold == score

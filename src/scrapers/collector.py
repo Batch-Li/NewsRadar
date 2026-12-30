@@ -1,4 +1,4 @@
-"""Collect configured sources concurrently and report their individual outcomes."""
+"""Select active subscriptions, collect concurrently, and report in registry order."""
 
 import asyncio
 from collections import Counter
@@ -12,7 +12,7 @@ from rich.console import Console
 
 from ..extractors import ExtractorRegistry
 from ..models import SOURCE_REGISTRY, Config, ContentItem, SourceType
-from .base import BaseScraper
+from .base import BaseScraper, FetchResult, FetchStatus, describe_error
 from .bluesky import BlueskyScraper
 from .china_trends import CHART_NAMES, ChinaTrendsScraper, TrendSnapshots
 from .gdelt import GDELTScraper
@@ -31,41 +31,41 @@ from .twitter_playwright import TwitterPlaywrightScraper
 
 @dataclass
 class SourceFetchOutcome:
-    """Result of fetching one configured source."""
-
     source_name: str
-    status: Literal["success", "empty", "partial_failure", "failure"]
+    status: FetchStatus
     items: list[ContentItem] = field(default_factory=list)
     error: str | None = None
     failures: dict[str, str] = field(default_factory=dict)
 
+    @classmethod
+    def from_result(cls, name: str, result: FetchResult) -> "SourceFetchOutcome":
+        details = "; ".join(f"{key}: {reason}" for key, reason in result.failures.items())
+        return cls(name, result.status, result.items, details or None, result.failures)
+
     def to_dict(self) -> dict[str, object]:
-        result: dict[str, object] = {
+        fields: dict[str, object] = {
             "source": self.source_name,
             "status": self.status,
             "item_count": len(self.items),
         }
-        if self.error is not None:
-            result["error"] = self.error
+        if self.error:
+            fields["error"] = self.error
         if self.failures:
-            result["failures"] = self.failures
-        return result
+            fields["failures"] = self.failures.copy()
+        return fields
 
 
 @dataclass
 class FetchReport:
-    """Items and diagnostics for one collection, in source registry order."""
-
     outcomes: list[SourceFetchOutcome] = field(default_factory=list)
 
     @property
     def items(self) -> list[ContentItem]:
-        return [item for outcome in self.outcomes for item in outcome.items]
+        return [story for source in self.outcomes for story in source.items]
 
     @property
     def total_fetched(self) -> int:
-        """Count source entries before cross-source deduplication."""
-        return sum(len(outcome.items) for outcome in self.outcomes)
+        return sum(len(source.items) for source in self.outcomes)
 
     @property
     def status(self) -> Literal["not_attempted", "success", "partial_failure", "failure"]:
@@ -73,13 +73,14 @@ class FetchReport:
             return "not_attempted"
         if self.all_failed:
             return "failure"
-        if self.failed_count:
-            return "partial_failure"
-        return "success"
+        return "partial_failure" if self.failed_count else "success"
 
     @property
     def sources_with_errors(self) -> list[str]:
-        return [o.source_name for o in self.outcomes if o.status in {"failure", "partial_failure"}]
+        return [
+            source.source_name for source in self.outcomes
+            if source.status in {"failure", "partial_failure"}
+        ]
 
     @property
     def failed_count(self) -> int:
@@ -87,58 +88,62 @@ class FetchReport:
 
     @property
     def all_failed(self) -> bool:
-        return bool(self.outcomes) and all(outcome.status == "failure" for outcome in self.outcomes)
+        return bool(self.outcomes) and all(s.status == "failure" for s in self.outcomes)
 
     def failure_message(self) -> str:
-        failures = "; ".join(
-            f"{outcome.source_name}: {outcome.error or 'unknown error'}"
-            for outcome in self.outcomes
-            if outcome.status == "failure"
+        reasons = (
+            f"{s.source_name}: {s.error or 'unknown error'}"
+            for s in self.outcomes if s.status == "failure"
         )
-        return f"All {len(self.outcomes)} attempted sources failed ({failures})"
+        return f"All {len(self.outcomes)} attempted sources failed ({'; '.join(reasons)})"
 
     def to_dict(self) -> dict[str, object]:
-        failed = self.failed_count
+        counts = Counter(s.status for s in self.outcomes)
         return {
             "status": self.status,
             "attempted": len(self.outcomes),
-            "successful": len(self.outcomes) - failed,
-            "empty": sum(outcome.status == "empty" for outcome in self.outcomes),
-            "failed": failed,
-            "partial_failure": sum(outcome.status == "partial_failure" for outcome in self.outcomes),
+            "successful": counts["success"] + counts["empty"],
+            "empty": counts["empty"],
+            "failed": self.failed_count,
+            "partial_failure": counts["partial_failure"],
             "item_count": self.total_fetched,
-            "sources": [outcome.to_dict() for outcome in self.outcomes],
+            "sources": [s.to_dict() for s in self.outcomes],
         }
 
 
 def sub_source_label(item: ContentItem) -> str:
-    """Use the same source labels when reporting fetched and selected items."""
-    meta = item.metadata
-    if meta.get("subreddit"):
-        return f"r/{meta['subreddit']}"
-    if meta.get("feed_name"):
-        return meta["feed_name"]
-    if meta.get("channel"):
-        return f"@{meta['channel']}"
+    """Name the configured target, falling back to publisher or author."""
+    data = item.metadata
+    for key, marker in (("subreddit", "r/"), ("feed_name", ""), ("channel", "@")):
+        if value := data.get(key):
+            return f"{marker}{value}"
+
     if item.source_type == SourceType.BLUESKY:
-        if meta.get("query"):
-            return f"search:{meta['query']}"
-        if meta.get("handle"):
-            return f"@{meta['handle']}"
+        if query := data.get("query"):
+            return f"search:{query}"
+        if handle := data.get("handle"):
+            return f"@{handle}"
     if item.source_type == SourceType.MASTODON:
-        instance = meta.get("instance") or ""
-        if meta.get("hashtag"):
-            return f"#{meta['hashtag']}@{instance}"
-        if acct := meta.get("acct"):
-            return f"@{acct}" if "@" in acct else f"@{acct}@{instance}"
-    if meta.get("period") and meta.get("repo"):
-        return f"ossinsight:{meta.get('primary_language', 'all')}"
-    for key in ("repo", "watchlist", "source_name"):
-        if meta.get(key):
-            return meta[key]
-    if meta.get("gn_query"):
-        return f"google_news:{meta['gn_query']}"
-    return meta.get("domain") or item.author or "unknown"
+        host = data.get("instance", "")
+        if tag := data.get("hashtag"):
+            return f"#{tag}@{host}"
+        if account := data.get("acct"):
+            return f"@{account}" if "@" in str(account) else f"@{account}@{host}"
+
+    for key in ("repo", "watchlist", "source_name", "gn_query", "domain"):
+        if value := data.get(key):
+            return f"google_news:{value}" if key == "gn_query" else str(value)
+    return item.author or "unknown"
+
+
+class _UnavailableSource(BaseScraper):
+    """Pass construction failures through the same reporting path as fetch errors."""
+
+    def __init__(self, error: Exception):
+        self.error = error
+
+    async def fetch(self, since: datetime) -> FetchResult:
+        raise self.error
 
 
 class SourceCollector:
@@ -148,85 +153,83 @@ class SourceCollector:
         self.icons = icons
 
     def _scrapers(self, client: httpx.AsyncClient) -> Iterator[tuple[str, BaseScraper]]:
+        sources = self.config.sources
+        active = sources.enabled_target_counts()
         snapshots = TrendSnapshots(client)
-        for name in self.config.sources.enabled_target_counts():
-            source = getattr(self.config.sources, SOURCE_REGISTRY[name].config_field)
-            match name:
-                case SourceType.GITHUB:
-                    yield "GitHub", GitHubScraper(source, client)
-                case SourceType.HACKERNEWS if source.front_page:
-                    yield "Hacker News", PublicFeedScraper(SourceType.HACKERNEWS, source, client, snapshots)
-                case SourceType.HACKERNEWS:
-                    yield "Hacker News", HackerNewsScraper(source, client)
-                case SourceType.RSS:
-                    yield "RSS Feeds", RSSScraper(source, client, ExtractorRegistry(self.config.extractors))
-                case SourceType.REDDIT if source.public_hot:
-                    yield "Reddit", PublicFeedScraper(SourceType.REDDIT, source, client, snapshots)
-                case SourceType.REDDIT:
-                    yield "Reddit", RedditScraper(source, client)
-                case SourceType.TELEGRAM:
-                    yield "Telegram", TelegramScraper(source, client)
-                case SourceType.TWITTER:
-                    if source.mode == "trends":
-                        yield "X", PublicFeedScraper(SourceType.TWITTER, source, client, snapshots)
-                    elif source.mode == "playwright":
-                        yield "Twitter", TwitterPlaywrightScraper(source)
-                    else:
-                        yield "Twitter", TwitterScraper(source, client)
-                case SourceType.BLUESKY:
-                    yield "Bluesky", BlueskyScraper(source, client)
-                case SourceType.MASTODON:
-                    yield "Mastodon", MastodonScraper(source, client)
-                case SourceType.OPENBB:
-                    yield "OpenBB", OpenBBScraper(source, client)
-                case SourceType.GDELT:
-                    yield "GDELT", GDELTScraper(source, client)
-                case SourceType.GOOGLE_NEWS:
-                    yield "Google News", GoogleNewsScraper(source, client)
-                case _ if name in CHART_NAMES:
-                    platform = SourceType(name)
-                    yield CHART_NAMES[platform], ChinaTrendsScraper(platform, source, client, snapshots)
-                case _:
-                    raise NotImplementedError(f"No scraper for registered source: {name}")
+
+        # The registry defines order. Resolve classes per run so adapters remain replaceable.
+        routes = {
+            SourceType.GITHUB: ("GitHub", GitHubScraper),
+            SourceType.HACKERNEWS: ("Hacker News", HackerNewsScraper),
+            SourceType.RSS: ("RSS Feeds", RSSScraper),
+            SourceType.REDDIT: ("Reddit", RedditScraper),
+            SourceType.TELEGRAM: ("Telegram", TelegramScraper),
+            SourceType.TWITTER: ("Twitter", TwitterScraper),
+            SourceType.BLUESKY: ("Bluesky", BlueskyScraper),
+            SourceType.MASTODON: ("Mastodon", MastodonScraper),
+            SourceType.OPENBB: ("OpenBB", OpenBBScraper),
+            SourceType.GDELT: ("GDELT", GDELTScraper),
+            SourceType.GOOGLE_NEWS: ("Google News", GoogleNewsScraper),
+        }
+        if sources.twitter and sources.twitter.mode == "playwright":
+            routes[SourceType.TWITTER] = ("Twitter", TwitterPlaywrightScraper)
+        if sources.twitter and sources.twitter.mode == "trends":
+            routes[SourceType.TWITTER] = ("X", PublicFeedScraper)
+        if sources.hackernews.front_page:
+            routes[SourceType.HACKERNEWS] = ("Hacker News", PublicFeedScraper)
+        if sources.reddit.public_hot:
+            routes[SourceType.REDDIT] = ("Reddit", PublicFeedScraper)
+
+        for key, definition in SOURCE_REGISTRY.items():
+            if not active.get(key):
+                continue
+            kind = SourceType(key)
+            settings = getattr(sources, definition.config_field)
+            if kind in CHART_NAMES:
+                name, adapter = CHART_NAMES[kind], ChinaTrendsScraper
+            else:
+                name, adapter = routes[kind]
+            try:
+                if adapter in (ChinaTrendsScraper, PublicFeedScraper):
+                    scraper = adapter(kind, settings, client, snapshots)
+                elif kind == SourceType.RSS:
+                    scraper = RSSScraper(settings, client, ExtractorRegistry(self.config.extractors))
+                else:
+                    scraper = adapter(settings, client)
+            except Exception as error:
+                scraper = _UnavailableSource(error)
+            yield name, scraper
 
     async def fetch(self, since: datetime) -> FetchReport:
         if self.config.sources.ossinsight.enabled:
             self.console.print(
-                f"[yellow]{self.icons['warning']} OSS Insight API was shut down on "
-                "2026-12-04; skipping this source. Remove `sources.ossinsight` "
-                "from your config to silence this warning.[/yellow]"
+                self.icons.get("warning", ""),
+                "OSS Insight API was shut down on 2026-12-04. Skipping sources.ossinsight.",
+                markup=False,
             )
-
         async with httpx.AsyncClient(timeout=30.0) as client:
-            scrapers = list(self._scrapers(client))
-            outcomes = await asyncio.gather(
-                *(self.fetch_source(name, scraper, since) for name, scraper in scrapers)
-            )
-        return FetchReport(outcomes)
+            jobs = [self.fetch_source(name, scraper, since) for name, scraper in self._scrapers(client)]
+            return FetchReport(await asyncio.gather(*jobs))
 
-    async def fetch_source(self, name: str, scraper: BaseScraper, since: datetime) -> SourceFetchOutcome:
-        """Keep other sources running if this scraper fails."""
-        self.console.print(f"{self.icons['fetch']} Fetching from {name}...", markup=False)
+    async def fetch_source(
+        self, name: str, scraper: BaseScraper, since: datetime
+    ) -> SourceFetchOutcome:
+        self.console.print(self.icons.get("fetch", ""), f"Fetching from {name}...", markup=False)
         try:
             result = await scraper.fetch(since)
-        except Exception as exc:
-            error = f"{type(exc).__name__}: {exc}"
-            self.console.print(f"   Failed to fetch {name}: {error}", style="red", markup=False)
-            return SourceFetchOutcome(name, "failure", error=error)
+            outcome = SourceFetchOutcome.from_result(name, result)
+        except Exception as error:
+            reason = describe_error(error)
+            self.console.print(f"   Failed to fetch {name}: {reason}", markup=False)
+            return SourceFetchOutcome(name, "failure", error=reason)
 
-        self.console.print(f"   Found {len(result.items)} items from {name}", markup=False)
-        for source, error in result.failures.items():
-            self.console.print(f"   {name}/{source}: {error}", style="yellow", markup=False)
-
-        counts = Counter(sub_source_label(item) for item in result.items)
+        self.console.print(f"   Found {len(outcome.items)} items from {name}", markup=False)
+        counts = Counter(map(sub_source_label, outcome.items))
         if len(counts) > 1:
-            for sub, count in sorted(counts.items()):
-                self.console.print(f"      {self.icons['detail']} {sub}: {count}", markup=False)
-
-        return SourceFetchOutcome(
-            source_name=name,
-            status=result.status,
-            items=result.items,
-            error="; ".join(f"{source}: {error}" for source, error in result.failures.items()) or None,
-            failures=result.failures,
-        )
+            for target, total in sorted(counts.items()):
+                self.console.print(
+                    f"      {self.icons.get('detail', '-')} {target}: {total}", markup=False
+                )
+        for target, reason in outcome.failures.items():
+            self.console.print(f"   {name}/{target}: {reason}", markup=False)
+        return outcome

@@ -1,17 +1,18 @@
-"""Webhook notification service for NewsRadar."""
+"""Render, preview and deliver NewsRadar notifications through HTTP webhooks."""
 
 import asyncio
 import json
 import logging
 import os
 import re
-from rich.console import Console
-from dataclasses import asdict, dataclass
-from enum import Enum
-from urllib.parse import quote, urlsplit, urlunsplit
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, List, Optional, Union, cast
+from enum import Enum
+from typing import Any
+from urllib.parse import quote, urlsplit
+
 import httpx
+from rich.console import Console
 
 from ..ai.localization import get_labels
 from ..ai.markdown_utils import clean_app_summary_markdown
@@ -23,15 +24,12 @@ from ..models import ContentItem, WebhookConfig
 from . import feishu, wecom
 
 logger = logging.getLogger(__name__)
-
 _MAX_RESPONSE_DETAIL_CHARS = 500
 RATE_LIMIT_RETRIES = 3
 
 
 @dataclass
 class _RetryBudget:
-    """Total sleep allowance for one delivery batch, not per message."""
-
     remaining: float = 60.0
 
 
@@ -57,338 +55,230 @@ class WebhookDeliveryResult:
         return self.status == WebhookDeliveryStatus.SUCCESS
 
     def to_dict(self) -> dict[str, Any]:
-        result = asdict(self)
-        result["status"] = self.status.value
-        result["sent"] = self.sent
-        return result
+        return dict(
+            status=self.status.value,
+            status_code=self.status_code,
+            detail=self.detail,
+            error_type=self.error_type,
+            sent=self.sent,
+        )
 
 
-# Pattern: #{key} or #{key?param1=val1&param2=val2}
-_PLACEHOLDER_RE = re.compile(r"#\{(\w+)(\?\w+=[^}]+)?\}")
+_PLACEHOLDER_RE = re.compile(r"#\{(\w+)(?:\?(\w+=[^}]+))?\}")
 _SENSITIVE_HEADER_RE = re.compile(
-    r"(authorization|token|secret|signature|key|password)", re.IGNORECASE
+    r"authorization|token|secret|key|password|signature|cookie|(?:^|-)auth$|credential",
+    re.IGNORECASE,
 )
 
 
 def _truncate(value: str, limit: int, split: str) -> str:
-    """Truncate a string to at most *limit* characters by splitting on *split*.
-
-    Segments are accumulated in order until adding the next one would
-    exceed *limit* characters.  Remaining segments are dropped.
-
-    Args:
-        value: The full text to truncate
-        limit: Maximum number of characters allowed
-        split: Delimiter to split value into segments
-
-    Returns:
-        Truncated text
-    """
-    segments = value.split(split)
-    kept: list[str] = []
-    current_chars = 0
-
-    for seg in segments:
-        # +len(split) for the delimiter that will be re-joined
-        seg_chars = len(seg) + (len(split) if kept else 0)
-        if kept and current_chars + seg_chars > limit:
+    """Keep complete segments. The first is included even if oversized."""
+    if not split:
+        raise ValueError("empty separator")
+    end = value.find(split)
+    while 0 <= end <= limit:
+        boundary = value.find(split, end + len(split))
+        if boundary < 0:
+            return value if len(value) <= limit else value[:end]
+        if boundary > limit:
             break
-        kept.append(seg)
-        current_chars += seg_chars
-
-    return split.join(kept)
+        end = boundary
+    return value if end < 0 else value[:end]
 
 
-def _render(
-    template: Union[str, dict, list], variables: dict
-) -> Union[str, dict, list]:
-    """Replace #{key} and #{key?params} placeholders in a template.
+def _expand(text: str, variables: dict, *, url: bool = False) -> str:
+    def replace(match: re.Match[str]) -> str:
+        value = variables.get(match[1])
+        if value is None:
+            return match[0]
+        output = str(value)
+        if match[2]:
+            options = {}
+            for entry in match[2].split("&"):
+                name, sep, arg = entry.partition("=")
+                if sep:
+                    options[name] = arg
+            cutoff = int(options.get("limit", "0"))
+            delimiter = options.get("split", "---")
+            if cutoff and delimiter:
+                output = _truncate(output, cutoff, delimiter)
+        return quote(output, safe="") if url else output
 
-    Supports strings, dicts, and lists.  For dicts/lists, walks all
-    string values recursively and replaces placeholders.
+    return _PLACEHOLDER_RE.sub(replace, text)
 
-    Parameterized syntax: #{key?limit=N&split=DELIM}
-      - limit: maximum number of output characters
-      - split: delimiter to split the value into segments before
-               accumulating up to *limit* characters
 
-    Args:
-        template: Template with #{key} placeholders — str, dict, or list
-        variables: Dict mapping placeholder keys to replacement values
-
-    Returns:
-        Same type as template, with placeholders replaced
-    """
+def _render(template: str | dict | list, variables: dict) -> str | dict | list:
+    """Expand values once, preserving container structure and literal fields."""
     if isinstance(template, dict):
-        return {k: _render(v, variables) for k, v in template.items()}
+        return {key: _render(value, variables) for key, value in template.items()}
     if isinstance(template, list):
-        return [_render(item, variables) for item in template]
+        return [_render(element, variables) for element in template]
     if isinstance(template, str):
-
-        def _replace(match: re.Match) -> str:
-            key = match.group(1)
-            params_str = match.group(2)  # e.g. "?limit=500&split=---"
-
-            value = variables.get(key)
-            if value is None:
-                return match.group(0)  # leave placeholder unchanged
-
-            if not params_str:
-                return str(value)
-
-            # Parse params: ?limit=500&split=---
-            raw_params = params_str.lstrip("?")
-            params: dict[str, str] = {}
-            for pair in raw_params.split("&"):
-                if "=" in pair:
-                    k, v = pair.split("=", 1)
-                    params[k] = v
-
-            limit = int(params.get("limit", "0")) if "limit" in params else 0
-            split_delim = params.get("split", "---")
-
-            if limit and split_delim:
-                return _truncate(str(value), limit, split_delim)
-
-            return str(value)
-
-        return _PLACEHOLDER_RE.sub(_replace, template)
-    # int, float, bool, None — return as-is
+        return _expand(template, variables)
     return template
 
 
 def _format_markdown_for_webhook(value: str) -> str:
-    """Flatten HTML constructs that chat/webhook Markdown often cannot render."""
     return clean_app_summary_markdown(value)
 
 
-def _prepare_variables_for_body(
-    raw_body: Union[str, dict, list, None], variables: dict
-) -> dict:
-    """Apply webhook-safe variable formatting before body rendering."""
+def _prepare_variables_for_body(raw_body: str | dict | list | None, variables: dict) -> dict:
     if raw_body is None or "summary" not in variables:
         return variables
-
-    prepared = dict(variables)
-    prepared["summary"] = _format_markdown_for_webhook(str(variables["summary"]))
-    return prepared
+    return {**variables, "summary": _format_markdown_for_webhook(str(variables["summary"]))}
 
 
 def _isjson(s: str) -> bool:
-    """Return True if the string starts with a JSON open brace."""
-    s = s.strip()
-    return s.startswith("{") or s.startswith("[")
+    return s.lstrip().startswith(("{", "["))
 
 
-def _extract_headers(headers_str: Optional[str]) -> dict:
-    """Parse custom headers from a multi-line "Key: Value" string.
-
-    Args:
-        headers_str: Multi-line string, each line "Key: Value"
-
-    Returns:
-        dict: Parsed headers as key-value pairs
-    """
-    if not headers_str:
-        return {}
-
+def _extract_headers(headers_str: str | None) -> dict:
     headers = {}
-    for line in headers_str.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        parts = line.split(":", 1)
-        if len(parts) != 2:
-            logger.warning("Invalid webhook header line: %s", line)
-            continue
-        k, v = parts[0].strip(), parts[1].strip()
-        headers[k] = v
-
+    for line in (headers_str or "").splitlines():
+        name, colon, value = line.partition(":")
+        if colon:
+            headers[name.strip()] = value.strip()
     return headers
 
 
 def _host_matches_domains(host: str, domains: tuple[str, ...]) -> bool:
-    """Return True if host equals or is a subdomain of any domain in domains."""
-    return any(host == domain or host.endswith(f".{domain}") for domain in domains)
+    return any(host == domain or host.endswith("." + domain) for domain in domains)
 
 
 def redact_url(url: str) -> str:
-    """Return a log-safe URL without query strings, fragments, credentials, or known webhook tokens."""
+    """Remove user information, query, fragment and platform-specific tokens."""
     try:
         parts = urlsplit(url)
+        host = (parts.hostname or "").lower().rstrip(".")
     except ValueError:
-        return "<invalid-url>"
-    if not parts.scheme or not parts.netloc:
+        return "<redacted-url>"
+    if not host or not parts.scheme:
         return "<redacted-url>"
 
-    netloc = parts.netloc
-    if "@" in netloc:
-        hostport = netloc.rsplit("@", 1)[1]
-        if not hostport:
-            return "<redacted-url>"
-        netloc = f"<redacted>@{hostport}"
-
+    authority = parts.netloc
+    if "@" in authority:
+        authority = "<redacted>@" + authority.rsplit("@", 1)[-1]
     path = parts.path
-    host = (parts.hostname or "").lower().rstrip(".")
-    if _host_matches_domains(host, ("discord.com", "discordapp.com")):
-        path = re.sub(
-            r"(?i)(/api/(?:v\d+/)?webhooks/\d+/)[^/]+",
-            r"\1<redacted>",
-            path,
-        )
-    elif host in {"hooks.slack.com", "hooks.slack-gov.com"} and path.lower().startswith(
-        "/services/"
-    ):
-        path = "/services/<redacted>"
-    elif _host_matches_domains(host, ("feishu.cn", "larksuite.com", "larkoffice.com")):
-        path = re.sub(
-            r"(?i)(/open-apis/bot/v\d+/hook/)[^/]+",
-            r"\1<redacted>",
-            path,
-        )
-
-    return urlunsplit((parts.scheme, netloc, path, "", ""))
+    if host in {"hooks.slack.com", "hooks.slack-gov.com"}:
+        path = re.sub(r"^/services/.+", "/services/<redacted>", path)
+    elif _host_matches_domains(host, ("discord.com", "discordapp.com")):
+        path = re.sub(r"^(/api/(?:v\d+/)?webhooks/\d+/)[^/]+", r"\1<redacted>", path)
+    elif _host_matches_domains(host, ("feishu.cn", "larkoffice.com", "larksuite.com")):
+        path = re.sub(r"^(/open-apis/bot/v\d+/hook/)[^/]+", r"\1<redacted>", path)
+    return parts._replace(netloc=authority, path=path, query="", fragment="").geturl()
 
 
 def redact_headers(headers: dict[str, str]) -> dict[str, str]:
-    """Mask sensitive header values for logs and dry-run output."""
     return {
-        key: "<redacted>" if _SENSITIVE_HEADER_RE.search(key) else value
-        for key, value in headers.items()
+        name: "<redacted>" if _SENSITIVE_HEADER_RE.search(name) else value
+        for name, value in headers.items()
     }
 
 
-class WebhookNotifier:
-    """Sends webhook notifications after pipeline completion or failure."""
+def _detail(value: str) -> str:
+    # Remote diagnostics may echo a URL, credentials or a request header.
+    clean = re.sub(r"""(?i)https?://[^\s'"<>]+""", lambda m: redact_url(m[0]), value)
+    clean = re.sub(r"(?i)\b(Bearer|Basic)\s+\S+", r"\1 <redacted>", clean)
+    clean = re.sub(
+        r"""(?i)\b((?:access[_-]?)?token|(?:api[_-]?)?key|secret|password|signature)=([^\s&'"]+)""",
+        r"\1=<redacted>",
+        clean,
+    )
+    return clean[:_MAX_RESPONSE_DETAIL_CHARS]
 
+
+def _timestamp() -> str:
+    return str(int(datetime.now(timezone.utc).timestamp()))
+
+
+def _post_body(template: str | dict | list, variables: dict) -> tuple[str, bool]:
+    rendered = _render(template, _prepare_variables_for_body(template, variables))
+    if not isinstance(rendered, str):
+        return json.dumps(rendered, ensure_ascii=False), True
+    if _isjson(rendered):
+        try:
+            json.loads(rendered)
+        except (ValueError, RecursionError):
+            pass
+        else:
+            return rendered, True
+    return rendered, False
+
+
+class WebhookNotifier:
     def __init__(self, config: WebhookConfig, console=None, icons=None):
         self.config = config
-        self.console = console if console is not None else Console(stderr=True)
+        self.console = console if console is not None else Console()
         self.icons = icons if icons is not None else get_icons()
-        self.url = None
-        self._validate_config()  # sets self.url or raises ValueError
+        self.url: str | None = None
+        self._validate_config()
 
     def _validate_url(self, url: str) -> str:
-        """Validate webhook URL has a valid scheme (http/https) and hostname.
-        Raises:
-            ValueError: If the URL has wrong scheme, no hostname,
-                        or is structurally invalid
-        """
-        url = url.strip()
-        # Remove shell escape artifacts: \? \= \& \% before query chars
-        url = re.sub(r"\\([?=&%])", r"\1", url)
+        address = re.sub(r"\\([?&%=])", r"\1", url.strip())
+        reason = "structurally invalid"
         try:
-            validate_http_url(url)
-            httpx.URL(url)
-        except (httpx.InvalidURL, UnsafeURLError) as e:
-            raise ValueError(
-                f"Webhook URL is structurally invalid: '{redact_url(url)}' — {e} "
-                f"(env var '{self.config.url_env}')"
-            ) from e
-        return url
+            parts = urlsplit(address)
+            if parts.scheme not in ("http", "https"):
+                reason = "required to use http or https"
+            elif not parts.hostname:
+                reason = "missing a host (no hostname)"
+            else:
+                return validate_http_url(address)
+        except ValueError:
+            # Parsing errors can contain untrusted input, including credentials.
+            pass
+        raise ValueError(f"Webhook URL is {reason} ({self.config.url_env})")
 
     def _validate_config(self) -> None:
-        """Validate webhook URL configuration and print warnings for skip scenarios.
+        name = self.config.url_env
+        raw = os.getenv(name, "") if name else ""
+        self.url = self._validate_url(raw) if raw.strip() else None
+        if self.config.enabled and not self.url:
+            self._missing_url()
 
-        Raises ValueError when URL is present but invalid.
-        Sets self.url to the validated URL, or leaves it None for skip scenarios.
-        """
-        if not self.config.url_env:
-            # url_env not configured at all
-            logger.warning("Webhook enabled but url_env is not configured, skipping notification.")
-            self.console.print(
-                "[yellow]Webhook enabled but 'url_env' is not set in config. "
-                "No notification URL available, skipping.[/yellow]"
-            )
-            return
-
-        raw_url = os.getenv(self.config.url_env, "")
-        if not raw_url.strip():
-            # env var name configured, but the env var itself doesn't exist or is empty
-            logger.warning(
-                "Webhook enabled but env var '%s' is not set or empty, skipping notification.",
-                self.config.url_env,
-            )
-            self.console.print(
-                f"Webhook enabled but env var '{self.config.url_env}' is not set or empty "
-                "in your environment. Skipping notification.", style="yellow", markup=False,
-            )
-            return
-
-        # env var has a value — validate the URL value (strip + scheme + hostname + httpx check)
-        self.url = self._validate_url(raw_url)
-
-    def _render_request_components(
-        self, variables: dict
-    ) -> tuple[str, str | None, dict[str, str]]:
-        """Render the final request URL, body, and headers for the given variables."""
-
-        def encode(match: re.Match) -> str:
-            value = cast(str, _render(match.group(), variables))
-            # Unknown placeholders stay unchanged.
-            return value if value == match.group() else quote(value, safe="")
-
-        # A "&", "#" or line break in a value would cut or break the URL.
-        request_url = _PLACEHOLDER_RE.sub(encode, self.url or "")
-        headers = _extract_headers(self.config.headers)
-        headers = {k: v for k, v in headers.items() if k.lower() != "content-type"}
-        card = variables.get("_wecom_card")
-        if card is not None:
-            headers["Content-Type"] = "application/json"
-            return request_url, card.render(), headers
-
-        content_type = "application/x-www-form-urlencoded"
-        body_content = None
-        raw_body = variables.get("_request_body_override", self.config.request_body)
-        if not raw_body and self._can_use_feishu_collapsible():
-            # Failure and manual notifications carry no pre-built card.
-            raw_body = feishu.TEXT_CARD_TEMPLATE
-        if not raw_body and self._is_wecom():
-            raw_body = wecom.DEFAULT_MARKDOWN_BODY
-        body_variables = _prepare_variables_for_body(raw_body, variables)
-
-        if raw_body:
-            if isinstance(raw_body, (dict, list)):
-                rendered_obj = _render(raw_body, body_variables)
-                body_content = json.dumps(rendered_obj, ensure_ascii=False)
-                content_type = "application/json"
-            elif isinstance(raw_body, str) and raw_body.strip():
-                rendered = cast(str, _render(raw_body, body_variables))
-                body_content = rendered
-                if _isjson(rendered):
-                    try:
-                        json.loads(rendered)
-                        content_type = "application/json"
-                    except json.JSONDecodeError:
-                        pass
-
-        headers["Content-Type"] = content_type
-        return request_url, body_content, headers
+    def _missing_url(self) -> WebhookDeliveryResult:
+        name = self.config.url_env
+        reason = (f"Webhook URL environment variable '{name}' is not set or empty."
+                  if name else "Set webhook.url_env to the name of the webhook URL variable.")
+        logger.warning("%s", reason)
+        self.console.print(reason, style="yellow", markup=False)
+        return WebhookDeliveryResult(WebhookDeliveryStatus.SKIPPED, detail=reason)
 
     def _can_use_feishu_collapsible(self) -> bool:
-        """Return whether this notifier should render Feishu collapsible cards."""
-        return (
-            self.config.platform in {"feishu", "lark"}
-            and self.config.layout == "collapsible"
-        )
+        return self.config.layout == "collapsible" and self.config.platform in ("feishu", "lark")
 
     def _is_wecom(self) -> bool:
-        """Return whether this notifier targets a WeCom group robot webhook."""
         return self.config.platform == "wecom"
 
-    def build_preview(self, variables: dict) -> dict[str, Any]:
-        """Build the fully rendered request for dry-run preview."""
-        request_url, body_content, headers = self._render_request_components(variables)
-        preview = {
-            "url": redact_url(request_url),
-            "body": body_content,
-            "headers": redact_headers(headers),
+    def _render_request_components(self, variables: dict) -> tuple[str, str | None, dict[str, str]]:
+        url = _expand(self.url or "", variables, url=True)
+        headers = {
+            name: value
+            for name, value in _extract_headers(self.config.headers).items()
+            if name.lower() != "content-type"
         }
         card = variables.get("_wecom_card")
-        if card and card.filename and body_content:
-            upload_url = wecom.upload_media_url(request_url)
+        if isinstance(card, wecom.DigestCard):
+            body, as_json = card.render(), True
+        else:
+            default = self.config.request_body
+            if not default and self._can_use_feishu_collapsible():
+                default = feishu.TEXT_CARD_TEMPLATE
+            if not default and self._is_wecom():
+                default = wecom.DEFAULT_MARKDOWN_BODY
+            template = variables.get("_request_body_override", default)
+            body, as_json = _post_body(template, variables) if template else (None, False)
+        headers["Content-Type"] = "application/json" if as_json else "application/x-www-form-urlencoded"
+        return url, body, headers
+
+    def build_preview(self, variables: dict) -> dict[str, Any]:
+        url, body, headers = self._render_request_components(variables)
+        preview = dict(url=redact_url(url), body=body, headers=redact_headers(headers))
+        card = variables.get("_wecom_card")
+        if body and isinstance(card, wecom.DigestCard) and card.filename:
+            upload = wecom.upload_media_url(url)
             preview["wecom_attachment_upload"] = {
-                "url": redact_url(upload_url) if upload_url else None,
+                "url": redact_url(upload) if upload else None,
                 "filename": card.filename,
             }
         return preview
@@ -396,386 +286,211 @@ class WebhookNotifier:
     def build_daily_summary_messages(
         self,
         summary: str,
-        important_items: List[ContentItem],
+        important_items: list[ContentItem],
         all_items_count: int,
         date: str,
         lang: str,
         summarizer: DailySummarizer,
-    ) -> List[dict[str, Any]]:
-        """Build the variables for all webhook messages for one language."""
+    ) -> list[dict[str, Any]]:
         if self.config.languages and lang not in self.config.languages:
             return []
-
-        base_vars = {
-            "date": date,
-            "language": lang,
-            "important_items": len(important_items),
-            "all_items": all_items_count,
-            "result": "success",
-            "timestamp": str(int(datetime.now(timezone.utc).timestamp())),
-        }
-
+        common = dict(
+            date=date, language=lang, important_items=len(important_items),
+            all_items=all_items_count, result="success", timestamp=_timestamp(),
+        )
         if self._can_use_feishu_collapsible():
-            message = feishu.build_collapsible_message(
-                important_items=important_items,
-                all_items_count=all_items_count,
-                date=date,
-                lang=lang,
-                summarizer=summarizer,
+            card = feishu.build_collapsible_message(
+                important_items, all_items_count, date, lang, summarizer
             )
-            return [{**base_vars, **message}]
+            return [{**common, **card}]
 
+        labels = get_labels(lang)
         if self.config.delivery == "summary_and_items":
-            item_messages: List[dict[str, Any]] = []
             overview = summarizer.generate_webhook_overview(
-                important_items,
-                date,
-                all_items_count,
-                language=lang,
+                important_items, date, all_items_count, lang
             )
-            overview_message = {
-                **base_vars,
-                "message_title": get_labels(lang)["title_overview"].format(date=date),
-                "message_kind": "overview",
-                "summary": overview,
-            }
+            messages = [dict(
+                common, message_kind="overview", summary=overview,
+                message_title=labels["title_overview"].format(date=date),
+            )]
             view = summarizer.build_view(important_items, lang)
             for group in view.groups:
-                for view_item in group.items:
-                    item_summary = summarizer.generate_webhook_item(
-                        view_item.item,
-                        language=lang,
-                        index=view_item.index,
-                        total=view_item.group_count,
-                        title=view_item.title,
-                        score=view_item.score,
+                for article in group.items:
+                    position = f"{article.index}/{article.group_count}"
+                    content = summarizer.generate_webhook_item(
+                        article.item, lang, article.index, article.group_count,
+                        title=article.title, score=article.score,
                     )
-                    item_messages.append(
-                        {
-                            **base_vars,
-                            "message_title": (
-                                f"{group.name} {view_item.index}/"
-                                f"{view_item.group_count} {view_item.title}"
-                            ),
-                            "message_kind": "item",
-                            "item_index": view_item.global_index,
-                            "item_count": view.item_count,
-                            "profile_item_index": view_item.index,
-                            "profile_item_count": view_item.group_count,
-                            "item_profile": group.profile_id,
-                            "item_profile_name": group.name,
-                            "item_title": view_item.title,
-                            "item_url": str(view_item.item.url),
-                            "item_score": (
-                                view_item.score if view_item.score != "?" else ""
-                            ),
-                            "summary": item_summary,
-                        }
-                    )
-
+                    messages.append(dict(
+                        common, message_kind="item", summary=content,
+                        message_title=f"{group.name} {position} {article.title}",
+                        item_index=article.global_index, item_count=view.item_count,
+                        profile_item_index=article.index, profile_item_count=article.group_count,
+                        item_profile=group.profile_id, item_profile_name=group.name,
+                        item_title=article.title, item_url=str(article.item.url or ""),
+                        item_score="" if article.score == "?" else article.score,
+                    ))
             if self.config.overview_position == "last":
-                return list(reversed(item_messages)) + [overview_message]
+                messages.reverse()
+            return messages
 
-            return [overview_message] + item_messages
-
-        message = {
-            **base_vars,
-            "message_title": get_labels(lang)["title_daily"].format(date=date),
-            "message_kind": "summary",
-            "summary": summary,
-        }
+        message = dict(
+            common, message_kind="summary", summary=summary,
+            message_title=labels["title_daily"].format(date=date),
+        )
         if self._is_wecom():
-            _, body, _ = self._render_request_components(message)
-            if wecom.needs_card(body):
+            _, rendered, _ = self._render_request_components(message)
+            if wecom.needs_card(rendered):
                 message["message_kind"] = "wecom_card"
                 message["_wecom_card"] = wecom.build_digest_card(
                     message, important_items, summarizer, self.config.published_url
                 )
         return [message]
 
-    async def notify(self, variables: dict, *, budget: _RetryBudget | None = None) -> WebhookDeliveryResult:
-        """Send a webhook notification with template variable substitution.
-
-        If request_body is empty, sends a GET request.
-        If request_body is provided, sends a POST request with
-        auto-detected content-type
-
-        Args:
-            variables: Dict of template variable values to replace
-                       in URL, request_body, and headers.
-        """
-        if not self.config.enabled:
-            self.console.print("[yellow]Webhook is disabled, skipping notification.[/yellow]")
-            return WebhookDeliveryResult(WebhookDeliveryStatus.DISABLED)
-
-        if not self.url:
-            logger.warning(
-                "Webhook enabled but URL is empty (env var %s not set or empty), skipping notification.",
-                self.config.url_env,
-            )
-            self.console.print(
-                "Webhook enabled but URL is empty — "
-                f"env var '{self.config.url_env}' is not set or empty. Skipping notification.", style="yellow", markup=False,
-            )
-            return WebhookDeliveryResult(
-                WebhookDeliveryStatus.SKIPPED,
-                detail=f"Webhook URL environment variable '{self.config.url_env}' is not set or empty.",
-            )
-
-        request_url, body_content, headers = self._render_request_components(variables)
-        safe_url = redact_url(request_url)
-        if body_content is not None:
-            logger.debug(
-                "Webhook POST body prepared (%d chars)",
-                len(body_content or ""),
-            )
-
+    def _check_body_error_code(self, body: str) -> str | None:
+        """Some robots report rejected messages in a successful HTTP response."""
         try:
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                card = variables.get("_wecom_card")
-                if card and not body_content:
-                    return WebhookDeliveryResult(
-                        WebhookDeliveryStatus.SKIPPED, detail="WeCom card requires a link to open."
-                    )
-                if card and card.filename:
-                    upload_url = wecom.upload_media_url(request_url)
-                    if not upload_url:
-                        return WebhookDeliveryResult(
-                            WebhookDeliveryStatus.SKIPPED, detail="Cannot derive WeCom upload URL."
-                        )
-                    upload = await safe_request(
-                        client, "POST", upload_url, **card.upload_options(variables["summary"], headers)
-                    )
-                    if not upload.is_success:
-                        return self._handle_response_status(upload, redact_url(upload_url))
-                    media_id = wecom.uploaded_media_id(upload.text)
-                    if not media_id:
-                        detail = self._check_body_error_code(upload.text) or "WeCom upload returned no media_id."
-                        detail = detail[:_MAX_RESPONSE_DETAIL_CHARS]
-                        self.console.print(detail, style="yellow", markup=False)
-                        return WebhookDeliveryResult(
-                            WebhookDeliveryStatus.PLATFORM_FAILURE, status_code=upload.status_code, detail=detail,
-                        )
-                    body_content = card.render(media_id)
-                budget = budget or _RetryBudget()
-                method = "GET" if body_content is None else "POST"
-                body_kwargs = {} if body_content is None else {"content": body_content.encode("utf-8")}
-                for attempt in range(RATE_LIMIT_RETRIES + 1):
-                    response = await safe_request(client, method, request_url, headers=headers, **body_kwargs)
-                    if response.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
-                        break
-                    wait = retry_delay_within_budget(response.headers.get("Retry-After"), budget=budget.remaining)
-                    if wait is None:
-                        break
-                    budget.remaining -= wait
-                    self.console.print(f"[yellow]Webhook rate limited, retrying in {wait:g}s[/yellow]")
-                    await asyncio.sleep(wait)
-
-            return self._handle_response_status(response, safe_url)
-
-        except (httpx.InvalidURL, UnsafeURLError) as e:
-            self.console.print(
-                f"Webhook URL is invalid: {e}", style="red", markup=False
-            )
-            logger.error("Webhook URL invalid: %s, env var: %s", e, self.config.url_env)
-            return WebhookDeliveryResult(
-                WebhookDeliveryStatus.NETWORK_FAILURE,
-                detail=str(e),
-                error_type="invalid_url",
-            )
-        except httpx.ConnectError as e:
-            self.console.print(
-                f"Webhook connection failed: {e}", style="red", markup=False
-            )
-            logger.error("Webhook connection failed: URL=%s, error=%s", safe_url, e)
-            return WebhookDeliveryResult(
-                WebhookDeliveryStatus.NETWORK_FAILURE,
-                detail=str(e),
-                error_type="connect",
-            )
-        except httpx.TimeoutException as e:
-            self.console.print(
-                f"Webhook request timed out: {e}", style="red", markup=False
-            )
-            logger.error("Webhook timeout: URL=%s, error=%s", safe_url, e)
-            return WebhookDeliveryResult(
-                WebhookDeliveryStatus.NETWORK_FAILURE,
-                detail=str(e),
-                error_type="timeout",
-            )
-        except Exception as e:
-            self.console.print(
-                f"Webhook call failed unexpectedly: {type(e).__name__}: {e}", style="red", markup=False
-            )
-            logger.error("Webhook unexpected error: URL=%s, type=%s, error=%s", safe_url, type(e).__name__, e)
-            return WebhookDeliveryResult(
-                WebhookDeliveryStatus.INTERNAL_FAILURE,
-                detail=str(e),
-                error_type=type(e).__name__,
-            )
-
-    def _check_body_error_code(self, body: str) -> Optional[str]:
-        """Check if a 2xx response body contains a platform-specific error code.
-
-        Returns a descriptive string if an error is detected, or None if the
-        response appears successful.
-
-        Checked patterns:
-        - WeCom: {"errcode": non-zero, "errmsg": "..."}
-        - Feishu/Lark: {"code": non-zero, "msg": "..."} or {"StatusCode": non-zero};
-          code 200 is a success for generic webhooks
-        - DingTalk: {"errcode": non-zero, "errmsg": "..."}
-        - Slack/Discord: {"ok": false}
-        """
-        try:
-            data = json.loads(body)
-        except (json.JSONDecodeError, ValueError):
+            fields = json.loads(body)
+        except (ValueError, RecursionError):
             return None
-        if not isinstance(data, dict):
+        if not isinstance(fields, dict):
             return None
-
         platform = self.config.platform
-        check_all = platform == "generic"
-
-        if platform in ("feishu", "lark") or check_all:
-            code = data.get("code") or data.get("StatusCode")
-            # Services outside Feishu, such as Bark, answer {"code": 200} on success.
-            accepted = (None, 0, 200) if check_all else (None, 0)
-            if code not in accepted:
-                msg = data.get("msg") or data.get("StatusMessage") or ""
-                return f"Feishu/Lark error (code={code}): {msg}"
-
-        if platform == "wecom":
-            errcode = data.get("errcode")
-            if errcode is not None and errcode != 0:
-                msg = data.get("errmsg") or ""
-                return f"WeCom error (errcode={errcode}): {msg}"
-
-        if platform == "dingtalk" or check_all:
-            errcode = data.get("errcode")
-            if errcode is not None and errcode != 0:
-                msg = data.get("errmsg") or ""
-                return f"DingTalk error (errcode={errcode}): {msg}"
-
-        if platform in ("slack", "discord") or check_all:
-            if data.get("ok") is False:
-                error = data.get("error") or ""
-                return f"Slack/Discord error: {error}"
-
+        if platform in ("generic", "feishu", "lark"):
+            code = fields.get("code") or fields.get("StatusCode")
+            if code not in (None, 0, 200):
+                reason = fields.get("msg") or fields.get("StatusMessage", "")
+                return f"Feishu/Lark error (code={code}): {reason}"
+        if platform in ("generic", "dingtalk", "wecom"):
+            code = fields.get("errcode")
+            if code not in (None, 0):
+                name = "WeCom" if self._is_wecom() else "DingTalk"
+                return f"{name} error (errcode={code}): {fields.get('errmsg', '')}"
+        if platform in ("generic", "slack", "discord") and fields.get("ok") is False:
+            return f"Slack/Discord error: {fields.get('error', '')}"
         return None
+
+    def _platform_error(self, status: int, reason: str) -> WebhookDeliveryResult:
+        detail = _detail(reason)
+        warning = f"Webhook response failed (status={status}): {detail}"
+        logger.warning("%s", warning)
+        self.console.print(warning, style="yellow", markup=False)
+        return WebhookDeliveryResult(WebhookDeliveryStatus.PLATFORM_FAILURE, status, detail)
 
     def _handle_response_status(
         self, response: httpx.Response, safe_url: str
     ) -> WebhookDeliveryResult:
-        """Log and display HTTP response status by category.
-
-        Even 2xx responses may contain platform-specific error codes
-        in the JSON body (e.g. Feishu code=19001, DingTalk errcode=400,
-        Slack ok=false).
-        """
         status = response.status_code
-
         if 200 <= status < 300:
-            # Truncating JSON before parsing can hide a platform error.
-            error_hint = self._check_body_error_code(response.text)
-            if error_hint:
-                error_hint = error_hint[:_MAX_RESPONSE_DETAIL_CHARS]
-                logger.warning(
-                    "Webhook 2xx but body contains error: URL=%s, status=%d, error=%s",
-                    safe_url, status, error_hint,
-                )
-                self.console.print(
-                    f"Webhook response failed (status={status}): {error_hint}", style="yellow", markup=False
-                )
-                return WebhookDeliveryResult(
-                    WebhookDeliveryStatus.PLATFORM_FAILURE,
-                    status_code=status,
-                    detail=error_hint,
-                )
-            else:
-                logger.info("Webhook sent OK. URL: %s, status=%d", safe_url, status)
-                self.console.print(
-                    f"[green]Webhook sent successfully (status={status})[/green]"
-                )
-                return WebhookDeliveryResult(
-                    WebhookDeliveryStatus.SUCCESS,
-                    status_code=status,
-                )
+            failure = self._check_body_error_code(response.text)
+            if failure:
+                return self._platform_error(status, failure)
+            self.console.print(f"[green]Webhook sent successfully (status={status})[/green]")
+            return WebhookDeliveryResult(WebhookDeliveryStatus.SUCCESS, status)
 
-        body = response.text[:_MAX_RESPONSE_DETAIL_CHARS]
-        if 300 <= status < 400:
-            location = response.headers.get("location", "")
-            self.console.print(
-                f"[yellow]Webhook received redirect (status={status})[/yellow]"
-            )
-            logger.warning(
-                "Webhook redirect: URL=%s, status=%d, location=%s",
-                safe_url, status, location,
-            )
-        elif 400 <= status < 500:
-            self.console.print(
-                f"[red]Webhook client error (status={status})[/red]"
-            )
-            logger.error(
-                "Webhook client error: URL=%s, status=%d",
-                safe_url, status,
-            )
-        elif 500 <= status < 600:
-            self.console.print(
-                f"[red]Webhook server error (status={status})[/red]"
-            )
-            logger.error(
-                "Webhook server error: URL=%s, status=%d",
-                safe_url, status,
-            )
+        detail = _detail(response.text)
+        name = {3: "redirect", 4: "client error", 5: "server error"}.get(status // 100)
+        warning = f"Webhook {name or 'unexpected response'} (status={status})"
+        logger.warning("%s at %s", warning, safe_url)
+        if name is None:
+            warning += f": {detail}"
+        self.console.print(warning, style="yellow" if name == "redirect" else "red", markup=False)
+        return WebhookDeliveryResult(WebhookDeliveryStatus.HTTP_FAILURE, status, detail)
+
+    def _request_error(self, exc: Exception) -> WebhookDeliveryResult:
+        status = WebhookDeliveryStatus.NETWORK_FAILURE
+        if isinstance(exc, (UnsafeURLError, httpx.InvalidURL)):
+            kind, reason = "invalid_url", "URL is invalid"
+        elif isinstance(exc, httpx.TimeoutException):
+            kind, reason = "timeout", "request timed out"
+        elif isinstance(exc, httpx.ConnectError):
+            kind, reason = "connect", "connection failed"
         else:
-            self.console.print(
-                f"Webhook unexpected status={status}: {body}", style="red", markup=False
-            )
-            logger.error("Webhook unexpected status: URL=%s, status=%d", safe_url, status)
+            status = WebhookDeliveryStatus.INTERNAL_FAILURE
+            kind = type(exc).__name__
+            reason = f"call failed unexpectedly: {kind}"
+        detail = _detail(str(exc))
+        warning = f"Webhook {reason}: {detail}"
+        logger.error("%s", warning)
+        self.console.print(warning, style="red", markup=False)
+        return WebhookDeliveryResult(status, detail=detail, error_type=kind)
 
-        return WebhookDeliveryResult(
-            WebhookDeliveryStatus.HTTP_FAILURE,
-            status_code=status,
-            detail=body,
+    async def _upload(
+        self, client: httpx.AsyncClient, url: str,
+        card: wecom.DigestCard, summary: str, headers: dict[str, str],
+    ) -> str | WebhookDeliveryResult:
+        upload = wecom.upload_media_url(url)
+        if not upload:
+            return WebhookDeliveryResult(
+                WebhookDeliveryStatus.SKIPPED, detail="Cannot derive WeCom upload URL."
+            )
+        response = await safe_request(
+            client, "POST", upload, **card.upload_options(summary, headers)
         )
+        if not 200 <= response.status_code < 300:
+            return self._handle_response_status(response, redact_url(upload))
+        media_id = wecom.uploaded_media_id(response.text)
+        if media_id:
+            return media_id
+        reason = self._check_body_error_code(response.text) or "WeCom upload returned no media_id."
+        return self._platform_error(response.status_code, reason)
+
+    async def notify(
+        self, variables: dict, *, budget: _RetryBudget | None = None
+    ) -> WebhookDeliveryResult:
+        if not self.config.enabled:
+            self.console.print("[yellow]Webhook delivery is disabled.[/yellow]")
+            return WebhookDeliveryResult(WebhookDeliveryStatus.DISABLED)
+        if not self.url:
+            return self._missing_url()
+
+        wait = budget if budget is not None else _RetryBudget()
+        try:
+            url, body, headers = self._render_request_components(variables)
+            card = variables.get("_wecom_card")
+            if isinstance(card, wecom.DigestCard) and not body:
+                return WebhookDeliveryResult(
+                    WebhookDeliveryStatus.SKIPPED, detail="WeCom card requires a link to open."
+                )
+
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                # Reuse the media ID on retries. The attachment is uploaded only once.
+                if isinstance(card, wecom.DigestCard) and card.filename:
+                    media = await self._upload(client, url, card, variables["summary"], headers)
+                    if isinstance(media, WebhookDeliveryResult):
+                        return media
+                    body = card.render(media)
+
+                method = "POST" if body is not None else "GET"
+                options = {"content": body.encode("utf-8")} if body is not None else {}
+                for attempt in range(RATE_LIMIT_RETRIES + 1):
+                    response = await safe_request(client, method, url, headers=headers, **options)
+                    if response.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
+                        break
+                    seconds = retry_delay_within_budget(
+                        response.headers.get("Retry-After"), budget=wait.remaining
+                    )
+                    if seconds is None:
+                        break
+                    wait.remaining -= seconds
+                    logger.warning("Webhook rate limited, retrying in %s seconds", seconds)
+                    await asyncio.sleep(seconds)
+
+            return self._handle_response_status(response, redact_url(url))
+        except Exception as exc:
+            return self._request_error(exc)
 
     async def send_daily_summary(
         self,
         summary: str,
-        important_items: List[ContentItem],
+        important_items: list[ContentItem],
         all_items_count: int,
         date: str,
         lang: str,
         summarizer: DailySummarizer,
     ) -> list[WebhookDeliveryResult]:
-        """Return one result per message in delivery order, or [] for a filtered language.
-
-        Args:
-            summary: Full markdown summary text
-            important_items: List of important content items
-            all_items_count: Total number of items fetched
-            date: Date string (YYYY-MM-DD)
-            lang: Language code ("en" or "zh")
-            summarizer: DailySummarizer instance for generating webhook overviews
-        """
         messages = self.build_daily_summary_messages(
-            summary=summary,
-            important_items=important_items,
-            all_items_count=all_items_count,
-            date=date,
-            lang=lang,
-            summarizer=summarizer,
-        )
-        if not messages:
-            self.console.print(
-                f"{self.icons['webhook_skip']} Skipping {lang.upper()} webhook notification "
-                "(filtered by webhook.languages)", markup=False,
-            )
-            return []
-
-        self.console.print(
-            f"{self.icons['webhook']} Sending {lang.upper()} webhook notification...", markup=False,
+            summary, important_items, all_items_count, date, lang, summarizer
         )
         budget = _RetryBudget()
         results = []
@@ -783,38 +498,18 @@ class WebhookNotifier:
             result = await self.notify(message, budget=budget)
             results.append(result)
             if result.status_code == 429:
-                remaining = len(messages) - len(results)
-                if remaining:
-                    detail = "Not sent because the webhook is still rate limited."
-                    self.console.print(f"Skipping {remaining} webhook messages: rate limit.", style="yellow")
-                    results.extend([WebhookDeliveryResult(WebhookDeliveryStatus.SKIPPED, detail=detail)] * remaining)
+                skipped = WebhookDeliveryResult(
+                    WebhookDeliveryStatus.SKIPPED,
+                    detail="Not sent because the webhook is still rate limited.",
+                )
+                results.extend([skipped] * (len(messages) - len(results)))
                 break
         return results
 
-    async def send_failure(
-        self,
-        date: str,
-        error_message: str,
-    ) -> None:
-        """Send webhook notification when the pipeline fails.
-
-        Args:
-            date: Date string (YYYY-MM-DD)
-            error_message: Description of the failure
-        """
-        self.console.print(
-            f"{self.icons['webhook']} Sending webhook failure notification..."
-        )
-        await self.notify(
-            {
-                "date": date,
-                "language": "",
-                "important_items": 0,
-                "all_items": 0,
-                "result": "failed",
-                "timestamp": str(int(datetime.now(timezone.utc).timestamp())),
-                "message_title": "NewsRadar generation failed",
-                "message_kind": "failure",
-                "summary": f"generation failed: {error_message}",
-            }
-        )
+    async def send_failure(self, date: str, error_message: str) -> None:
+        await self.notify(dict(
+            date=date, language="", important_items=0, all_items=0,
+            result="failed", timestamp=_timestamp(), message_kind="failure",
+            message_title="NewsRadar generation failed",
+            summary=f"generation failed: {error_message}",
+        ))

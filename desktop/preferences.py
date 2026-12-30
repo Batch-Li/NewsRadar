@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sys
@@ -11,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
 from src.common.files import atomic_write_text
 from src.models import (
@@ -59,6 +60,7 @@ class Preferences(BaseModel):
     inputPrice: float = Field(0.0, ge=0, allow_inf_nan=False)
     outputPrice: float = Field(0.0, ge=0, allow_inf_nan=False)
     sources: list[str] = Field(default_factory=lambda: CHARTS + PUBLIC_FEEDS)
+    sourceRevision: int = Field(1, ge=1)
     publicFeeds: list[Literal["twitter","reddit","github","hackernews"]] | None = None
     xUsers: str = ""
     xKeywords: str = ""
@@ -100,8 +102,9 @@ class Preferences(BaseModel):
 
     @field_validator("sources")
     @classmethod
-    def validate_sources(cls, value: list[str]) -> list[str]:
-        if not value or set(value) - set(PLATFORMS):
+    def validate_sources(cls, value: list[str], info: ValidationInfo) -> list[str]:
+        stored = (info.context or {}).get("stored")
+        if not stored and (not value or set(value) - set(PLATFORMS)):
             raise ValueError("Invalid sources")
         return [name for name in PLATFORMS if name in value]
 
@@ -164,7 +167,15 @@ class Settings:
         self.warning = ""
         if self.path.exists():
             try:
-                self.prefs = Preferences.model_validate_json(self.path.read_text(encoding="utf-8"))
+                data = json.loads(self.path.read_text(encoding="utf-8"))
+                saved = Preferences.model_validate(data, context={"stored": True})
+                previous = ["weibo", "zhihu", "bilibili", "douyin", *PUBLIC_FEEDS]
+                if ("sourceRevision" not in data and saved.sources == previous
+                        and len(set(data.get("sources", []))) == len(previous) + 1):
+                    saved.sources = CHARTS + PUBLIC_FEEDS
+                if not saved.sources:
+                    self.warning = "原有信息源已停用，请重新选择信息源。"
+                self.prefs = saved
             except (OSError, ValueError):
                 self.warning = "无法读取上次的设置，请检查后重新保存。"
 

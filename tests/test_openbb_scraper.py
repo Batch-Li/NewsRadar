@@ -1,403 +1,257 @@
-"""Tests for the OpenBB scraper.
-
-The tests do not require the ``openbb`` package to be installed. We
-verify that:
-
-* The scraper short-circuits to [] when the SDK is missing or disabled.
-* It correctly maps OpenBB news records into ContentItems.
-* It filters out items older than ``since`` and drops duplicates across
-  watchlists by URL.
-* Malformed OpenBB rows (missing url/date/title) are skipped instead of
-  crashing the run.
-"""
-
-from __future__ import annotations
+"""OpenBB news and SEC filings with an in-memory SDK boundary."""
 
 import asyncio
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import Mock, call
 
-import httpx
 import pytest
 
 from src.models import OpenBBConfig, OpenBBWatchlist, SourceType
 from src.scrapers.openbb import OpenBBScraper
 
 
-def _cfg(**overrides) -> OpenBBConfig:
-    base = {
-        "enabled": True,
-        "watchlists": [
-            OpenBBWatchlist(
-                name="megacaps",
-                symbols=["AAPL", "NVDA"],
-                provider="yfinance",
-                fetch_limit=5,
-                profile="openbb-profile",
-            )
-        ],
-    }
-    base.update(overrides)
-    return OpenBBConfig(**base)
+START = datetime(2025, 4, 3, 10, tzinfo=timezone.utc)
+NEWS_URL = "https://press.example/supply"
+FILING_URL = "https://filings.example/report"
 
 
-def _make_scraper(config: OpenBBConfig, obb: object) -> OpenBBScraper:
-    client = httpx.AsyncClient()
-    scraper = OpenBBScraper(config, client)
-    scraper._obb = obb
-    return scraper
-
-
-_SENTINEL = object()
-
-
-def _news_row(
-    *,
-    title: str = "NVDA earnings beat",
-    url: str = "https://example.com/nvda-earnings",
-    date: object = _SENTINEL,
-    author: str | None = "Reporter",
-    body: str | None = "Body",
-    symbols: object = "NVDA",
-) -> SimpleNamespace:
-    if date is _SENTINEL:
-        date = datetime.now(timezone.utc)
-    return SimpleNamespace(
-        title=title,
-        url=url,
-        date=date,
-        author=author,
-        body=body,
-        excerpt=None,
-        symbols=symbols,
-    )
-
-
-class TestFetchGuards:
-    def test_reports_failure_when_obb_not_installed(self):
-        scraper = _make_scraper(_cfg(), obb=None)
-        since = datetime.now(timezone.utc) - timedelta(days=1)
-        result = asyncio.run(scraper.fetch(since))
-        assert result.items == []
-        assert result.status == "failure"
-        assert "openbb" in result.failures
-
-    def test_returns_empty_when_disabled(self):
-        obb = MagicMock()
-        scraper = _make_scraper(_cfg(enabled=False), obb=obb)
-        since = datetime.now(timezone.utc) - timedelta(days=1)
-        assert asyncio.run(scraper.fetch(since)).items == []
-        obb.news.company.assert_not_called()
-
-    def test_skips_disabled_watchlist(self):
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(results=[])
-        cfg = OpenBBConfig(
-            enabled=True,
-            watchlists=[
-                OpenBBWatchlist(name="off", symbols=["AAPL"], enabled=False),
-            ],
-        )
-        scraper = _make_scraper(cfg, obb=obb)
-        since = datetime.now(timezone.utc) - timedelta(days=1)
-        assert asyncio.run(scraper.fetch(since)).items == []
-        obb.news.company.assert_not_called()
-
-    def test_skips_watchlist_with_no_symbols(self):
-        obb = MagicMock()
-        cfg = OpenBBConfig(
-            enabled=True,
-            watchlists=[OpenBBWatchlist(name="empty", symbols=[])],
-        )
-        scraper = _make_scraper(cfg, obb=obb)
-        since = datetime.now(timezone.utc) - timedelta(days=1)
-        assert asyncio.run(scraper.fetch(since)).items == []
-        obb.news.company.assert_not_called()
-
-
-class TestMapping:
-    def test_maps_single_news_row_into_content_item(self):
-        now = datetime.now(timezone.utc)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[_news_row(date=now, symbols="NVDA,AAPL")]
-        )
-        scraper = _make_scraper(_cfg(), obb=obb)
-        since = now - timedelta(hours=1)
-
-        result = asyncio.run(scraper.fetch(since)).items
-
-        assert len(result) == 1
-        item = result[0]
-        assert item.source_type == SourceType.OPENBB
-        assert item.title == "NVDA earnings beat"
-        assert item.content == "Body"
-        assert item.metadata["watchlist"] == "megacaps"
-        assert item.metadata["provider"] == "yfinance"
-        assert item.metadata["symbols"] == ["NVDA", "AAPL"]
-        assert item.id.startswith("openbb:news:")
-        assert item.profile == "openbb-profile"
-
-    def test_passes_comma_joined_symbols_to_openbb(self):
-        now = datetime.now(timezone.utc)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(results=[])
-        scraper = _make_scraper(_cfg(), obb=obb)
-
-        asyncio.run(scraper.fetch(now - timedelta(hours=1)))
-
-        call_kwargs = obb.news.company.call_args.kwargs
-        assert call_kwargs["symbol"] == "AAPL,NVDA"
-        assert call_kwargs["provider"] == "yfinance"
-        assert call_kwargs["limit"] == 5
-
-    def test_falls_back_to_watchlist_symbols_when_row_has_none(self):
-        now = datetime.now(timezone.utc)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[_news_row(date=now, symbols="")]
-        )
-        scraper = _make_scraper(_cfg(), obb=obb)
-        result = asyncio.run(scraper.fetch(now - timedelta(hours=1))).items
-        assert result[0].metadata["symbols"] == ["AAPL", "NVDA"]
-
-    def test_parses_iso_string_date(self):
-        now = datetime.now(timezone.utc)
-        iso = now.isoformat().replace("+00:00", "Z")
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[_news_row(date=iso)]
-        )
-        scraper = _make_scraper(_cfg(), obb=obb)
-        result = asyncio.run(scraper.fetch(now - timedelta(hours=1))).items
-        assert len(result) == 1
-        assert result[0].published_at.tzinfo is not None
-
-
-class TestFiltering:
-    def test_drops_items_older_than_since(self):
-        now = datetime.now(timezone.utc)
-        old = now - timedelta(days=3)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[_news_row(date=old)]
-        )
-        scraper = _make_scraper(_cfg(), obb=obb)
-        result = asyncio.run(scraper.fetch(now - timedelta(hours=1))).items
-        assert result == []
-
-    def test_deduplicates_across_watchlists_by_url(self):
-        now = datetime.now(timezone.utc)
-        shared_url = "https://finance.yahoo.com/articles/abc"
-        cfg = OpenBBConfig(
-            enabled=True,
-            watchlists=[
-                OpenBBWatchlist(name="wl1", symbols=["AAPL"]),
-                OpenBBWatchlist(name="wl2", symbols=["MSFT"]),
-            ],
-        )
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[_news_row(url=shared_url, date=now)]
-        )
-        scraper = _make_scraper(cfg, obb=obb)
-        result = asyncio.run(scraper.fetch(now - timedelta(hours=1))).items
-        assert len(result) == 1
-        assert result[0].metadata["watchlist"] == "wl1"
-        assert obb.news.company.call_count == 2
-
-    def test_handles_empty_results(self):
-        now = datetime.now(timezone.utc)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(results=[])
-        scraper = _make_scraper(_cfg(), obb=obb)
-        assert asyncio.run(scraper.fetch(now - timedelta(hours=1))).items == []
-
-
-class TestResilience:
-    def test_malformed_row_missing_url_is_skipped(self):
-        now = datetime.now(timezone.utc)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[
-                _news_row(url="", date=now),
-                _news_row(date=now),
-            ]
-        )
-        scraper = _make_scraper(_cfg(), obb=obb)
-        result = asyncio.run(scraper.fetch(now - timedelta(hours=1))).items
-        assert len(result) == 1
-
-    def test_malformed_row_missing_title_is_skipped(self):
-        now = datetime.now(timezone.utc)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[_news_row(title="", date=now)]
-        )
-        scraper = _make_scraper(_cfg(), obb=obb)
-        assert asyncio.run(scraper.fetch(now - timedelta(hours=1))).items == []
-
-    def test_malformed_row_missing_date_is_skipped(self):
-        now = datetime.now(timezone.utc)
-        obb = MagicMock()
-        obb.news.company.return_value = SimpleNamespace(
-            results=[_news_row(date=None)]
-        )
-        scraper = _make_scraper(_cfg(), obb=obb)
-        assert asyncio.run(scraper.fetch(now - timedelta(hours=1))).items == []
-
-    def test_watchlist_exception_does_not_block_others(self):
-        now = datetime.now(timezone.utc)
-        cfg = OpenBBConfig(
-            enabled=True,
-            watchlists=[
-                OpenBBWatchlist(name="boom", symbols=["AAPL"]),
-                OpenBBWatchlist(name="ok", symbols=["MSFT"]),
-            ],
-        )
-        obb = MagicMock()
-        obb.news.company.side_effect = [
-            RuntimeError("upstream 500"),
-            SimpleNamespace(results=[_news_row(date=now)]),
-        ]
-        scraper = _make_scraper(cfg, obb=obb)
-        result = asyncio.run(scraper.fetch(now - timedelta(hours=1)))
-        assert len(result.items) == 1
-        assert result.items[0].metadata["watchlist"] == "ok"
-        assert result.status == "partial_failure"
-        assert set(result.failures) == {"boom"}
-
-
-class TestStatic:
-    @pytest.mark.parametrize("value,expected", [
-        ("AAPL,MSFT", ["AAPL", "MSFT"]),
-        ("aapl, aapl ,msft", ["AAPL", "MSFT"]),
-        (["AAPL", "MSFT"], ["AAPL", "MSFT"]),
-        (None, []),
-        ("", []),
-        (12345, []),
-    ])
-    def test_parse_symbols(self, value, expected):
-        assert OpenBBScraper._parse_symbols(value) == expected
-
-    def test_coerce_url_handles_bogus(self):
-        assert OpenBBScraper._coerce_url(None) is None
-        assert OpenBBScraper._coerce_url("  ") is None
-        assert OpenBBScraper._coerce_url("http://x") == "http://x"
-
-
-@pytest.mark.parametrize("first,second,expected", [
-    ("markets", "technology", 2),
-    (["markets", "technology"], ["technology", "markets"], 2),
-    (" markets ", "markets", 1),
-    (None, "auto", 1),
-])
-def test_same_url_preserves_distinct_watchlist_profile_routes(first, second, expected):
-    obb = MagicMock()
-    obb.news.company.return_value = SimpleNamespace(results=[_news_row()])
-    config = _cfg(watchlists=[
-        OpenBBWatchlist(name="first", symbols=["NVDA"], profile=first),
-        OpenBBWatchlist(name="second", symbols=["NVDA"], profile=second),
-    ])
-    scraper = _make_scraper(config, obb)
-    result = asyncio.run(scraper.fetch(datetime.now(timezone.utc) - timedelta(days=1)))
-    assert len(result.items) == expected
-
-
-@pytest.mark.parametrize("invalid_field", ["url", "body", "author", "title"])
-@pytest.mark.parametrize("invalid_first", [True, False])
-def test_fetch_skips_invalid_row_without_losing_valid_news(
-    invalid_field: str, invalid_first: bool
-) -> None:
-    valid = _news_row()
-    invalid = _news_row(url="https://example.com/invalid")
-    setattr(invalid, invalid_field, 123)
-    if invalid_field == "url":
-        invalid.url = "not a URL"
-    obb = MagicMock()
-    rows = [invalid, valid] if invalid_first else [valid, invalid]
-    obb.news.company.return_value = SimpleNamespace(results=rows)
-    scraper = _make_scraper(_cfg(), obb)
-    try:
-        result = asyncio.run(scraper.fetch(datetime.now(timezone.utc) - timedelta(days=1)))
-        assert result.status == "success"
-        assert len(result.items) == 1
-        assert result.items[0].title == valid.title
-    finally:
-        asyncio.run(scraper.client.aclose())
-
-
-def _filing(**overrides):
-    return SimpleNamespace(**{
-        "filing_date": date(2026, 8, 5),
-        "report_type": "10-Q",
-        "report_url": "https://example.com/q2",
-        **overrides,
+def watch(name="Logistics", **changes):
+    return OpenBBWatchlist(**{
+        "name": name,
+        "symbols": ["CARGO", "RAIL"],
+        "fetch_limit": 8,
+        "provider": "benzinga",
+        "profile": "industry",
+        "category": "transport",
+        **changes,
     })
 
 
-def _fetch(obb, **settings):
-    scraper = _make_scraper(_cfg(**settings), obb)
-    try:
-        return asyncio.run(scraper.fetch(datetime(2026, 8, 4, 12, tzinfo=timezone.utc)))
-    finally:
-        asyncio.run(scraper.client.aclose())
+def news(**changes):
+    return SimpleNamespace(**{
+        "url": NEWS_URL,
+        "title": "Orders rise",
+        "body": "Rail deliveries increased.",
+        "author": "Jo",
+        "symbols": "rail, port, RAIL",
+        "date": START + timedelta(hours=1),
+        **changes,
+    })
 
 
-def test_filings_are_opt_in():
-    obb = MagicMock()
-    obb.news.company.return_value.results = []
-    result = _fetch(obb)
-    assert result.status == "empty"
-    obb.equity.fundamental.filings.assert_not_called()
+def filing(**changes):
+    return SimpleNamespace(**{
+        "report_url": FILING_URL,
+        "filing_date": date(2025, 4, 3),
+        "report_type": "10-Q",
+        "report_date": date(2025, 3, 31),
+        "primary_doc_description": "Quarterly statement",
+        "items": "Inventory",
+        **changes,
+    })
 
 
-def test_filings_keep_watchlist_route_and_use_filing_date():
-    obb = MagicMock()
-    obb.news.company.return_value.results = []
-    filings = obb.equity.fundamental.filings
-    filings.return_value.results = [
-        _filing(report_url="not a URL"),
-        _filing(filing_date=date(2026, 8, 3), report_url="https://example.com/old"),
-        _filing(filing_date="2026-08-04T00:00:00Z", report_url="https://example.com/early"),
-        _filing(filing_date=date(2026, 8, 4), report_date=date(2026, 6, 30),
-                primary_doc_description="Quarterly report"),
-    ]
-    result = _fetch(obb, fetch_filings=True)
+def rows(*values):
+    return SimpleNamespace(results=list(values))
+
+
+@pytest.fixture
+def sdk(monkeypatch):
+    company = Mock(return_value=rows(news()))
+    filings = Mock(return_value=rows(filing()))
+    provider = SimpleNamespace(
+        news=SimpleNamespace(company=company),
+        equity=SimpleNamespace(fundamental=SimpleNamespace(filings=filings)),
+    )
+    monkeypatch.setattr(OpenBBScraper, "_try_import_obb", staticmethod(lambda: provider))
+    return company, filings
+
+
+def read(*lists, **flags):
+    config = OpenBBConfig(watchlists=list(lists), **flags)
+    return asyncio.run(OpenBBScraper(config, None).fetch(START))
+
+
+def test_missing_extra_is_reported_with_installation_context(monkeypatch):
+    monkeypatch.setattr(OpenBBScraper, "_try_import_obb", staticmethod(lambda: None))
+    result = read(watch())
+    assert result.status == "failure"
+    assert "openbb" in result.failures["openbb"].lower() and not result.items
+
+
+@pytest.mark.parametrize(("target", "active"), [
+    (watch(), False),
+    (watch(enabled=False), True),
+    (watch(symbols=[]), True),
+])
+def test_disabled_or_empty_targets_do_not_use_either_endpoint(sdk, target, active):
+    result = read(target, enabled=active, fetch_filings=True)
+    assert not result.items and not result.failures
+    for endpoint in sdk:
+        endpoint.assert_not_called()
+
+
+def test_company_news_uses_one_call_per_watchlist_and_filings_are_opt_in(sdk):
+    company, filings = sdk
+    read(watch())
+    company.assert_called_once_with(symbol="CARGO,RAIL", limit=8, provider="benzinga")
+    filings.assert_not_called()
+
+
+@pytest.mark.parametrize("published", [
+    START + timedelta(hours=1),
+    "2025-04-03T11:00:00Z",
+    "2025-04-03T13:00:00+02:00",
+])
+def test_news_row_maps_to_a_routed_item_in_utc(sdk, published):
+    company, _ = sdk
+    company.return_value = rows(news(date=published))
+    result = read(watch())
     assert result.status == "success"
-    assert [call.kwargs["symbol"] for call in filings.call_args_list] == ["AAPL", "NVDA"]
-    assert all(call.kwargs["provider"] == "sec" for call in filings.call_args_list)
-    item, = result.items  # Same URL and route from both symbols.
-    assert item.published_at == datetime(2026, 8, 4, tzinfo=timezone.utc)
-    assert item.content == "Quarterly report\nReporting period end: 2026-06-30"
-    assert "10-Q" in item.title and "AAPL" in item.title
-    assert item.metadata["symbols"] == ["AAPL"]
-    assert item.metadata["provider"] == "sec"
-    assert item.profile == "openbb-profile"
-
-
-def test_filings_failure_preserves_news_and_other_symbols():
-    obb = MagicMock()
-    obb.news.company.return_value.results = [_news_row(date="2026-08-05")]
-    filings = obb.equity.fundamental.filings
-    filings.side_effect = [RuntimeError("filings unavailable"), SimpleNamespace(results=[_filing()])]
-    result = _fetch(obb, fetch_filings=True, filings_provider="fmp")
-    assert result.status == "partial_failure"
-    assert "AAPL" in next(iter(result.failures))
-    assert len(result.items) == 2
-    assert result.items[1].metadata["symbols"] == ["NVDA"]
-    assert filings.call_args.kwargs["provider"] == "fmp"
-
-
-def test_news_failure_preserves_filings():
-    obb = MagicMock()
-    obb.news.company.side_effect = RuntimeError("news unavailable")
-    obb.equity.fundamental.filings.return_value.results = [
-        _filing(filing_date="2026-08-04", report_type="8-K", items="2.02,9.01")
-    ]
-    result = _fetch(obb, fetch_filings=True)
-    assert result.status == "partial_failure"
-    assert "megacaps" in result.failures
     item, = result.items
-    assert item.content == "Filing items: 2.02,9.01"
+    assert item.source_type == SourceType.OPENBB
+    assert item.id == f"openbb:news:20250403T110000::{NEWS_URL}"
+    assert item.title == "Orders rise" and str(item.url) == NEWS_URL
+    assert item.content == "Rail deliveries increased." and item.author == "Jo"
+    assert item.published_at == START + timedelta(hours=1)
+    assert item.profile == "industry"
+    assert item.metadata["symbols"] == ["RAIL", "PORT"]
+    assert item.metadata["watchlist"] == "Logistics"
+    assert item.metadata["provider"] == "benzinga"
+    assert item.metadata["category"] == "transport"
+
+
+def test_watchlist_supplies_missing_symbols(sdk):
+    company, _ = sdk
+    company.return_value = rows(news(symbols=None))
+    result = read(watch())
+    assert result.items[0].metadata["symbols"] == ["CARGO", "RAIL"]
+
+
+@pytest.mark.parametrize("data", [rows(), rows(news(date=START - timedelta(seconds=1)))])
+def test_empty_or_outdated_news_is_not_an_error(sdk, data):
+    company, _ = sdk
+    company.return_value = data
+    result = read(watch())
+    assert result.status == "empty" and result.successful == 1
+    assert result.items == [] and result.failures == {}
+
+
+@pytest.mark.parametrize(("left", "right", "count"), [
+    ("shipping", "shipping", 1),
+    ("shipping", "retail", 2),
+    (["a", "b"], ["b", "a"], 2),
+    (" industry ", "industry", 1),
+    (None, "auto", 1),
+])
+def test_url_identity_takes_the_profile_route_into_account(sdk, left, right, count):
+    result = read(watch("A", profile=left), watch("B", profile=right))
+    assert result.successful == 2
+    assert len(result.items) == count
+    assert {str(item.url) for item in result.items} == {NEWS_URL}
+    if count == 2:
+        assert {item.metadata["watchlist"]: item.profile for item in result.items} == {
+            "A": left, "B": right,
+        }
+
+
+@pytest.mark.parametrize("field", ["title", "url", "date"])
+def test_missing_required_attribute_skips_one_article(sdk, field):
+    company, _ = sdk
+    incomplete = news(url="https://press.example/incomplete")
+    delattr(incomplete, field)
+    company.return_value = rows(incomplete, news())
+    result = read(watch())
+    assert result.status == "success"
+    assert [str(item.url) for item in result.items] == [NEWS_URL]
+
+
+@pytest.mark.parametrize("field", ["url", "body", "author", "title"])
+@pytest.mark.parametrize("first", [False, True])
+def test_bad_field_does_not_discard_neighboring_news(sdk, field, first):
+    company, _ = sdk
+    bad = news(url="https://press.example/invalid", title="Malformed")
+    setattr(bad, field, {"invalid": True})
+    company.return_value = rows(bad, news()) if first else rows(news(), bad)
+    result = read(watch())
+    assert result.status == "success"
+    assert [item.title for item in result.items] == ["Orders rise"]
+
+
+def test_one_provider_failure_does_not_cancel_other_watchlists(sdk):
+    company, _ = sdk
+
+    def retrieve(symbol, **options):
+        if symbol == "BOAT":
+            raise RuntimeError("feed unavailable")
+        return rows(news())
+
+    company.side_effect = retrieve
+    result = read(watch("Sea", symbols=["BOAT"]), watch())
+    assert result.status == "partial_failure"
+    assert "feed unavailable" in result.failures["Sea"]
+    assert [item.metadata["watchlist"] for item in result.items] == ["Logistics"]
+
+
+@pytest.mark.parametrize(("raw", "symbols"), [
+    ("CARGO,RAIL", ["CARGO", "RAIL"]),
+    (" port , PORT, rail ,,", ["PORT", "RAIL"]),
+    (["Rail", " air ", "rail"], ["RAIL", "AIR"]),
+    ("", []),
+    (None, []),
+    (59, []),
+])
+def test_symbol_normalization_preserves_first_occurrence(raw, symbols):
+    assert OpenBBScraper._parse_symbols(raw) == symbols
+
+
+@pytest.mark.parametrize(("raw", "url"), [(None, None), (" \t ", None), (f" {NEWS_URL} ", NEWS_URL)])
+def test_url_normalization(raw, url):
+    assert OpenBBScraper._coerce_url(raw) == url
+
+
+def test_filing_identity_uses_filing_date_and_not_period_end(sdk):
+    company, filings = sdk
+    company.return_value = rows()
+    filings.return_value = rows(filing(filing_date=date(2025, 4, 2)), filing())
+    result = read(watch(symbols=["RAIL"], profile=["money", "industry"]), fetch_filings=True)
+    filings.assert_called_once_with(symbol="RAIL", provider="sec", limit=8)
+    item, = result.items
+    assert item.id == f"openbb:filing:20250403T000000::{FILING_URL}"
+    assert item.published_at == START.replace(hour=0)
+    assert item.author == "RAIL" and "10-Q" in item.title
+    assert str(item.url) == FILING_URL
+    assert all(part in item.content for part in ("Quarterly statement", "2025-03-31", "Inventory"))
+    assert item.profile == ["money", "industry"]
+    assert item.metadata["watchlist"] == "Logistics"
+    assert item.metadata["symbols"] == ["RAIL"]
+    assert item.metadata["provider"] == "sec"
+
+
+def test_one_failed_symbol_still_leaves_other_filings_and_news(sdk):
+    _, filings = sdk
+
+    def retrieve(symbol, **options):
+        if symbol == "CARGO":
+            raise RuntimeError("no filing access")
+        return rows(filing())
+
+    filings.side_effect = retrieve
+    result = read(watch(), fetch_filings=True)
+    filings.assert_has_calls([
+        call(symbol="CARGO", provider="sec", limit=8),
+        call(symbol="RAIL", provider="sec", limit=8),
+    ], any_order=True)
+    assert result.status == "partial_failure"
+    assert "no filing access" in result.failures["Logistics/filings/CARGO"]
+    assert {str(item.url) for item in result.items} == {NEWS_URL, FILING_URL}
+
+
+def test_filings_are_independent_of_company_feed_health(sdk):
+    company, _ = sdk
+    company.side_effect = RuntimeError("news offline")
+    result = read(watch(symbols=["RAIL"]), fetch_filings=True)
+    assert result.status == "partial_failure"
+    assert "news offline" in result.failures["Logistics"]
+    assert [str(item.url) for item in result.items] == [FILING_URL]

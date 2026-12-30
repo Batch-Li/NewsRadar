@@ -1,4 +1,4 @@
-"""Error definitions for NewsRadar MCP service."""
+"""Errors that can be represented in an MCP response."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from typing import Any
 
 @dataclass
 class NewsRadarMcpError(Exception):
-    """Structured exception with stable error code."""
+    """Keep structured diagnostics separate from the printable error."""
 
     code: str
     message: str
     details: Any = None
 
-    def __str__(self) -> str:  # pragma: no cover - trivial
-        return f"{self.code}: {self.message}"
+    def __str__(self) -> str:
+        return ": ".join((self.code, self.message))

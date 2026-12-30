@@ -26,7 +26,7 @@ jobs:
             assets/app.js assets/mobile.js assets/phone.js assets/charts.js assets/translate.js \
             assets/brands/weibo.png assets/brands/github.svg assets/licenses/Platform-Icons.md \
             assets/changes.js assets/library.js assets/reader.js assets/search-page.js assets/COPYRIGHT.md \
-            assets/licenses/Horizon-MIT.txt assets/licenses/jsoup-MIT.txt; do
+            assets/brands/baidu.png assets/brands/toutiao.png assets/licenses/jsoup-MIT.txt; do
             unzip -Z1 "$apk" | grep -Fx "$path"
           done
       - uses: actions/upload-artifact@v7.0.2

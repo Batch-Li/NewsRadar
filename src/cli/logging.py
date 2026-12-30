@@ -1,4 +1,4 @@
-"""Shared logging configuration for NewsRadar entry points."""
+"""Route diagnostics through the console that owns the active progress display."""
 
 import logging
 
@@ -7,10 +7,14 @@ from rich.logging import RichHandler
 
 
 def configure_logging(console: Console, level: int | str = logging.WARNING) -> None:
-    """Route application logging through the entry point's Rich console."""
+    # HTTP request logs can contain private webhook paths and query parameters.
+    for channel in ("httpx", "httpcore"):
+        logging.getLogger(channel).setLevel(logging.WARNING)
+    handler = RichHandler(console=console, markup=False, rich_tracebacks=True)
     logging.basicConfig(
+        handlers=[handler],
         level=level,
-        format="%(message)s",
-        handlers=[RichHandler(console=console, show_path=False)],
         force=True,
+        format="%(message)s",
+        datefmt="%H:%M:%S",
     )

@@ -1,313 +1,207 @@
-"""Preset source library loader and keyword matching.
-
-Presets are local by default. When NEWSRADAR_API_URL is set, convert the
-remote categories and sources to the same format used by match_domains().
-"""
+"""Read and rank NewsRadar subscriptions from a local or hosted catalog."""
 
 import json
 import os
 import re
+from dataclasses import dataclass
+from operator import itemgetter
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
 
 import httpx
 
 from .tag_aliases import get_tag_aliases, resolve_tag_alias
 
-
-API_BASE_URL = os.environ.get("NEWSRADAR_API_URL", "").rstrip("/")
+API_BASE_URL = os.getenv("NEWSRADAR_API_URL", "").strip().rstrip("/")
 PRESETS_ENDPOINT = f"{API_BASE_URL}/api/presets" if API_BASE_URL else ""
-REQUEST_TIMEOUT = 10  # seconds
+REQUEST_TIMEOUT = 10
 
 
-def _matches_input_term(term: str, tokens: set, input_lower: str) -> bool:
-    """Match a preset term without treating short ASCII tags as substrings."""
-    normalized = term.lower()
-    if normalized in tokens:
-        return True
-    if normalized.isascii() and normalized.isalpha() and len(normalized) <= 2:
-        return re.search(
-            rf"(?<![a-z0-9]){re.escape(normalized)}(?![a-z0-9])",
-            input_lower,
-        ) is not None
-    return normalized in input_lower
+def _catalog_entry(record: dict) -> dict:
+    kind = record.get("type", "rss")
+    params = dict(record.get("config", {}))
+    if kind == "rss" and record.get("name"):
+        params.setdefault("name", record["name"])
+    description = record.get("description", "")
+    return {
+        "type": kind,
+        "description": description,
+        "description_zh": record.get("description_zh", description),
+        "tags": record.get("tags", []),
+        "config": params,
+    }
 
 
-def fetch_presets() -> Optional[Dict]:
-    """Fetch presets from the configured API.
-
-    Returns:
-        Dict in the internal preset format (with "domains" key),
-        or None if the fetch fails.
-    """
-    if not PRESETS_ENDPOINT:
-        return None
-    try:
-        response = httpx.get(
-            PRESETS_ENDPOINT,
-            timeout=REQUEST_TIMEOUT,
-            follow_redirects=True,
-            headers={"Accept": "application/json"},
-        )
-        response.raise_for_status()
-        data = response.json()
-
-        if "categories" not in data:
-            return None
-
-        return _transform_api_response(data)
-    except (httpx.HTTPError, json.JSONDecodeError, ValueError):
-        return None
-
-
-def _transform_api_response(api_data: Dict) -> Dict:
-    """Transform the remote API response to the internal preset format.
-
-    The API returns data in the remote format (Category enum IDs like
-    "AI_ML", SourceType enums like "REDDIT"). This function converts it
-    to the preset format with kebab-case IDs and lowercase type strings
-    that match_domains() and collect_sources_from_domains() expect.
-
-    Args:
-        api_data: Raw API response with "categories" key.
-
-    Returns:
-        Dict with "domains" key in preset format.
-    """
+def _transform_api_response(api_data: dict) -> dict:
     domains = []
     for category in api_data.get("categories", []):
-        sources = []
-        for src in category.get("sources", []):
-            config = dict(src.get("config", {}))
-
-            # The API stores "name" at the source level, but
-            # newsradar's build_config() expects it inside config for RSS sources.
-            src_type = src.get("type", "rss")
-            source_name = src.get("name", "")
-            if src_type == "rss" and source_name and "name" not in config:
-                config["name"] = source_name
-
-            # Remove the internal "subtype" field that the API uses
-            # for GitHub sources — newsradar uses the type field instead.
-            if src_type in ("github_user", "github_repo"):
-                config.pop("subtype", None)
-
-            sources.append({
-                "type": src_type,
-                "description": src.get("description", ""),
-                "description_zh": src.get("description_zh", src.get("description", "")),
-                "tags": src.get("tags", []),
-                "config": config,
-            })
-
+        name = category.get("name", "")
         domains.append({
             "id": category.get("id", "").lower().replace("_", "-"),
-            "name": category.get("name", ""),
-            "name_zh": category.get("name_zh", category.get("name", "")),
+            "name": name,
+            "name_zh": category.get("name_zh", name),
             "keywords": category.get("keywords", []),
-            "sources": sources,
+            "sources": [_catalog_entry(item) for item in category.get("sources", [])],
         })
-
     return {"domains": domains}
 
 
-def load_presets(
-    presets_path: str = "data/presets.json",
-    prefer_api: bool = True,
-) -> Dict:
-    """Load presets from API (preferred) or local file (fallback).
-
-    Args:
-        presets_path: Path to the local presets JSON file for fallback.
-        prefer_api: Whether to try the API first. Set False for offline mode
-            or when NEWSRADAR_OFFLINE environment variable is set.
-
-    Returns:
-        Dict with "domains" key containing preset data.
-
-    Raises:
-        FileNotFoundError: If both API and local file are unavailable.
-    """
-    offline = os.environ.get("NEWSRADAR_OFFLINE", "").lower() in ("1", "true", "yes")
-
-    if prefer_api and not offline:
-        api_presets = fetch_presets()
-        if api_presets is not None:
-            return api_presets
-
-    path = Path(presets_path)
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Presets file not found: {path}\n"
-            f"API fetch also failed. Please check your connection "
-            f"or ensure {presets_path} exists."
+def fetch_presets() -> dict | None:
+    # The CLI may load environment variables after importing this module.
+    endpoint = PRESETS_ENDPOINT
+    if not endpoint:
+        host = os.getenv("NEWSRADAR_API_URL", "").strip().rstrip("/")
+        if not host:
+            return None
+        endpoint = f"{host}/api/presets"
+    try:
+        response = httpx.get(
+            endpoint,
+            headers={"Accept": "application/json"},
+            follow_redirects=True,
+            timeout=REQUEST_TIMEOUT,
         )
-
-    with open(path, "r", encoding="utf-8") as f:
-        return json.load(f)
-
-
-def match_domains(
-    user_input: str,
-    presets: Dict,
-    threshold: float = 0.1,
-) -> List[Tuple[Dict, float]]:
-    """Match user interest description against preset domains.
-
-    Performs case-insensitive keyword matching against domain keywords and
-    source tags. Returns matched domains sorted by relevance score.
-
-    Args:
-        user_input: Free-form user interest description (supports mixed languages).
-        presets: Loaded presets dictionary.
-        threshold: Minimum score (0–1) to include a domain.
-
-    Returns:
-        List of (domain_dict, score) tuples sorted by descending score.
-    """
-    tokens = set(user_input.lower().split())
-    input_lower = user_input.lower()
-
-    results = []
-    for domain in presets.get("domains", []):
-        score = 0.0
-        domain_keywords = [k.lower() for k in domain.get("keywords", [])]
-        total_keywords = len(domain_keywords) or 1
-
-        for kw in domain_keywords:
-            if _matches_input_term(kw, tokens, input_lower):
-                score += 1.0
-
-        for source in domain.get("sources", []):
-            for tag in source.get("tags", []):
-                if _matches_input_term(tag, tokens, input_lower):
-                    score += 0.3
-
-        normalized = min(score / total_keywords, 1.0)
-        if normalized >= threshold:
-            results.append((domain, normalized))
-
-    results.sort(key=lambda x: x[1], reverse=True)
-    return results
+        response.raise_for_status()
+        payload = response.json()
+        if isinstance(payload, dict) and isinstance(payload.get("categories"), list):
+            return _transform_api_response(payload)
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        # The remote catalog is optional. Keep local presets available even
+        # when the response is incomplete or the service is down.
+        return None
+    return None
 
 
-def collect_sources_from_domains(
-    matched_domains: List[Tuple[Dict, float]],
-) -> List[Dict]:
-    """Flatten matched domains into a deduplicated list of source configs.
+def load_presets(presets_path: str = "data/presets.json", prefer_api: bool = True) -> dict:
+    offline = os.getenv("NEWSRADAR_OFFLINE", "").strip().lower() in {"1", "true", "yes"}
+    if prefer_api and not offline:
+        remote = fetch_presets()
+        if remote is not None:
+            return remote
+    path = Path(presets_path)
+    if not path.is_file():
+        raise FileNotFoundError(f"Presets file not found: {path}")
+    return json.loads(path.read_text(encoding="utf-8"))
 
-    Args:
-        matched_domains: Output from match_domains().
 
-    Returns:
-        List of source dicts (each with type, description, config, origin="preset").
-    """
-    seen = set()
-    sources = []
-
-    for domain, _score in matched_domains:
-        for src in domain.get("sources", []):
-            key = _source_unique_key(src)
-            if key not in seen:
-                seen.add(key)
-                sources.append({**src, "origin": "preset"})
-
-    return sources
+def _matches_input_term(term: str, tokens: set, input_lower: str) -> bool:
+    """Require word boundaries for short Latin terms, including next to CJK."""
+    word = term.lower()
+    if word in tokens:
+        return True
+    if re.fullmatch("[a-z]{1,2}", word):
+        return re.search(rf"(?<![a-z0-9]){word}(?![a-z0-9])", input_lower) is not None
+    return bool(word) and word in input_lower
 
 
 def _tag_matches_input(tag: str, tokens: set, input_lower: str) -> bool:
-    """Check if a tag (or any of its aliases) matches the user input."""
-    if _matches_input_term(tag, tokens, input_lower):
-        return True
-    canonical = resolve_tag_alias(tag)
-    if canonical != tag.lower() and _matches_input_term(canonical, tokens, input_lower):
-        return True
-    for alias in get_tag_aliases(canonical):
-        if _matches_input_term(alias, tokens, input_lower):
-            return True
-    return False
+    key = resolve_tag_alias(tag)
+    return any(
+        _matches_input_term(name, tokens, input_lower)
+        for name in {key, *get_tag_aliases(key)}
+    )
 
 
-def match_sources(
-    user_input: str,
-    presets: Dict,
-    threshold: float = 0.1,
-) -> List[Tuple[Dict, float]]:
-    """Match user interest description against individual sources.
+# Source identity is independent of route, order, and presentation metadata.
+# Unknown source kinds retain the entire configuration in the identity.
+_ID_FIELDS = {
+    "rss": ("url",),
+    "github_repo": ("owner", "repo"),
+    "github_user": ("username",),
+    "reddit_user": ("username",),
+    "reddit_subreddit": ("subreddit",),
+    "telegram": ("channel",),
+}
 
-    Scores each source based on:
-    - Category keyword matches (+1.0 per keyword)
-    - Source tag matches (+0.5 per tag)
-    - Description word matches (+0.3 per word, min length 3)
 
-    Args:
-        user_input: Free-form user interest description (supports mixed languages).
-        presets: Loaded presets dictionary.
-        threshold: Minimum normalized score to include a source.
+def _source_unique_key(source: dict) -> str:
+    kind = source.get("type", "")
+    params = source.get("config", {})
+    if kind in _ID_FIELDS:
+        value = "/".join(str(params.get(field, "")) for field in _ID_FIELDS[kind])
+    else:
+        value = json.dumps(params, sort_keys=True)
+    namespace = "reddit" if kind == "reddit_subreddit" else kind
+    return f"{namespace}:{value}"
 
-    Returns:
-        List of (source_dict, score) tuples sorted by descending score.
-        Each source_dict has origin="preset" added.
-    """
-    tokens = set(user_input.lower().split())
-    input_lower = user_input.lower()
-    total_tokens = len(tokens) or 1
 
+def _catalog_sources(domains):
+    """Preserve catalog order and attribute a repeated target to its first domain."""
     seen = set()
-    results = []
-
-    for domain in presets.get("domains", []):
-        domain_keywords = [k.lower() for k in domain.get("keywords", [])]
-
-        category_score = sum(
-            1.0 for kw in domain_keywords
-            if _matches_input_term(kw, tokens, input_lower)
-        )
-
-        for src in domain.get("sources", []):
-            key = _source_unique_key(src)
+    for domain in domains:
+        for source in domain.get("sources", []):
+            key = _source_unique_key(source)
             if key in seen:
                 continue
             seen.add(key)
-
-            tag_score = sum(
-                0.5 for tag in src.get("tags", [])
-                if _tag_matches_input(tag, tokens, input_lower)
-            )
-
-            description = src.get("description", "").lower()
-            desc_tokens = set(description.split())
-            desc_score = sum(
-                0.3 for token in tokens
-                if len(token) >= 3 and token in desc_tokens
-            )
-
-            raw_score = category_score + tag_score + desc_score
-            normalized = min(raw_score / total_tokens, 1.0)
-
-            if normalized >= threshold:
-                results.append(({**src, "origin": "preset"}, normalized))
-
-    results.sort(key=lambda x: x[1], reverse=True)
-    return results
+            yield domain, dict(source, origin="preset")
 
 
-def _source_unique_key(source: Dict) -> str:
-    """Generate a unique key for a source to enable deduplication."""
-    src_type = source.get("type", "")
-    cfg = source.get("config", {})
+def collect_sources_from_domains(matched_domains: list[tuple[dict, float]]) -> list[dict]:
+    domains = (domain for domain, _ in matched_domains)
+    return [source for _, source in _catalog_sources(domains)]
 
-    if src_type == "rss":
-        return f"rss:{cfg.get('url', '')}"
-    elif src_type == "reddit_subreddit":
-        return f"reddit:{cfg.get('subreddit', '')}"
-    elif src_type == "reddit_user":
-        return f"reddit_user:{cfg.get('username', '')}"
-    elif src_type == "github_user":
-        return f"github_user:{cfg.get('username', '')}"
-    elif src_type == "github_repo":
-        return f"github_repo:{cfg.get('owner', '')}/{cfg.get('repo', '')}"
-    elif src_type == "telegram":
-        return f"telegram:{cfg.get('channel', '')}"
-    else:
-        return f"{src_type}:{json.dumps(cfg, sort_keys=True)}"
+
+@dataclass(frozen=True)
+class _Query:
+    text: str
+    words: set[str]
+
+    @classmethod
+    def parse(cls, user_input: str) -> "_Query":
+        normalized = user_input.lower()
+        return cls(normalized, set(normalized.split()))
+
+    def hits(self, terms) -> int:
+        return sum(
+            _matches_input_term(term, self.words, self.text)
+            for term in terms if isinstance(term, str)
+        )
+
+    def domain_score(self, domain: dict) -> float:
+        # Measure the fraction of domain vocabulary covered by the query.
+        keywords = domain.get("keywords", [])
+        tags = (
+            tag for entry in domain.get("sources", []) for tag in entry.get("tags", [])
+        )
+        weight = self.hits(keywords) + 0.3 * self.hits(tags)
+        return min(1.0, weight / max(1, len(keywords)))
+
+    def source_score(self, keywords: int, source: dict) -> float:
+        # Measure the fraction of the reader's interests covered by the entry.
+        tags = sum(
+            _tag_matches_input(tag, self.words, self.text)
+            for tag in source.get("tags", []) if isinstance(tag, str)
+        )
+        description = (source.get("description") or "").lower()
+        common = self.words.intersection(description.split())
+        mentions = sum(len(word) >= 3 for word in common)
+        weight = keywords + 0.5 * tags + 0.3 * mentions
+        return min(1.0, weight / max(1, len(self.words)))
+
+
+def match_domains(
+    user_input: str, presets: dict, threshold: float = 0.1
+) -> list[tuple[dict, float]]:
+    query = _Query.parse(user_input)
+    results = [
+        (domain, score)
+        for domain in presets.get("domains", [])
+        if (score := query.domain_score(domain)) >= threshold
+    ]
+    return sorted(results, key=itemgetter(1), reverse=True)
+
+
+def match_sources(
+    user_input: str, presets: dict, threshold: float = 0.1
+) -> list[tuple[dict, float]]:
+    query = _Query.parse(user_input)
+    ranked = []
+    current = None
+    for domain, candidate in _catalog_sources(presets.get("domains", [])):
+        if domain is not current:
+            current = domain
+            keywords = query.hits(domain.get("keywords", []))
+        score = query.source_score(keywords, candidate)
+        if score >= threshold:
+            ranked.append((candidate, score))
+    return sorted(ranked, key=itemgetter(1), reverse=True)

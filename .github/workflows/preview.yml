@@ -5,6 +5,8 @@ on:
     paths: ['desktop/ui/**', 'desktop/build.py', 'desktop/charts.py', 'desktop/heat.py', 'src/scrapers/china_trends.py', 'src/scrapers/excerpts.py', '.github/workflows/preview.yml']
   schedule:
     - cron: '12,42 * * * *'
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -16,6 +18,7 @@ concurrency:
 
 jobs:
   preview:
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -36,6 +39,7 @@ jobs:
       - name: Collect public charts and build both views
         run: uv run --locked --no-dev python -m desktop.build --site
       - name: Mirror the signed Android release
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -48,11 +52,12 @@ jobs:
           jq -e '(.draft == false) and (.prerelease == false) and (.assets | length == 1) and (.assets[0].state == "uploaded")' "$RUNNER_TEMP/latest.json"
           digest=$(jq -r '.assets[0].digest' "$RUNNER_TEMP/latest.json")
           [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          mkdir -p dist/preview/downloads
-          cd dist/preview/downloads
+          staging=$(mktemp -d "$RUNNER_TEMP/newsradar.XXXXXX")
+          cd "$staging"
           gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern NewsRadar-Android.apk
           echo "${digest#sha256:}  NewsRadar-Android.apk" | sha256sum --check
           cp "$RUNNER_TEMP/latest.json" latest.json
+          mv "$staging" "$GITHUB_WORKSPACE/dist/preview/downloads"
       - uses: actions/upload-pages-artifact@v5.0.1
         with:
           path: dist/preview

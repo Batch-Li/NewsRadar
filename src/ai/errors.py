@@ -1,5 +1,5 @@
-"""Errors that require stopping AI work rather than retrying each item."""
+"""Errors shared by model providers and editorial workers."""
 
 
 class AIProviderUnavailableError(RuntimeError):
-    """The account, permission, configuration, or allowance needs user action."""
+    """The provider cannot handle further requests in this batch."""

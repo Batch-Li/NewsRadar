@@ -1,4 +1,4 @@
-"""RSS feed scraper implementation."""
+"""Read configured RSS and Atom sources while preserving per-source results."""
 
 import asyncio
 import calendar
@@ -7,335 +7,259 @@ import io
 import logging
 import os
 import re
+from collections import defaultdict
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
-from typing import List, Optional
 from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit, urlunsplit
-import httpx
-import feedparser
 
-from .base import URL_IS_FALLBACK_KEY, BaseScraper, FetchResult
-from .feed import validate_feed
+import feedparser
+import httpx
+
 from .. import __version__
 from ..common.html import feed_field, feed_text
 from ..common.retry import retry_after_seconds
 from ..extractors import ExtractorRegistry
-from ..models import ContentItem, SourceType, RSSSourceConfig
+from ..models import ContentItem, RSSSourceConfig, SourceType
+from .base import URL_IS_FALLBACK_KEY, BaseScraper, FetchResult
+from .feed import validate_feed
 
 logger = logging.getLogger(__name__)
-
-# Identify feed requests: some publishers reject httpx's default User-Agent.
 RSS_USER_AGENT = f"NewsRadar/{__version__}"
 MAX_CONCURRENT_FEEDS = 3
-
-# Rate-limited feeds (e.g. Reddit RSS answers bursts with 429) are retried with
-# linear backoff, honouring numeric or HTTP-date Retry-After values. A longer
-# wait than the cap is not retried.
 RATE_LIMIT_RETRIES = 3
 RATE_LIMIT_BACKOFF_SEC = 15.0
 RATE_LIMIT_MAX_WAIT_SEC = 60.0
-_URL_IN_TEXT_RE = re.compile(r"https?://[^\s'\"]+")
+
+_URL_IN_TEXT_RE = re.compile(r"""https?://[^\s'"<>]+""", re.IGNORECASE)
+_VARIABLE = re.compile(r"\$\{([A-Za-z_][A-Za-z_0-9]*)\}")
 
 
 def _expand_feed_url(source: RSSSourceConfig) -> str:
-    """Expand ``${VAR}`` environment placeholders in a configured RSS feed URL."""
-    return re.sub(
-        r"\$\{(\w+)\}",
-        lambda m: os.environ.get(m.group(1), m.group(0)).strip(),
-        str(source.url),
+    return _VARIABLE.sub(
+        lambda match: os.environ.get(match[1], match[0]), str(source.url)
     )
 
 
 def _sanitize_feed_url(url: str) -> str:
-    """Strip userinfo, query parameters, and fragments from a feed URL."""
-    parsed = urlsplit(url)
-    host = parsed.hostname or ""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
     if ":" in host:
-        netloc = f"[{host}]"
-    else:
-        netloc = host
-    if parsed.port is not None:
-        netloc = f"{netloc}:{parsed.port}"
-    return urlunsplit((parsed.scheme, netloc, parsed.path, "", ""))
+        host = f"[{host}]"
+    if parts.port is not None:
+        host += f":{parts.port}"
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
 
 
 def _feed_id(raw_url: str, safe_url: str) -> str:
-    """Build a stable feed ID from the sanitized URL.
-
-    The query string is replaced by a short hash so feeds that differ only by
-    query parameters keep distinct IDs without exposing tokens in item IDs.
-    """
-    feed_id = safe_url.split("//", 1)[1].replace("/", "_")
+    """The configured query distinguishes feeds without exposing it in storage."""
+    address = urlsplit(safe_url)
+    name = (address.netloc + address.path).replace("/", "_")
     query = urlsplit(raw_url).query
     if query:
-        feed_id += "_q" + hashlib.sha256(query.encode("utf-8")).hexdigest()[:8]
-    return feed_id
+        name += "_q" + hashlib.sha256(query.encode()).hexdigest()[:8]
+    return name
 
 
-def _redact_feed_error(exc: Exception, raw_urls: List[str], safe_url: str) -> str:
-    """Redact raw/expanded feed URLs (credentials and query tokens) from failure messages."""
+def _redact_feed_error(exc: Exception, raw_urls: list[str], safe_url: str) -> str:
+    def redact(match: re.Match[str]) -> str:
+        try:
+            return _sanitize_feed_url(match[0])
+        except ValueError:
+            return safe_url
+
     message = str(exc)
-    for raw in raw_urls:
+    for raw in sorted(raw_urls, key=len, reverse=True):
         if raw:
             message = message.replace(raw, safe_url)
-    message = _URL_IN_TEXT_RE.sub(lambda m: _sanitize_feed_url(m.group(0)), message)
-    return f"{type(exc).__name__}: {message}"
+    return f"{type(exc).__name__}: {_URL_IN_TEXT_RE.sub(redact, message)}"
+
+
+def _parse_document(
+    response: httpx.Response, location: str | None = None
+) -> feedparser.FeedParserDict:
+    # A string would let feedparser open a path or URL supplied by the publisher.
+    headers = {key.lower(): value for key, value in response.headers.items()}
+    if location:
+        headers["content-location"] = location
+    return feedparser.parse(io.BytesIO(response.content), response_headers=headers)
 
 
 def _link_entries(response: httpx.Response, base_url: str, entries: list) -> list:
-    """Resolve relative document bases without changing entry identity or content."""
-    location = response.headers.get("content-location", "")
-    if location:
-        # With an absolute Content-Location, feedparser already resolved xml:base.
-        if urlsplit(location).scheme:
-            return entries
-    else:
-        # Only strip padding for UTF-16/32 feeds.
-        data = response.content
-        if b"\x00" in data:
-            data = data.replace(b"\x00", b"")
-        if b"xml:base" not in data:
-            return entries
+    """Resolve nested XML bases without changing the identifiers in the first parse."""
+    location = response.headers.get("content-location")
+    if not location and b"xml:base" not in response.content:
+        return entries
+    if not entries:
+        return entries
+    document = _sanitize_feed_url(urljoin(base_url, location or ""))
+    resolved = _parse_document(response, document).entries
+    return resolved if len(resolved) == len(entries) else entries
 
-    # Supply the document URL before feedparser normalizes away leading ../ segments.
-    headers = dict(response.headers)
-    headers["content-location"] = urljoin(base_url, location)
-    resolved = feedparser.parse(io.BytesIO(response.content), response_headers=headers)
-    return resolved.entries if len(resolved.entries) == len(entries) else entries
+
+def _alternatives(entry: dict) -> Iterator[str]:
+    bodies = entry.get("content")
+    if isinstance(bodies, (tuple, list)):
+        for body in bodies:
+            if not isinstance(body, Mapping):
+                continue
+            media = body.get("type", "")
+            if not isinstance(media, str):
+                continue
+            mime = media.partition(";")[0].strip().lower()
+            if mime.startswith("text/") or mime in {"", "html", "xhtml", "application/xhtml+xml"}:
+                yield feed_text(body.get("value"), media)
+
+    yield feed_field(entry, "summary")
+    yield feed_field(entry, "description")
+
+
+async def _download(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    headers = {"User-Agent": RSS_USER_AGENT}
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        response = await client.get(url, headers=headers, follow_redirects=True)
+        if response.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
+            break
+        delay = retry_after_seconds(
+            response.headers.get("Retry-After"),
+            default=RATE_LIMIT_BACKOFF_SEC * (attempt + 1),
+        )
+        if delay > RATE_LIMIT_MAX_WAIT_SEC:
+            break
+        await asyncio.sleep(delay)
+    response.raise_for_status()
+    return response
 
 
 class RSSScraper(BaseScraper):
-    """Scraper for RSS/Atom feeds."""
-
     def __init__(
         self,
-        sources: List[RSSSourceConfig],
+        sources: list[RSSSourceConfig],
         http_client: httpx.AsyncClient,
-        extractors: Optional[ExtractorRegistry] = None,
+        extractors: ExtractorRegistry | None = None,
     ):
-        """Initialize RSS scraper.
-
-        Args:
-            sources: List of RSS feed configurations
-            http_client: Shared async HTTP client
-            extractors: Optional registry of content extractors for full article fetching
-        """
         super().__init__({"sources": sources}, http_client)
         self._extractors = extractors
 
     async def fetch(self, since: datetime) -> FetchResult:
-        """Fetch RSS feed items.
-
-        Args:
-            since: Only fetch items published after this time
-
-        Returns:
-            FetchResult: Items and per-feed failures
-        """
-        result = FetchResult()
-        sources = [source for source in self.config["sources"] if source.enabled]
         slots = asyncio.Semaphore(MAX_CONCURRENT_FEEDS)
-        host_locks = {source.url.host: asyncio.Lock() for source in sources}
+        by_host = defaultdict(asyncio.Lock)
 
-        async def fetch_source(source: RSSSourceConfig) -> FetchResult:
-            # Wait for the host before occupying a global slot, so queued feeds
-            # from one host cannot prevent other hosts from making progress.
-            async with host_locks[source.url.host], slots:
+        async def run(source: RSSSourceConfig) -> FetchResult:
+            # Wait for the publisher before reserving one of the shared slots.
+            async with by_host[source.url.host], slots:
                 try:
                     return await self._fetch_feed(source, since)
                 except Exception as exc:
-                    failure = FetchResult()
-                    safe_url = _sanitize_feed_url(str(source.url))
-                    failure.failures[source.name] = _redact_feed_error(
-                        exc, [_expand_feed_url(source), str(source.url)], safe_url
+                    raw = str(source.url)
+                    message = _redact_feed_error(
+                        exc, [raw, _expand_feed_url(source)], _sanitize_feed_url(raw)
                     )
-                    return failure
+                    return FetchResult(failures={source.name: message})
 
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(fetch_source(source)) for source in sources]
+            tasks = [
+                group.create_task(run(source))
+                for source in self.config["sources"]
+                if source.enabled
+            ]
 
-        # Preserve configured feed order regardless of completion order.
+        result = FetchResult()
         for task in tasks:
-            feed_result = task.result()
-            result.items.extend(feed_result.items)
-            result.failures.update(feed_result.failures)
-            result.successful += feed_result.successful
-
+            part = task.result()
+            result.items.extend(part.items)
+            result.failures.update(part.failures)
+            result.successful += part.successful
         return result
 
-    async def _fetch_feed(
-        self, source: RSSSourceConfig, since: datetime
-    ) -> FetchResult:
-        """Fetch items from a single RSS feed.
-
-        Args:
-            source: RSS feed configuration
-            since: Only fetch items after this time
-
-        Returns:
-            FetchResult: Feed content items and entry failures
-        """
-        result = FetchResult()
-
-        # Expand environment variables in URL (e.g. ${LWN_TOKEN})
-        feed_url = _expand_feed_url(source)
-        safe_feed_url = _sanitize_feed_url(str(source.url))
-        for attempt in range(RATE_LIMIT_RETRIES + 1):
-            response = await self.client.get(
-                feed_url,
-                follow_redirects=True,
-                headers={"User-Agent": RSS_USER_AGENT},
-            )
-            if response.status_code != 429 or attempt == RATE_LIMIT_RETRIES:
-                break
-            delay = retry_after_seconds(
-                response.headers.get("Retry-After"), default=RATE_LIMIT_BACKOFF_SEC * (attempt + 1)
-            )
-            if delay > RATE_LIMIT_MAX_WAIT_SEC:
-                logger.warning(
-                    "RSS feed %s requested more than %.0fs of backoff; skipping retry",
-                    source.name, RATE_LIMIT_MAX_WAIT_SEC,
-                )
-                break
-            logger.info(
-                "RSS feed %s rate-limited (429); retrying in %.0fs (%d/%d)",
-                source.name, delay, attempt + 1, RATE_LIMIT_RETRIES,
-            )
-            await asyncio.sleep(delay)
-        response.raise_for_status()
-        feed = feedparser.parse(io.BytesIO(response.content), response_headers=dict(response.headers))
+    async def _fetch_feed(self, source: RSSSourceConfig, since: datetime) -> FetchResult:
+        configured = str(source.url)
+        fallback = _sanitize_feed_url(configured)
+        request_url = _expand_feed_url(source)
+        response = await _download(self.client, request_url)
+        feed = _parse_document(response)
         if not validate_feed(feed, allow_mislabeled=True):
             raise ValueError("Invalid RSS/Atom feed")
 
-        feed_id = _feed_id(str(source.url), safe_feed_url)
-        link_base = _sanitize_feed_url(str(response.url)) if response.history else safe_feed_url
-        link_entries = _link_entries(response, link_base, feed.entries)
-        pairs = zip(feed.entries, link_entries, strict=True)
-        for ordinal, (entry, link_entry) in enumerate(pairs, start=1):
+        # Redirects affect navigation, while history and missing links use the source.
+        base = fallback
+        if response.history and isinstance(response.url, (str, httpx.URL)):
+            base = _sanitize_feed_url(str(response.url))
+        links = _link_entries(response, base, feed.entries)
+        namespace = _feed_id(configured, fallback)
+        extractor = None
+        if self._extractors and source.content_extractor:
+            extractor = self._extractors.get(source.content_extractor)
+
+        result = FetchResult()
+        for position, entry in enumerate(feed.entries, start=1):
             try:
-                published_at = self._parse_date(entry)
-                if not published_at or published_at < since:
+                published = self._parse_date(entry)
+                if published is None or published < since:
                     continue
-
-                entry_id = entry.get("id", entry.get("link", ""))
-                if not str(entry_id).strip():
-                    # No guid and no link: use title and date so such entries
-                    # do not all share one ID.
-                    entry_id = f"{entry.get('title', '')}\n{published_at.isoformat()}"
-                entry_hash = hashlib.sha256(str(entry_id).encode("utf-8")).hexdigest()[:16]
-                raw_link = entry.get("link")
-                link_missing = raw_link is None or (
-                    isinstance(raw_link, str) and not raw_link.strip()
-                )
-                if link_missing:
-                    item_url = safe_feed_url
-                else:
-                    link = link_entry.get("link") or raw_link
-                    item_url = urljoin(link_base, link)
-
-                content = None
-                if not link_missing and source.content_extractor and self._extractors:
-                    extractor = self._extractors.get(source.content_extractor)
-                    if extractor:
-                        content = await extractor.extract(item_url, self.client)
-                if not content:
-                    content = await asyncio.to_thread(self._extract_content, entry)
-
-                metadata = {
-                    "feed_name": source.name,
-                    "category": source.category,
-                    "tags": [tag.term for tag in entry.get("tags", [])],
-                }
-                if link_missing:
-                    # The URL is the feed's, not the entry's: equal URLs must not
-                    # make cross-source deduplication merge different entries.
-                    metadata[URL_IS_FALLBACK_KEY] = True
-
-                result.items.append(ContentItem(
-                    id=self._generate_id("rss", feed_id, entry_hash),
-                    source_type=SourceType.RSS,
-                    title=feed_field(entry, "title") or "Untitled",
-                    url=item_url,
-                    content=content,
-                    author=entry.get("author", source.name),
-                    published_at=published_at,
-                    profile=source.profile,
-                    metadata=metadata,
-                ))
+                reference = (links[position - 1].get("link") or "").strip()
+                article = urljoin(base, reference) if reference else None
+                item = self._item(source, namespace, entry, published, article, fallback)
+                if article and extractor:
+                    full_text = await extractor.extract(article, self.client)
+                    if full_text and full_text.strip():
+                        item.content = full_text
+                result.items.append(item)
             except Exception as exc:
-                label = f"{source.name}/entry:{ordinal}"
-                # Avoid multiline validation details that include entry values.
-                reason = str(exc).partition("\n")[0][:200]
-                error = f"{type(exc).__name__}: {reason}"
-                result.failures[label] = error
-                logger.warning("Skipping RSS entry %s: %s", label, error)
+                target = f"{source.name}/entry:{position}"
+                error = _redact_feed_error(exc, [request_url, configured], fallback)
+                result.failures[target] = error.splitlines()[0]
+                logger.warning("Skipping RSS entry %s (%s)", target, result.failures[target])
 
-        # A feed with only rejected entries is not a successful empty response.
         result.successful = int(bool(result.items) or not result.failures)
         return result
 
-    def _parse_date(self, entry: dict) -> datetime:
-        """Parse publication date from feed entry.
+    def _item(
+        self,
+        source: RSSSourceConfig,
+        namespace: str,
+        entry: dict,
+        published: datetime,
+        article: str | None,
+        fallback: str,
+    ) -> ContentItem:
+        title = feed_field(entry, "title")
+        identity = entry.get("id") or entry.get("link") or f"{title}\n{published.isoformat()}"
+        digest = hashlib.sha256(identity.encode()).hexdigest()[:16]
+        metadata = {
+            "feed_name": source.name,
+            "category": source.category,
+            "tags": [tag.term for tag in entry.get("tags", [])],
+        }
+        if not article:
+            metadata[URL_IS_FALLBACK_KEY] = True
+        return ContentItem(
+            id=self._generate_id("rss", namespace, digest),
+            source_type=SourceType.RSS,
+            title=title or "Untitled",
+            url=article or fallback,
+            content=self._extract_content(entry),
+            author=entry.get("author") or source.name,
+            published_at=published,
+            fetched_at=datetime.now(timezone.utc),
+            metadata=metadata,
+            profile=source.profile,
+        )
 
-        Args:
-            entry: Feed entry data
-
-        Returns:
-            datetime: Parsed publication date or None
-        """
-        # Try different date fields
-        for field in ["published", "updated", "created"]:
-            if field in entry:
-                try:
-                    # Try parsing structured time first
-                    if f"{field}_parsed" in entry and entry[f"{field}_parsed"]:
-                        return datetime.fromtimestamp(
-                            calendar.timegm(entry[f"{field}_parsed"]), tz=timezone.utc
-                        )
-                    # Fallback to string parsing
-                    date_str = entry[field]
-                    parsed_date = parsedate_to_datetime(date_str)
-                    if parsed_date.tzinfo is None:
-                        parsed_date = parsed_date.replace(tzinfo=timezone.utc)
-                    return parsed_date
-                except Exception:
-                    continue
-
+    def _parse_date(self, entry: dict) -> datetime | None:
+        for key in ("published", "updated", "created"):
+            if key not in entry:
+                continue
+            try:
+                parts = entry.get(f"{key}_parsed")
+                if parts:
+                    return datetime.fromtimestamp(calendar.timegm(parts), timezone.utc)
+                value = parsedate_to_datetime(entry[key])
+                return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            except (ValueError, IndexError, TypeError, OverflowError, OSError):
+                continue
         return None
 
     def _extract_content(self, entry: dict) -> str:
-        """Extract text content from feed entry.
-
-        Args:
-            entry: Feed entry data
-
-        Returns:
-            str: Extracted text content
-        """
-        content = entry.get("content", [])
-        if not isinstance(content, (list, tuple)):
-            content = []
-        candidates = []
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            media_type = part.get("type", "")
-            if not isinstance(media_type, str):
-                continue
-            media_type = media_type.split(";", 1)[0].strip().lower()
-            if media_type and not (
-                media_type.startswith("text/")
-                or media_type in ("html", "xhtml", "application/xhtml+xml")
-            ):
-                continue
-            candidates.append(feed_text(part.get("value"), media_type))
-        # max keeps the first candidate on ties, so prefer content alternatives.
-        candidates.append(feed_field(entry, "summary"))
-        # FeedParserDict aliases description to summary.
-        if entry.get("description") != entry.get("summary"):
-            candidates.append(feed_field(entry, "description"))
-        return max(
-            (value for value in candidates if value.strip()),
-            key=len,
-            default="",
-        )
+        candidates = (text for text in _alternatives(entry) if text.strip())
+        return max(candidates, key=len, default="")

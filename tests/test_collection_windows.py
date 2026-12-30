@@ -1,82 +1,87 @@
+"""Resolve collection windows at the CLI and MCP entry points."""
+
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from types import SimpleNamespace
+import sys
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
+from rich.console import Console
 
-from src import main as cli
+from src import main
 from src.mcp.errors import NewsRadarMcpError
-from src.mcp.service import NewsRadarPipelineService
-from src.models import CollectionConfig
+from src.mcp.service import NewsRadarPipelineService, PipelineContext
+from src.models import CollectionConfig, Config
 from src.orchestrator import NewsRadarOrchestrator
 from src.processing.collection_window import collection_hours
 
 
-@pytest.mark.parametrize("hours", [0, -1, True])
-def test_boundary_rejects_nonpositive_collection_windows(hours):
-    with pytest.raises(ValueError, match="hours must be greater than 0"):
+def configuration(hours):
+    return Config(
+        ai={"provider": "openai", "model": "offline", "api_key_env": "UNUSED"},
+        sources={},
+        collection={"time_window_hours": hours},
+    )
+
+
+@pytest.mark.parametrize("setting,forced,expected", [(1, None, 1), (8, 36, 36), (-1, 2, 2)])
+def test_explicit_window_takes_precedence(setting, forced, expected):
+    assert collection_hours(setting, forced) == expected
+
+
+@pytest.mark.parametrize("hours", [0, -12])
+def test_numeric_validation_is_deferred_to_resolution(hours):
+    assert CollectionConfig(time_window_hours=hours).time_window_hours == hours
+    with pytest.raises(ValueError, match="hours"):
         collection_hours(hours)
+    with pytest.raises(ValueError, match="hours"):
+        collection_hours(5, hours)
 
 
-def test_boundary_accepts_positive_collection_windows():
-    assert collection_hours(1) == 1
-    assert collection_hours(24, None) == 24
-    assert collection_hours(24, 3) == 3
+@pytest.mark.parametrize("flag", [True, False])
+def test_booleans_are_never_coerced_to_hours(flag):
+    with pytest.raises(ValidationError, match="time_window_hours"):
+        CollectionConfig(time_window_hours=flag)
 
 
-def test_config_stores_a_nonpositive_window_without_checking():
-    assert CollectionConfig(time_window_hours=0).time_window_hours == 0
-    assert CollectionConfig(time_window_hours=-1).time_window_hours == -1
+@pytest.mark.parametrize("hours,args", [(0, []), (-2, []), (4, ["--hours", "-9"]), (8, ["--hours", "0"])])
+def test_invalid_cli_window_stops_before_pipeline(monkeypatch, capsys, hours, args):
+    storage = Mock()
+    storage.return_value.load_config.return_value = configuration(hours)
+    engine = Mock()
+    monkeypatch.setattr(main, "load_dotenv", Mock())
+    monkeypatch.setattr(main, "StorageManager", storage)
+    monkeypatch.setattr(main, "NewsRadarOrchestrator", engine)
+    monkeypatch.setattr(main, "console", Console())
+    monkeypatch.setattr(sys, "argv", ["newsradar", *args])
+    with pytest.raises(SystemExit) as exit_info:
+        main.main()
+    assert exit_info.value.code == 2
+    captured = capsys.readouterr()
+    assert "hours" in captured.out + captured.err
+    engine.assert_not_called()
 
 
-def test_config_rejects_boolean_window_before_integer_coercion():
-    with pytest.raises(ValidationError, match="time_window_hours must be an integer"):
-        CollectionConfig.model_validate({"time_window_hours": True})
+@pytest.mark.parametrize("configured,forced", [(-9, None), (20, 0), (20, -9)])
+def test_mcp_maps_window_errors_before_creating_a_run(tmp_path, monkeypatch, configured, forced):
+    service = NewsRadarPipelineService(tmp_path)
+    context = PipelineContext(Path.cwd(), tmp_path / "config.json", configuration(configured))
+    monkeypatch.setattr(service, "_build_context", Mock(return_value=(context, [], [])))
+    engine = Mock()
+    monkeypatch.setattr(service, "_orchestrator", engine)
+    with pytest.raises(NewsRadarMcpError) as failure:
+        asyncio.run(service.fetch_items(hours=forced))
+    assert failure.value.code == "HZ_INVALID_INPUT"
+    assert "hours" in failure.value.message
+    engine.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "configured, args", [(24, ["--hours", "0"]), (24, ["--hours", "-1"]), (0, [])]
-)
-def test_cli_rejects_nonpositive_hours_at_the_boundary(configured, args, monkeypatch, capsys):
-    monkeypatch.setattr("sys.argv", ["newsradar", *args])
-    monkeypatch.setattr(cli, "print_banner", lambda: None)
-    monkeypatch.setattr(cli, "configure_logging", lambda *args, **kwargs: None)
-    config = SimpleNamespace(
-        display=SimpleNamespace(icon_style="ascii"),
-        ai=SimpleNamespace(provider="none"),
-        collection=SimpleNamespace(time_window_hours=configured),
-    )
-    monkeypatch.setattr(
-        cli,
-        "StorageManager",
-        lambda *args, **kwargs: SimpleNamespace(load_config=lambda: config, config_path=Path("x")),
-    )
-    started = []
-    monkeypatch.setattr(cli, "NewsRadarOrchestrator", lambda *args, **kwargs: started.append(True))
-    with pytest.raises(SystemExit) as exc:
-        cli.main()
-    assert exc.value.code == 2
-    assert started == []
-    assert "hours must be greater than 0" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("hours", [0, -1])
-def test_mcp_fetch_routes_nonpositive_hours_through_boundary(hours, tmp_path):
-    service = NewsRadarPipelineService(runs_root=tmp_path)
-    with pytest.raises(NewsRadarMcpError, match="hours must be greater than 0") as exc:
-        asyncio.run(service.fetch_items(hours=hours))
-    assert exc.value.code == "HZ_INVALID_INPUT"
-
-
-def test_orchestrator_uses_the_resolved_window_without_checking_again():
-    orchestrator = object.__new__(NewsRadarOrchestrator)
-    orchestrator.config = SimpleNamespace(collection=SimpleNamespace(time_window_hours=0))
-    since = orchestrator._determine_time_window(3)
-    delta = datetime.now(timezone.utc) - since
-    assert timedelta(hours=3) - timedelta(seconds=2) <= delta <= timedelta(hours=3) + timedelta(seconds=2)
-    # A stored 0 is used as given. The boundary already ran before this call.
-    since = orchestrator._determine_time_window(None)
-    delta = datetime.now(timezone.utc) - since
-    assert delta <= timedelta(seconds=2)
+@pytest.mark.parametrize("forced,expected", [(None, -1), (3, 3)])
+def test_orchestrator_calculates_cutoff_without_a_second_policy_check(forced, expected):
+    engine = NewsRadarOrchestrator(configuration(-1), storage=Mock())
+    offset = timedelta(hours=expected)
+    earliest = datetime.now(timezone.utc) - offset
+    since = engine._determine_time_window(forced)
+    assert earliest <= since <= datetime.now(timezone.utc) - offset

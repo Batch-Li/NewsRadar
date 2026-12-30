@@ -1,77 +1,29 @@
-from __future__ import annotations
-
 import json
 
 import pytest
 
-from src.extractors import OutcrawlExtractor
-from src.extractors.outcrawl import OUTCRAWL_SCRAPE_URL
 from src.models import OutcrawlExtractorConfig
 
-URL = "https://example.com/article"
 
-
-@pytest.fixture(autouse=True)
-def _api_key(monkeypatch):
-    monkeypatch.setenv("OUTCRAWL_API_KEY", "oc-test")
-
-
-def _extractor(**kwargs) -> OutcrawlExtractor:
-    return OutcrawlExtractor(OutcrawlExtractorConfig(**kwargs))
-
-
-def test_uses_configured_env_var_and_options(monkeypatch, markdown_request):
-    monkeypatch.setenv("MY_OUTCRAWL_KEY", "custom-key")
-    extractor = _extractor(api_key_env="MY_OUTCRAWL_KEY", only_main_content=False)
-    markdown = "# Title\n\nArticle text."
-    request = markdown_request(extractor, URL, {"url": URL, "markdown": markdown}, markdown, 65)
-    assert request.headers["Authorization"] == "Bearer custom-key"
-    assert json.loads(request.content)["onlyMainContent"] is False
-
-
-def test_returns_none_on_empty_markdown(markdown_request):
-    markdown_request(_extractor(), URL, {"url": URL, "markdown": ""}, None, 65)
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"markdown": 123},
-        {"markdown": ["not text"]},
-        {"markdown": {"text": "not a string"}},
-        {"markdown": "  \n\t"},
-        {"markdown": None},
-        {"url": URL},
-        None,
-        [],
-    ],
-    ids=[
-        "number",
-        "list",
-        "object",
-        "blank",
-        "null-markdown",
-        "missing-markdown",
-        "null-response",
-        "list-response",
-    ],
-)
-def test_invalid_scrape_preserves_rss_article(payload, rss_article):
-    assert rss_article("outcrawl", OUTCRAWL_SCRAPE_URL, payload).content == "Useful feed text"
-
-
-def test_extracted_markdown_replaces_rss_content(rss_article):
-    payload = {"url": URL, "markdown": "# Article\n\nFull text."}
-    assert rss_article("outcrawl", OUTCRAWL_SCRAPE_URL, payload).content == "# Article\n\nFull text."
-
-
-def test_markdown_request_and_per_request_timeout(markdown_request):
-    markdown = "  # Article\n\nFull text.\n"
-    scrape = markdown_request(_extractor(), URL, {"url": URL, "markdown": markdown}, markdown, 65)
-    assert str(scrape.url) == OUTCRAWL_SCRAPE_URL
-    assert scrape.headers["Authorization"] == "Bearer oc-test"
-    assert json.loads(scrape.content) == {
-        "url": URL,
-        "formats": ["markdown"],
-        "onlyMainContent": True,
+@pytest.mark.parametrize("main_only", [False, True])
+def test_outcrawl_reads_top_level_markdown(article_exchange, main_only):
+    config = OutcrawlExtractorConfig(api_key_env="NEWSRADAR_OFFLINE_KEY",
+                                     only_main_content=main_only)
+    reply = {"markdown": "*Sky report*", "data": {"markdown": "unrelated"}}
+    item, call = article_exchange(config, reply)
+    assert item.content == "*Sky report*"
+    assert str(call.url) == "https://api.outcrawl.ai/v1/scrape"
+    assert json.loads(call.content) == {
+        "url": str(item.url), "formats": ["markdown"], "onlyMainContent": main_only,
     }
+    assert call.extensions["timeout"]["read"] == 65
+
+
+@pytest.mark.parametrize("payload", [
+    {"markdown": None}, {"markdown": 15}, {"markdown": " \n "},
+    {"markdown": {"body": "ignored"}}, {"data": {"markdown": "nested"}}, [],
+])
+def test_outcrawl_falls_back_to_feed_preview(article_exchange, payload):
+    config = OutcrawlExtractorConfig(api_key_env="NEWSRADAR_OFFLINE_KEY")
+    item, _ = article_exchange(config, payload)
+    assert item.content == "Preview"

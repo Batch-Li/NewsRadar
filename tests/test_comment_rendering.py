@@ -1,169 +1,62 @@
+"""Display contracts for native and imported discussion threads."""
+
+import pytest
+
 from src.models import Comment, SourceType
-from src.processing.content import render_comments, render_visible_content
+from src.processing.content import comment_identity, render_comments, render_visible_content
 
 
-def test_render_comments_preserves_hackernews_style() -> None:
-    comments = [
-        Comment(
-            text="First HN comment",
-            author="alice",
-            source_type=SourceType.HACKERNEWS,
-        ),
-        Comment(
-            text="Second HN comment",
-            author="bob",
-            source_type=SourceType.HACKERNEWS,
-        ),
+@pytest.mark.parametrize(
+    "platform,expected",
+    [
+        ("reddit", "[Tao (17 pts)]: Map\n\n[anon (0 pts)]: Scale"),
+        ("twitter", "[@Tao | ❤️ 17 | 💬 5] Map\n[@unknown | ❤️ 0 | 💬 0] Scale"),
+        ("hackernews", "[Tao]: Map\n\n[anon]: Scale"),
+        (None, "[Tao]: Map\n\n[anon]: Scale"),
+    ],
+)
+def test_author_metrics_and_paragraphs(platform, expected):
+    thread = [
+        Comment(source_type=platform, text="Map", author="Tao", score=17, replies=5),
+        Comment(source_type=platform, text="Scale"),
     ]
+    assert render_comments(iter(thread)) == expected
 
-    assert render_comments(comments, SourceType.HACKERNEWS) == (
-        "[alice]: First HN comment\n\n[bob]: Second HN comment"
+
+@pytest.mark.parametrize("primary", [None, SourceType.HACKERNEWS, SourceType.RSS])
+def test_attribution_changes_only_when_a_new_thread_starts(primary):
+    comments = [
+        Comment(source_type="hackernews", text="North"),
+        Comment(source_type="reddit", text="East", score=-2),
+        Comment(source_type="reddit", text="South"),
+        Comment(source_type="hackernews", text="West"),
+    ]
+    expected = (
+        "[anon]: North\n\n--- From reddit ---\n[anon (-2 pts)]: East"
+        "\n\n[anon (0 pts)]: South\n\n--- From hackernews ---\n[anon]: West"
+    )
+    if primary == SourceType.RSS:
+        expected = "--- From hackernews ---\n" + expected
+    assert render_comments(comments, primary) == expected
+    assert render_visible_content("Compass", comments, primary) == (
+        "Compass\n\n--- Top Comments ---\n\n" + expected
     )
 
 
-def test_render_comments_preserves_reddit_style_and_score() -> None:
-    comments = [
-        Comment(
-            text="First Reddit comment",
-            author="alice",
-            score=10,
-            source_type=SourceType.REDDIT,
-        ),
-        Comment(
-            text="Second Reddit comment",
-            author="bob",
-            score=None,
-            source_type=SourceType.REDDIT,
-        ),
-    ]
-
-    assert render_comments(comments, SourceType.REDDIT) == (
-        "[alice (10 pts)]: First Reddit comment\n\n[bob (0 pts)]: Second Reddit comment"
-    )
-
-
-def test_render_comments_preserves_twitter_style_counts_and_line_spacing() -> None:
-    comments = [
-        Comment(
-            text="First reply",
-            author="@alice",
-            score=20,
-            replies=1,
-            source_type=SourceType.TWITTER,
-        ),
-        Comment(
-            text="Second reply",
-            author="bob",
-            score=None,
-            replies=None,
-            source_type=SourceType.TWITTER,
-        ),
-    ]
-
-    assert render_comments(comments, SourceType.TWITTER) == (
-        "[@alice | ❤️ 20 | 💬 1] First reply\n"
-        "[@bob | ❤️ 0 | 💬 0] Second reply"
-    )
-
-
-def test_render_comments_empty_list_returns_empty_text() -> None:
+@pytest.mark.parametrize("body", [None, "", "  ", "  Latitude\n"])
+def test_optional_body_and_empty_thread(body):
+    cleaned = (body or "").strip()
     assert render_comments([]) == ""
-
-
-def test_render_comments_labels_comments_merged_from_another_source() -> None:
-    comments = [
-        Comment(
-            text="native comment",
-            author="reader",
-            source_type=SourceType.HACKERNEWS,
-        ),
-        Comment(
-            text="duplicate comment",
-            author="alice",
-            score=10,
-            source_type=SourceType.REDDIT,
-        ),
-    ]
-
-    assert render_comments(comments, SourceType.HACKERNEWS) == (
-        "[reader]: native comment\n\n"
-        "--- From reddit ---\n"
-        "[alice (10 pts)]: duplicate comment"
+    assert render_visible_content(body, []) == cleaned
+    expected = "--- Top Comments ---\n\n--- From reddit ---\n[anon (0 pts)]: Drift"
+    thread = [Comment(text="Drift", source_type="reddit")]
+    assert render_visible_content(body, thread, SourceType.RSS) == (
+        (cleaned + "\n\n" if cleaned else "") + expected
     )
 
 
-def test_render_comments_labels_comment_only_duplicate_and_source_transitions() -> None:
-    reddit_comment = Comment(
-        text="useful comment",
-        author="alice",
-        score=10,
-        source_type=SourceType.REDDIT,
-    )
-    assert render_comments([reddit_comment], SourceType.RSS) == (
-        "--- From reddit ---\n[alice (10 pts)]: useful comment"
-    )
-
-    comments = [
-        Comment(text="hn", author="a", source_type=SourceType.HACKERNEWS),
-        Comment(text="reddit", author="b", score=1, source_type=SourceType.REDDIT),
-        Comment(text="hn again", author="c", source_type=SourceType.HACKERNEWS),
-    ]
-    assert render_comments(comments, SourceType.HACKERNEWS) == (
-        "[a]: hn\n\n"
-        "--- From reddit ---\n[b (1 pts)]: reddit\n\n"
-        "--- From hackernews ---\n[c]: hn again"
-    )
-
-
-def test_render_comments_without_item_source_uses_first_source_as_native() -> None:
-    comments = [
-        Comment(text="hn", author="a", source_type=SourceType.HACKERNEWS),
-        Comment(text="reddit", author="b", score=1, source_type=SourceType.REDDIT),
-    ]
-
-    assert render_comments(comments) == (
-        "[a]: hn\n\n--- From reddit ---\n[b (1 pts)]: reddit"
-    )
-
-
-def test_render_visible_content_joins_body_and_comments_with_canonical_heading() -> None:
-    comments = [
-        Comment(text="First reply", author="alice", source_type=SourceType.HACKERNEWS),
-        Comment(text="Second reply", author="bob", source_type=SourceType.HACKERNEWS),
-    ]
-
-    assert render_visible_content("Story body", comments, SourceType.HACKERNEWS) == (
-        "Story body\n\n--- Top Comments ---\n\n"
-        "[alice]: First reply\n\n[bob]: Second reply"
-    )
-
-
-def test_render_visible_content_handles_missing_body_or_comments() -> None:
-    comment = Comment(
-        text="Comment only",
-        author="alice",
-        score=10,
-        source_type=SourceType.REDDIT,
-    )
-
-    assert render_visible_content(None, [comment], SourceType.REDDIT) == (
-        "--- Top Comments ---\n\n[alice (10 pts)]: Comment only"
-    )
-    assert render_visible_content("  Body only  ", [], SourceType.REDDIT) == "Body only"
-    assert "--- Top Comments ---" not in render_visible_content(
-        "  Body only  ", [], SourceType.REDDIT
-    )
-    assert render_visible_content(None, [], None) == ""
-
-
-def test_render_visible_content_keeps_merged_source_headers() -> None:
-    comment = Comment(
-        text="Duplicate discussion",
-        author="alice",
-        source_type=SourceType.HACKERNEWS,
-    )
-
-    assert render_visible_content("RSS body", [comment], SourceType.RSS) == (
-        "RSS body\n\n--- Top Comments ---\n\n"
-        "--- From hackernews ---\n[alice]: Duplicate discussion"
-    )
+def test_changing_popularity_preserves_identity():
+    reply = Comment(text="High tide", author="Lin", source_type="reddit")
+    updated = reply.model_copy(update={"score": 8, "replies": 12})
+    assert comment_identity(reply) == (SourceType.REDDIT, "Lin", "High tide")
+    assert comment_identity(updated) == comment_identity(reply)

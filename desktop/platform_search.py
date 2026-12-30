@@ -18,7 +18,6 @@ SITES = {
     "zhihu": ("知乎", "https://www.zhihu.com/search?type=content&q={}", "zhihu.com"),
     "bilibili": ("B 站", "https://search.bilibili.com/all?keyword={}", "bilibili.com"),
     "douyin": ("抖音", "https://www.douyin.com/search/{}?type=video", "douyin.com"),
-    "xiaohongshu": ("小红书", "https://www.xiaohongshu.com/search_result?keyword={}", "xiaohongshu.com"),
 }
 SCRIPT = Path(__file__).parent / "ui" / "search-page.js"
 

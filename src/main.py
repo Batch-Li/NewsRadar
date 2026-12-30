@@ -1,4 +1,4 @@
-"""CLI entry point for NewsRadar."""
+"""Command-line entry point for a single NewsRadar briefing."""
 
 import argparse
 import asyncio
@@ -8,116 +8,107 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from rich.console import Console
-from rich.markup import escape
 
 from . import __version__
 from .cli.arguments import add_data_dir_arguments, add_log_level_argument
 from .cli.icons import get_icons
 from .cli.logging import configure_logging
-from .models import AIProvider, configured_models
+from .models import AIProvider, Config, configured_models
 from .orchestrator import NewsRadarOrchestrator
 from .processing.collection_window import collection_hours
 from .storage.manager import ConfigError, StorageManager
 
+console = Console()
 
-console = Console(stderr=True)
 
-
-def print_banner():
-    """Print the application banner."""
-    banner = "[bold blue]NewsRadar[/bold blue] · Personal news and social briefings"
-    console.print(banner)
+def print_banner() -> None:
+    console.print("NewsRadar · Personal news and social briefings", style="bold cyan")
 
 
 def _hours_argument(value: str) -> int:
-    """Parse the CLI override. Positivity is checked later, once, with the config value."""
     try:
-        return int(value)
+        hours = int(value)
     except ValueError as exc:
         raise argparse.ArgumentTypeError(f"invalid int value: {value!r}") from exc
+    try:
+        return collection_hours(hours)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
-def main():
-    """Main CLI entry point."""
-    parser = argparse.ArgumentParser(description="NewsRadar - AI-Driven Information Aggregation System")
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Collect news, generate a briefing and deliver it to configured channels."
+    )
     parser.add_argument("--version", action="version", version=f"NewsRadar {__version__}")
-    parser.add_argument("--hours", type=_hours_argument, help="Force fetch from last N hours")
-    parser.add_argument("--export-pages", action="store_true",
-                        help="Also export a local Jekyll post to docs/_posts")
+    parser.add_argument("--hours", type=_hours_argument, help="Override the collection window in hours")
+    parser.add_argument(
+        "--export-pages", action="store_true",
+        help="Write an additional Jekyll copy under docs/_posts",
+    )
     add_data_dir_arguments(parser)
     add_log_level_argument(parser)
-    args = parser.parse_args()
+    return parser
 
-    configure_logging(console, level=args.log_level)
-    print_banner()
-    icons = get_icons()
 
+def _missing_config(target: Path, options: argparse.Namespace) -> None:
+    console.print(f"{get_icons()['error']} Configuration file not found!", style="bold red")
+    console.print(f"Expected config: {target}", markup=False)
+    for root in (Path(options.data_dir), Path("data")):
+        template = root / "config.example.json"
+        if template.is_file():
+            console.print("To create a configuration, run the following and edit the copy.")
+            if target.parent != Path("."):
+                console.print("  " + shlex.join(["mkdir", "-p", str(target.parent)]), markup=False)
+            console.print("  " + shlex.join(["cp", str(template), str(target)]), markup=False)
+            break
+    if options.config is None and options.data_dir == "data":
+        console.print("For interactive setup, run uv run newsradar-wizard.")
+
+
+def _settings(storage: StorageManager, options: argparse.Namespace) -> Config:
     try:
-        # Load environment variables from .env file
+        return storage.load_config()
+    except FileNotFoundError:
+        _missing_config(Path(storage.config_path), options)
+    except ConfigError as error:
+        console.print(
+            f"{get_icons()['error']} Error loading configuration: {error}",
+            style="red", markup=False,
+        )
+    raise SystemExit(1)
+
+
+def main() -> None:
+    parser = _parser()
+    options = parser.parse_args(sys.argv[1:])
+    icons = get_icons()
+    try:
+        configure_logging(console, level=options.log_level)
         load_dotenv()
-
-        data_dir = Path(args.data_dir)
-
-        # Initialize storage manager
-        storage = StorageManager(data_dir=str(data_dir), config_path=args.config)
-
-        # Load configuration
+        print_banner()
+        storage = StorageManager(data_dir=options.data_dir, config_path=options.config)
+        config = _settings(storage, options)
         try:
-            config = storage.load_config()
-        except FileNotFoundError:
-            console.print(
-                f"[bold red]{icons['error']} Configuration file not found![/bold red]\n"
-            )
-            console.print(f"Expected config: [cyan]{escape(str(storage.config_path))}[/cyan]\n")
-
-            example_path = data_dir / "config.example.json"
-            if not example_path.exists():
-                example_path = Path("data/config.example.json")
-            if example_path.exists():
-                target_parent = storage.config_path.parent
-                if target_parent != Path("."):
-                    console.print(
-                        f"Create the destination directory:\n"
-                        f"  [cyan]mkdir -p {escape(shlex.quote(str(target_parent)))}[/cyan]\n"
-                    )
-                console.print(
-                    f"Copy the example config and edit it:\n"
-                    f"  [cyan]cp {escape(shlex.quote(str(example_path)))} "
-                    f"{escape(shlex.quote(str(storage.config_path)))}[/cyan]\n"
-                )
-            if args.config is None and data_dir == Path("data"):
-                console.print(
-                    "Or run [bold cyan]uv run newsradar-wizard[/bold cyan] to launch the interactive setup wizard.\n"
-                )
-            sys.exit(1)
-        except (ConfigError, OSError, UnicodeError) as e:
-            console.print(
-                f"{icons['error']} Error loading configuration: {e}", style="bold red", markup=False
-            )
-            sys.exit(1)
+            hours = collection_hours(config.collection.time_window_hours, options.hours)
+        except ValueError as error:
+            parser.error(str(error))
 
         icons = get_icons(config.display.icon_style)
-        if any(m.provider == AIProvider.OPENAI_CHATGPT for m in configured_models(config.ai)):
+        if AIProvider.OPENAI_CHATGPT in {model.provider for model in configured_models(config.ai)}:
             from .ai.chatgpt_auth import MANAGE_USAGE_URL
-            console.print(f"Using ChatGPT plan. Manage usage: {MANAGE_USAGE_URL}")
 
-        # Config value and CLI override meet here. The orchestrator receives the int.
-        try:
-            window = collection_hours(config.collection.time_window_hours, args.hours)
-        except ValueError as exc:
-            console.print(f"{icons['error']} {exc}", style="bold red", markup=False)
-            sys.exit(2)
-
-        orchestrator = NewsRadarOrchestrator(config, storage, console=console)
-        asyncio.run(orchestrator.run(force_hours=window, export_pages=args.export_pages))
-
+            console.print(f"Using ChatGPT plan. Manage usage: {MANAGE_USAGE_URL}", markup=False)
+        job = NewsRadarOrchestrator(config, storage, console=console)
+        asyncio.run(job.run(force_hours=hours, export_pages=options.export_pages))
     except KeyboardInterrupt:
-        console.print(f"\n[yellow]{icons['warning']} Interrupted by user[/yellow]")
-        sys.exit(0)
-    except Exception as e:
-        console.print(f"\n{icons['error']} Fatal error: {e}", style="bold red", markup=False)
-        console.print_exception()
-        sys.exit(1)
+        console.print(f"{icons['warning']} Interrupted by user", style="yellow")
+        raise SystemExit(0) from None
+    except Exception as error:
+        console.print(f"{icons['error']} Fatal error: {error}", style="bold red", markup=False)
+        if options.log_level == "DEBUG":
+            console.print_exception(show_locals=False)
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

@@ -63,8 +63,7 @@ def windows_installer(tmp: Path, app: Path, target: Path) -> Path:
     compiler = shutil.which("ISCC.exe") or Path(os.environ["ProgramFiles(x86)"]) / "Inno Setup 6/ISCC.exe"
     with Image.open(ROOT / "desktop/icon.png") as icon:
         icon.save(stage / "icon.ico", format="ICO", sizes=[(i, i) for i in (16, 32, 48, 64, 128, 256)])
-    for notice in (ROOT / "COPYRIGHT.md", ROOT / "third_party/licenses/Horizon-MIT.txt"):
-        shutil.copyfile(notice, stage / notice.name)
+    shutil.copyfile(ROOT / "COPYRIGHT.md", stage / "COPYRIGHT.md")
     subprocess.run([compiler, "/Qp", f"/O{target}", f"/DVersion={VERSION}", f"/DInputDir={stage}",
                     ROOT / "desktop/windows.iss"], check=True)
     installer = target / "NewsRadar-Windows-x64-Setup.exe"
@@ -87,8 +86,7 @@ def mac_installer(tmp: Path, app: Path, target: Path, arch: str) -> Path:
     stage.mkdir()
     shutil.move(app, stage / app.name)
     (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
-    for notice in (ROOT / "COPYRIGHT.md", ROOT / "third_party/licenses/Horizon-MIT.txt"):
-        shutil.copyfile(notice, stage / notice.name)
+    shutil.copyfile(ROOT / "COPYRIGHT.md", stage / "COPYRIGHT.md")
     dmg = target / f"NewsRadar-{arch}.dmg"
     subprocess.run(["hdiutil", "create", "-volname", "NewsRadar", "-srcfolder", stage,
                     "-fs", "HFS+", "-format", "UDZO", tmp / dmg.name], check=True)

@@ -1,22 +1,31 @@
 import pytest
 from pydantic import ValidationError
 
-from src.models import AIConfig
+from src.models import AIConfig, AIModelList, Config
 
 
-@pytest.mark.parametrize("languages", [["en", "en"], ["en-US", "EN_us"], ["zh", "ZH"]])
-def test_duplicate_output_languages_are_rejected(languages):
+@pytest.fixture(params=["single", "catalog"])
+def configure(request):
+    model = {"provider": "ollama", "model": "test", "api_key_env": ""}
+    options = model if request.param == "single" else {"models": [model]}
+    return lambda codes: Config(ai={**options, "languages": codes}, sources={}).ai
+
+
+@pytest.mark.parametrize("codes", [["fr", "FR"], ["pt-BR", "en", "pt-br"], ["zh", "zh"]])
+def test_duplicate_destinations_are_case_insensitive(configure, codes):
+    with pytest.raises(ValidationError, match="unique"):
+        configure(codes)
+
+
+@pytest.mark.parametrize("codes", [[], ["zh-Hant", "pt-BR", "en"]])
+def test_language_preference_reaches_each_client_in_order(configure, codes):
+    ai = configure(codes)
+    clients = ai.client_configs() if isinstance(ai, AIModelList) else [ai]
+    assert ai.languages == codes
+    assert clients and all(isinstance(c, AIConfig) and c.languages == codes for c in clients)
+
+
+@pytest.mark.parametrize("invalid", ["../fr", "", " en ", "fr/de", "2026"])
+def test_non_language_identifiers_are_rejected(configure, invalid):
     with pytest.raises(ValidationError):
-        AIConfig(provider="openai", model="synthetic-model", api_key_env="TEST_KEY", languages=languages)
-
-
-def test_distinct_language_order_is_preserved():
-    config = AIConfig(
-        provider="openai", model="synthetic-model", api_key_env="TEST_KEY", languages=["zh", "en-US"],
-    )
-    assert config.languages == ["zh", "en-US"]
-
-
-def test_empty_language_list_can_disable_output():
-    config = AIConfig(provider="openai", model="synthetic-model", api_key_env="TEST_KEY", languages=[])
-    assert config.languages == []
+        configure([invalid])

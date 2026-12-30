@@ -1,89 +1,114 @@
-"""Right-to-left layout of published digests."""
+"""Directionality at Unicode paragraph, static page and digest delivery boundaries."""
+
 import asyncio
-from collections import defaultdict
-from pathlib import Path
+from io import StringIO
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from rich.console import Console
 
-from src.ai.localization import isolate, isolate_ltr, is_rtl
+from src.ai.localization import is_rtl, isolate, isolate_ltr
+from src.cli.icons import get_icons
 from src.models import Config
-from src.processing import ProfileRegistry
-from src.services.pages import save_pages_post
-from src.services.publisher import DigestPublisher
+from src.services import pages, publisher
 from src.storage.manager import StorageManager
 
-PROFILES = Path(__file__).resolve().parents[1] / "profiles"
+LRI = "\u2066"
+RLI = "\u2067"
+FSI = "\u2068"
+PDI = "\u2069"
+DAY = "2026-07-01"
 
 
-@pytest.mark.parametrize("language,expected", [
-    ("ar", True), ("ar-SA", True), ("ar_EG", True), ("fa", True), ("he", True), ("ur", True),
-    ("en", False), ("zh", False), ("ru", False), ("fr", False), ("arc", False),
+@pytest.mark.parametrize("code, expected", [
+    ("ar", True), ("AR_eg", True), ("he-IL", True), ("fa", True), ("ur-PK", True),
+    ("en", False), ("ru", False), ("zh-Hant", False), ("", False), ("article", False),
 ])
-def test_is_rtl(language, expected) -> None:
-    assert is_rtl(language) is expected
+def test_language_recognition_uses_the_primary_subtag(code, expected):
+    assert is_rtl(code) is expected
 
 
-def _post_body(tmp_path, monkeypatch, language: str) -> str:
-    monkeypatch.chdir(tmp_path)  # posts are written under docs/_posts
-    post = save_pages_post("# Title\n\n## عنوان\n\n- بند", "2026-12-24", language)
-    return post.read_text(encoding="utf-8").partition("\n---\n\n")[2]
-
-
-def test_pages_post_is_wrapped_in_a_right_to_left_markdown_block(tmp_path, monkeypatch) -> None:
-    body = _post_body(tmp_path, monkeypatch, "ar")
-
-    assert body.startswith('<div dir="rtl" lang="ar" markdown="1">\n\n{% raw %}\n## عنوان')
-    assert body.endswith("{% endraw %}\n\n</div>\n")
-
-
-def test_pages_post_quotes_the_language_for_yaml(tmp_path, monkeypatch) -> None:
+@pytest.fixture
+def post(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    post = save_pages_post("# Nyheter\n\nTekst", "2026-12-24", "no")
 
-    assert 'lang: "no"\n' in post.read_text(encoding="utf-8")
+    def write(language):
+        path = pages.save_pages_post("# Daily\n\nتقرير\n\n## Weather", DAY, language)
+        assert path.name == f"{DAY}-summary-{language}.md"
+        _, front_matter, markdown = path.read_text(encoding="utf-8").split("---", 2)
+        assert f'lang: "{language}"' in front_matter.splitlines()
+        return markdown.strip()
 
-
-@pytest.mark.parametrize("language", ["en", "zh", "ru", "fr"])
-def test_left_to_right_pages_post_is_unchanged(tmp_path, monkeypatch, language) -> None:
-    assert _post_body(tmp_path, monkeypatch, language) == "{% raw %}\n## عنوان\n\n- بند\n{% endraw %}\n"
-
-
-def test_publisher_tells_email_the_digest_language(tmp_path, monkeypatch) -> None:
-    monkeypatch.chdir(tmp_path)
-    sent = []
-
-    class Email:
-        def send_daily_summary(self, summary, subject, subscribers, language="en"):
-            sent.append(language)
-
-    config = Config.model_validate({
-        "ai": {"provider": "openai", "model": "m", "api_key_env": "UNUSED", "languages": ["ar", "en"]},
-        "sources": {},
-    })
-    publisher = DigestPublisher(config, StorageManager(str(tmp_path / "data")),
-                                ProfileRegistry.load(PROFILES, "tech-news"), Console(), defaultdict(str))
-    publisher.email = Email()
-
-    asyncio.run(publisher.publish([], total_fetched=0, date="2026-12-24"))
-
-    assert sent == ["ar", "en"]
+    return write
 
 
-def test_each_left_to_right_paragraph_is_isolated_on_its_own() -> None:
-    text = "One.\n\nمرحبا\n\nTwo?"
-
-    assert isolate_ltr(text, "ar") == "\u2066One.\u2069\n\nمرحبا\n\n\u2066Two?\u2069"
-    assert isolate_ltr(text, "en") == text
-    assert isolate_ltr("", "ar") == ""
-
-
-def test_a_tag_takes_its_direction_from_its_first_letter() -> None:
-    assert isolate("`#وسم`", "ar") == "\u2068`#وسم`\u2069"
-    assert isolate("`#AI`", "en") == "`#AI`"
+@pytest.mark.parametrize("language", ["ar", "he-IL", "fa", "ur"])
+def test_rtl_post_preserves_markdown_processing_inside_direction_block(post, language):
+    content = post(language)
+    opening, body = content.split("\n", 1)
+    assert opening.startswith("<div ") and 'markdown="1"' in opening
+    assert 'dir="rtl"' in opening and f'lang="{language}"' in opening
+    assert "{% raw %}\nتقرير\n\n## Weather\n{% endraw %}" in body
+    assert body.endswith("</div>")
 
 
-def test_isolation_survives_loose_blank_lines_and_stray_marks() -> None:
-    assert isolate_ltr("One.\n \n\nTwo?", "ar") == "\u2066One.\u2069\n \n\n\u2066Two?\u2069"
-    assert isolate_ltr("a\u2069b", "ar") == "\u2066ab\u2069"
-    assert isolate("`#\u2069x`", "ar") == "\u2068`#x`\u2069"
+@pytest.mark.parametrize("language", ["en", "zh", "no", "on"])
+def test_ltr_post_quotes_yaml_language_and_needs_no_html_wrapper(post, language):
+    assert post(language) == "{% raw %}\nتقرير\n\n## Weather\n{% endraw %}"
+
+
+def test_each_paragraph_can_choose_its_own_direction():
+    paragraph = "Build 7\nSee Appendix"
+    original = f"{paragraph}\n\nالتقرير\n\n更新日志"
+    expected = f"{LRI}{paragraph}{PDI}\n\nالتقرير\n\n{LRI}更新日志{PDI}"
+    assert isolate_ltr(original, "ar") == expected
+    assert isolate_ltr(original, "en") == original
+    assert isolate(original, "he") == FSI + original + PDI
+    assert isolate(original, "en") == original
+
+
+@pytest.mark.parametrize("tag, latin", [
+    ("#2026-issue", True), ("[4] #بحث", False), ("#1שלום", False),
+    ("**API**", True), ("#中文", True), ("#123", True),
+])
+def test_tag_direction_ignores_initial_punctuation_and_digits(tag, latin):
+    assert isolate_ltr(tag, "ar") == (LRI + tag + PDI if latin else tag)
+
+
+@pytest.mark.parametrize("text", ["#API-تحديث", "#تحديث-API"])
+def test_mixed_script_tags_defer_to_the_first_strong_character(text):
+    assert isolate(text, "ar") == FSI + text + PDI
+
+
+def test_mismatched_marks_cannot_span_paragraphs():
+    raw = f"{RLI}North{PDI}\n \t\nדרום\n\n\nEast{PDI}"
+    clean = f"{LRI}North{PDI}\n \t\nדרום\n\n\n{LRI}East{PDI}"
+    assert isolate_ltr(raw, "he") == clean
+    assert isolate_ltr(clean, "he") == clean
+    assert isolate(raw, "he") == f"{FSI}North\n \t\nדרום\n\n\nEast{PDI}"
+
+
+def test_publisher_preserves_language_per_email_when_switching_direction(monkeypatch):
+    settings = Config(
+        ai={"provider": "openai", "model": "offline", "api_key_env": "TEST_ONLY_AI",
+            "languages": ["ar", "en"]},
+        sources={},
+        email={"enabled": True, "smtp_server": "relay.example.org",
+               "imap_server": "inbox.example.org", "email_address": "news@example.org",
+               "password_env": "TEST_ONLY_MAIL"},
+    )
+    storage = Mock(spec=StorageManager)
+    storage.load_subscribers.return_value = ["reader@example.org"]
+    profiles = SimpleNamespace(names={}, digest_order=lambda cfg: [])
+    factory = Mock()
+    monkeypatch.setattr(publisher, "EmailManager", factory)
+    send = factory.return_value.send_daily_summary
+    send.return_value = 1
+    service = publisher.DigestPublisher(
+        settings, storage, profiles, Console(file=StringIO()), get_icons("ascii"),
+    )
+    editions = asyncio.run(service.publish([], total_fetched=0, date=DAY))
+    assert [edition.language for edition in editions] == ["ar", "en"]
+    assert [sent.kwargs["language"] for sent in send.call_args_list] == ["ar", "en"]
+    assert all(edition.deliveries["Email"].sent == 1 for edition in editions)

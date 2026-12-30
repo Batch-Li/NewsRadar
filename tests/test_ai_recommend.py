@@ -1,61 +1,50 @@
-import asyncio
+"""Treat recommendations as untrusted structured model output."""
+
 import json
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.models import AIConfig, AIProvider
+from src.models import AIConfig
 from src.setup import ai_recommend
 
 
-class _FakeClient:
-    def __init__(self, response: str):
-        self.response = response
+@pytest.fixture
+def recommend(monkeypatch):
+    config = AIConfig(provider="ollama", model="dry-run", api_key_env="")
+    complete = AsyncMock()
+    factory = Mock(return_value=Mock(complete=complete))
+    monkeypatch.setattr(ai_recommend, "create_ai_client", factory)
 
-    async def complete(self, **kwargs) -> str:
-        return self.response
+    def run(response):
+        complete.return_value = response
+        existing = [{"type": "rss", "description": "Tide tables", "config": {}}]
+        result = ai_recommend.get_ai_recommendations_sync(config, "ocean currents", existing)
+        factory.assert_called_once_with(config)
+        complete.assert_awaited_once()
+        prompt = complete.await_args.kwargs["user"]
+        assert "ocean currents" in prompt and "Tide tables" in prompt
+        return result
 
-
-def _recommend(monkeypatch, response: str):
-    monkeypatch.setattr(
-        ai_recommend, "create_ai_client", lambda _config: _FakeClient(response)
-    )
-    config = AIConfig(provider=AIProvider.OLLAMA, model="llama3.1", api_key_env="")
-    return asyncio.run(ai_recommend.get_ai_recommendations(config, "AI tools", []))
+    return run
 
 
 @pytest.mark.parametrize(
-    "response",
-    [
-        "[]",
-        '{"sources": "not a list"}',
-        '{"sources": [null, 7]}',
-    ],
+    "answer",
+    ["not json", "null", "[]", "{}", '{"sources":"rss"}', '{"sources":[null, {}, 3, []]}'],
 )
-def test_malformed_ai_recommendations_are_ignored(monkeypatch, response):
-    assert _recommend(monkeypatch, response) == []
+def test_invalid_recommendations_leave_manual_selection_available(recommend, answer):
+    assert recommend(answer) == []
 
 
-def test_valid_recommendations_survive_malformed_entries(monkeypatch):
-    valid = {
-        "type": "rss",
-        "description": "AI research",
-        "config": {"name": "Example", "url": "https://example.com/feed"},
-    }
-    trending = {"type": "github_trending", "config": {"since": "weekly", "language": "python"}}
-    response = json.dumps(
-        {
-            "sources": [
-                valid,
-                trending,
-                {"type": "unknown", "description": "bad", "config": {}},
-                {"type": [], "description": "bad", "config": {}},
-                {"type": "rss", "description": "bad", "config": []},
-                {"type": "rss", "description": None, "config": {}},
-            ]
-        }
-    )
-
-    assert _recommend(monkeypatch, response) == [
-        {**valid, "origin": "ai"},
-        {**trending, "origin": "ai"},
-    ]
+def test_valid_candidates_retain_order_and_are_marked_as_generated(recommend):
+    feed = {"type": "rss", "config": {"name": "Tides", "url": "https://ocean.example/rss"}}
+    project = {"type": "github_repo", "config": {"owner": "coast", "repo": "atlas"}}
+    answer = {"sources": [
+        None,
+        feed,
+        {"type": "telegram", "config": "not a mapping"},
+        {"type": "unknown", "config": {}},
+        project,
+    ]}
+    assert recommend(json.dumps(answer)) == [{**entry, "origin": "ai"} for entry in (feed, project)]

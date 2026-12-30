@@ -21,15 +21,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
-import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /** Android counterpart to src/scrapers/china_trends.py. No session cookies or model credentials. */
 final class PublicCharts {
     private static final String SNAPSHOTS = "https://okdata.online/data/trends/latest.json";
-    private static final String XHS_LATEST = "https://solarhell.github.io/hot-search-crawler/latest.json";
-    private static final String XHS_HOURLY = "https://raw.githubusercontent.com/solarhell/hot-search-crawler/main/data/latest-hourly.json";
     private static final ZoneOffset BEIJING = ZoneOffset.ofHours(8);
     private static final DateTimeFormatter FORMAT = DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ssXXX", Locale.ROOT);
     private static final String[][] SITES = {
@@ -37,7 +34,8 @@ final class PublicCharts {
         {"zhihu","https://api.zhihu.com/topstory/hot-list?limit=50&reverse_order=0","https://www.zhihu.com/","https://www.zhihu.com/search?type=content&q="},
         {"bilibili","https://api.bilibili.com/x/web-interface/ranking/v2?rid=0&type=all","https://www.bilibili.com/","https://search.bilibili.com/all?keyword="},
         {"douyin","https://www.douyin.com/aweme/v1/web/hot/search/list/?device_platform=webapp&aid=6383","https://www.douyin.com/","https://www.douyin.com/search/"},
-        {"xiaohongshu",XHS_LATEST,null,"https://www.xiaohongshu.com/search_result?keyword="},
+        {"baidu","https://top.baidu.com/api/board?platform=pc&tab=realtime","https://top.baidu.com/board?tab=realtime","https://www.baidu.com/s?wd="},
+        {"toutiao","https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc","https://www.toutiao.com/",null},
         {"twitter","https://trends24.in/",null,"https://x.com/search?q="},
         {"reddit","https://www.reddit.com/r/popular/.rss",null,"https://www.reddit.com/search/?q="},
         {"github","https://github.com/trending",null,null},
@@ -75,25 +73,12 @@ final class PublicCharts {
         ExecutorService pool=Executors.newFixedThreadPool(SITES.length+1);
         Map<String,Future<JSONObject>> jobs=new LinkedHashMap<>();
         JSONArray boards=new JSONArray();
-        // Start the shared fallback early when Xiaohongshu may need both chart feeds.
-        boolean preload=names.contains("xiaohongshu");
-        FutureTask<JSONArray> snapshot=new FutureTask<>(()->
-                new JSONObject(network.chart(SNAPSHOTS,null)).getJSONArray("boards"));
         try {
-            if (preload) pool.execute(snapshot);
-            for (String[] site:SITES) if (site[1]!=null && names.contains(site[0])) {
+            for (String[] site:SITES) if (names.contains(site[0])) {
                 jobs.put(site[0],pool.submit(()->{
-                    if (site[0].equals("xiaohongshu")) return xiaohongshu(network);
                     if (site[2]==null) return overseas(site[0],network.get(site[1]));
                     JSONObject json=new JSONObject(network.chart(site[1],site[2]));
-                    JSONArray rows=switch (site[0]) {
-                        case "weibo" -> json.optInt("ok")==1 ? json.getJSONObject("data").getJSONArray("realtime") : null;
-                        case "zhihu" -> json.getJSONArray("data");
-                        case "bilibili" -> json.optInt("code",-1)==0 ? json.getJSONObject("data").getJSONArray("list") : null;
-                        case "douyin" -> json.optInt("status_code",-1)==0 ? json.getJSONObject("data").getJSONArray("word_list") : null;
-                        default -> null;
-                    };
-                    return parse(site,rows,OffsetDateTime.now(BEIJING),false);
+                    return domestic(site[0],json,OffsetDateTime.now(BEIJING));
                 }));
             }
             long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
@@ -108,10 +93,14 @@ final class PublicCharts {
                     // The reader can still use a recent published chart for this source.
                 }
             }
+            names.retainAll(jobs.keySet());
             names.remove("github");
             names.remove("hackernews");
+            names.remove("baidu");
+            names.remove("toutiao");
             if (!names.isEmpty()) {
-                if (!preload) pool.execute(snapshot);
+                Future<JSONArray> snapshot=pool.submit(()->
+                        new JSONObject(network.chart(SNAPSHOTS,null)).getJSONArray("boards"));
                 try {
                     JSONArray list=snapshot.get(Math.max(0,deadline-System.nanoTime()),TimeUnit.NANOSECONDS);
                     for (int i=0; i<list.length(); i++) {
@@ -126,7 +115,6 @@ final class PublicCharts {
                         if (!names.contains(key)) continue;
                         try {
                             OffsetDateTime stamp=OffsetDateTime.parse(board.getString("fetched_at")).withOffsetSameInstant(BEIJING);
-                            if (key.equals("xiaohongshu") && stamp.isBefore(OffsetDateTime.now(BEIJING).minusHours(24))) continue;
                             for (String[] site:SITES) if (site[0].equals(key)) {
                                 JSONObject parsed=parse(site,board.optJSONArray("items"),stamp,true);
                                 if (parsed!=null) boards.put(parsed);
@@ -146,35 +134,33 @@ final class PublicCharts {
         return new JSONObject().put("updated",FORMAT.format(OffsetDateTime.now(BEIJING))).put("boards",boards);
     }
 
-    private static JSONObject xiaohongshu(Network network) throws Exception {
-        JSONObject latest=null;
-        for (String url:new String[]{XHS_LATEST,XHS_HOURLY}) {
-            try {
-                JSONObject payload=new JSONObject(network.chart(url,null));
-                OffsetDateTime now=OffsetDateTime.now(BEIJING);
-                JSONObject board=xhsBoard(payload,now);
-                if (board==null) continue;
-                if (latest==null || board.getString("time").compareTo(latest.getString("time"))>0) latest=board;
-                if (!OffsetDateTime.parse(latest.getString("time")).isBefore(now.minusMinutes(30))) break;
-            } catch (java.io.IOException | ReaderStore.Notice | org.json.JSONException | java.time.DateTimeException ignored) {
-                // A failed feed can still have a recent hourly archive.
+    static JSONObject domestic(String name,JSONObject json,OffsetDateTime at) throws Exception {
+        JSONArray rows=switch (name) {
+            case "weibo" -> json.optInt("ok")==1 ? json.getJSONObject("data").getJSONArray("realtime") : null;
+            case "zhihu" -> json.getJSONArray("data");
+            case "bilibili" -> json.optInt("code",-1)==0 ? json.getJSONObject("data").getJSONArray("list") : null;
+            case "douyin" -> json.optInt("status_code",-1)==0 ? json.getJSONObject("data").getJSONArray("word_list") : null;
+            case "baidu" -> {
+                JSONObject data=json.optJSONObject("data");
+                if (!Boolean.TRUE.equals(json.opt("success"))||data==null) yield null;
+                JSONArray cards=data.optJSONArray("cards");
+                JSONObject board=cards==null?null:cards.optJSONObject(0);
+                if (board==null||!"realtime".equals(board.optString("typeName","realtime"))) yield null;
+                yield board.optJSONArray("content");
             }
-        }
-        return latest;
+            case "toutiao" -> "success".equals(json.opt("status")) ? json.optJSONArray("data") : null;
+            default -> null;
+        };
+        for (String[] site:SITES) if (site[0].equals(name)) return parse(site,rows,at,false);
+        return null;
     }
 
-    static JSONObject xhsBoard(JSONObject payload,OffsetDateTime now) throws Exception {
-        JSONArray boards=payload.optJSONArray("boards");
-        if (boards==null) return null;
-        for (int i=0; i<boards.length(); i++) {
-            JSONObject board=boards.optJSONObject(i);
-            if (board==null || !"xiaohongshu".equals(board.optString("platform")) || !Boolean.TRUE.equals(board.opt("ok"))) continue;
-            OffsetDateTime at=OffsetDateTime.parse(board.getString("fetched_at")).withOffsetSameInstant(BEIJING);
-            if (at.isBefore(now.minusHours(2)) || at.isAfter(now.plusMinutes(5))) return null;
-            for (String[] site:SITES) if (site[0].equals("xiaohongshu"))
-                return parse(site,board.optJSONArray("items"),at,false);
-        }
-        return null;
+    private static String toutiaoUrl(JSONObject row) {
+        String url=row.optString("Url","").split("[?#]",2)[0];
+        if (url.matches("https://www\\.toutiao\\.com/(?:trending|article)/[0-9]{1,20}/?"))
+            return url.endsWith("/")?url:url+"/";
+        String id=row.optString("ClusterIdStr","");
+        return id.matches("[0-9]{1,20}")?"https://www.toutiao.com/trending/"+id+"/":null;
     }
 
     // Parse data only. Never load third-party markup or scripts into the app WebView.
@@ -234,11 +220,6 @@ final class PublicCharts {
                 if (site[0].equals("twitter") || site[0].equals("reddit")) title=row.optString("en",title);
                 rank=row.optInt("rank",-1);
             } else switch (site[0]) {
-                case "xiaohongshu" -> {
-                    if (!(row.opt("title") instanceof String) || !(row.opt("rank") instanceof Integer)) continue;
-                    title=row.getString("title");
-                    rank=row.getInt("rank");
-                }
                 case "twitter" -> title=row.optString("title","");
                 case "github","reddit","hackernews" -> {
                     title=row.optString("title","");
@@ -272,11 +253,26 @@ final class PublicCharts {
                     String id=row.optString("sentence_id","");
                     if (id.matches("[0-9]+")) url="https://www.douyin.com/hot/"+id;
                 }
+                case "baidu" -> {
+                    if (!(row.opt("word") instanceof String)||!(row.opt("index") instanceof Integer)) continue;
+                    title=row.getString("word");
+                    rank=row.getInt("index")+1;
+                    if (rank>50) continue;
+                }
+                case "toutiao" -> {
+                    if (!(row.opt("Title") instanceof String)) continue;
+                    title=row.getString("Title");
+                    url=toutiaoUrl(row);
+                    if (url==null) continue;
+                }
                 default -> throw new IllegalArgumentException("Unknown platform");
             }
             title=title.replaceAll("\\s+"," ").trim();
             if (rank<1 || title.isEmpty() || title.equals("null") || title.length()>500) continue;
-            if (url==null) url=site[3]+URLEncoder.encode(title.replaceFirst("…$",""),"UTF-8").replace("+","%20");
+            if (url==null) {
+                String query=site[0].equals("baidu")?title:title.replaceFirst("…$","");
+                url=site[3]+URLEncoder.encode(query,"UTF-8").replace("+","%20");
+            }
             if (seen.add(url)) {
                 JSONObject entry=new JSONObject().put("title",title).put("url",url).put("rank",rank);
                 for (String field:new String[]{"desc","summary","description"}) {

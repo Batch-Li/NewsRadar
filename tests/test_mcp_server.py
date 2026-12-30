@@ -1,45 +1,39 @@
+"""Probe command dispatch without starting a transport."""
+
+import sys
+from unittest.mock import Mock
+
+import pytest
+
 from src.mcp import server
 
 
-def test_log_level_flag_is_forwarded_to_configure_logging(monkeypatch):
-    logging_calls = []
+@pytest.fixture
+def start(monkeypatch):
+    configure = Mock()
+    run = Mock()
+    monkeypatch.setattr(server, "configure_logging", configure)
+    monkeypatch.setattr(server.mcp, "run", run)
 
-    monkeypatch.setattr(
-        server,
-        "configure_logging",
-        lambda console, level=None: logging_calls.append(level),
-    )
-    monkeypatch.setattr(server.mcp, "run", lambda: None)
-    monkeypatch.setattr("sys.argv", ["newsradar-mcp", "--log-level", "debug"])
+    def invoke(*args):
+        monkeypatch.setattr(sys, "argv", ["newsradar-mcp", *args])
+        server.main()
+        return configure, run
 
-    server.main()
-
-    assert logging_calls == ["DEBUG"]
-
-
-def test_log_level_defaults_to_info(monkeypatch):
-    logging_calls = []
-
-    monkeypatch.setattr(
-        server,
-        "configure_logging",
-        lambda console, level=None: logging_calls.append(level),
-    )
-    monkeypatch.setattr(server.mcp, "run", lambda: None)
-    monkeypatch.setattr("sys.argv", ["newsradar-mcp"])
-
-    server.main()
-
-    assert logging_calls == ["INFO"]
+    return invoke
 
 
-def test_main_starts_the_mcp_server(monkeypatch):
-    run_calls = []
+@pytest.mark.parametrize("name", ["debug", "WARNING"])
+def test_log_level_flag_is_forwarded_to_configure_logging(start, name):
+    configure, _ = start("--log-level", name)
+    configure.assert_called_once_with(server.console, level=name.upper())
 
-    monkeypatch.setattr(server, "configure_logging", lambda console, level=None: None)
-    monkeypatch.setattr(server.mcp, "run", lambda: run_calls.append(True))
-    monkeypatch.setattr("sys.argv", ["newsradar-mcp"])
 
-    server.main()
+def test_log_level_defaults_to_info(start):
+    configure, _ = start()
+    configure.assert_called_once_with(server.console, level="INFO")
 
-    assert run_calls == [True]
+
+def test_main_starts_the_mcp_server(start):
+    _, launch = start()
+    launch.assert_called_once()

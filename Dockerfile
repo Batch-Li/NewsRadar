@@ -1,46 +1,33 @@
-# Use Python 3.11 slim image
-FROM python:3.11-slim
-
-# Set working directory
+FROM ghcr.io/astral-sh/uv:0.13.10 AS tools
+FROM python:3.11-slim AS python-base
 WORKDIR /app
+COPY --from=tools /uv /usr/local/bin/uv
+ENV UV_PYTHON_DOWNLOADS=never
 
-# Install uv for faster dependency management
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
+FROM python-base AS build
+COPY pyproject.toml uv.lock README.md COPYRIGHT.md ./
+COPY third_party/licenses/ third_party/licenses/
+COPY profiles/ profiles/
+COPY src/ src/
 
-# Copy project files
-COPY pyproject.toml uv.lock README.md ./
-COPY src ./src
-COPY third_party ./third_party
-COPY data ./data
-COPY profiles ./profiles
-COPY .env.example .env.example
-
-# Install optional extras from a comma-separated list, e.g. "trafilatura,openbb".
+# EXTRAS accepts either spaces or commas between optional dependency names.
 ARG EXTRAS=""
-RUN set -eu; \
+RUN set -ef; \
     set --; \
-    if [ -n "$EXTRAS" ]; then \
-        case "$EXTRAS" in ,*|*,|*,,*) echo "Invalid EXTRAS list: $EXTRAS" >&2; exit 2 ;; esac; \
-        old_ifs=$IFS; IFS=,; \
-        for extra in $EXTRAS; do \
-            case "$extra" in [._-]*|*[._-]|*[!A-Za-z0-9._-]*) echo "Invalid extra: $extra" >&2; exit 2 ;; esac; \
-            set -- "$@" --extra "$extra"; \
-        done; \
-        IFS=$old_ifs; \
-    fi; \
+    for name in $(printf '%s' "$EXTRAS" | tr ',' ' '); do \
+        set -- "$@" --extra "$name"; \
+    done; \
     uv sync --frozen --no-dev "$@"
 
-# Runtime data is mounted here; keep the image and process unprivileged.
-RUN useradd --create-home --uid 10001 newsradar \
-    && chown -R newsradar:newsradar /app
-
-# Create volume mount points
+FROM python-base AS runtime
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_NO_SYNC=1
+COPY --from=build /app/ /app/
+RUN useradd --uid 10001 --create-home --user-group newsradar \
+    && install -d -o newsradar -g newsradar /app/data
+COPY --chown=newsradar:newsradar data/ /app/data/
 VOLUME ["/app/data"]
-
-# Set environment variables
-ENV PYTHONUNBUFFERED=1
 USER newsradar
-
-# Run the application
 ENTRYPOINT ["uv", "run", "newsradar"]
 CMD []

@@ -1,4 +1,4 @@
-"""NewsRadar MCP package."""
+"""NewsRadar's MCP transport and local run artifacts."""
 
 from .. import __version__
 

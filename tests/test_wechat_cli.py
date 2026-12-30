@@ -1,167 +1,193 @@
-"""CLI configuration, QR login transitions, and offline preview."""
+"""Exercise QR login, connection status and preview without terminal input or HTTP."""
 
 import asyncio
+import json
+import sys
+from io import StringIO
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, call
 
+import httpx
 import pytest
+from rich.console import Console
 
 from src.models import WeChatConfig
-from src.services import wechat_cli
-from src.services.wechat import ILINK_BASE_URL, WeChatSession
+from src.services import wechat, wechat_cli as cli
 from src.storage.manager import StorageManager
 
-
-@pytest.fixture(autouse=True)
-def quiet_cli(monkeypatch):
-    monkeypatch.setattr(wechat_cli, "configure_logging", lambda *a, **kw: None)
-    monkeypatch.setattr(wechat_cli, "load_dotenv", lambda: None)
-
-
-def use_config(monkeypatch, tmp_path, **wechat):
-    calls = []
-    config = SimpleNamespace(
-        wechat=WeChatConfig(**wechat), ai=SimpleNamespace(languages=["zh"]),
-        display=SimpleNamespace(icon_style="emoji"),
-    )
-
-    class Storage(StorageManager):
-        def __init__(self, data_dir, config_path):
-            calls.append((data_dir, config_path))
-            super().__init__(str(tmp_path))
-
-        def load_config(self):
-            return config
-
-    monkeypatch.setattr(wechat_cli, "StorageManager", Storage)
-    return calls
-
-
-def save_session(tmp_path, **kwargs):
-    saved = WeChatSession(**{
-        "bot_token": "test-private-token", "user_id": "u@im.wechat", "context_token": "test-context", **kwargs,
-    })
-    saved.save(tmp_path / "wechat_session.json")
-    return saved
-
-
-def test_status_forwards_paths_and_never_prints_credentials(monkeypatch, tmp_path, capsys):
-    save_session(tmp_path, context_sends=4)
-    calls = use_config(monkeypatch, tmp_path, enabled=True)
-    monkeypatch.setattr("sys.argv", ["newsradar-wechat", "-d", str(tmp_path), "-c", "config.json", "status"])
-    wechat_cli.main()
-    assert calls == [(str(tmp_path), "config.json")]
-    output = capsys.readouterr().err
-    assert "u@im.wechat" in output and "6/10" in output and "Ready to deliver" in output
-    assert "test-private-token" not in output and "test-context" not in output
-
-
-def test_missing_session_exits_with_login_hint(monkeypatch, tmp_path, capsys):
-    use_config(monkeypatch, tmp_path)
-    monkeypatch.setattr("sys.argv", ["newsradar-wechat", "status"])
-    with pytest.raises(SystemExit) as exc:
-        wechat_cli.main()
-    assert exc.value.code == 1 and "login" in capsys.readouterr().err
-
-
-def test_dry_run_needs_neither_session_nor_network(monkeypatch, tmp_path, capsys):
-    use_config(monkeypatch, tmp_path)
-
-    def unexpected(*args, **kwargs):
-        raise AssertionError("Offline preview must not construct a notifier or read credentials")
-
-    monkeypatch.setattr(wechat_cli, "WeChatNotifier", unexpected)
-    monkeypatch.setattr("sys.argv", ["newsradar-wechat", "test", "--dry-run"])
-    wechat_cli.main()
-    assert "No message was sent" in capsys.readouterr().err
-
-
-def test_sending_test_requires_enabled_config(monkeypatch, tmp_path):
-    use_config(monkeypatch, tmp_path)
-    monkeypatch.setattr("sys.argv", ["newsradar-wechat", "test"])
-    with pytest.raises(SystemExit) as exc:
-        wechat_cli.main()
-    assert exc.value.code == 1
-
-
-class LoginClient:
-    def __init__(self, statuses):
-        self.statuses = list(statuses)
-        self.codes, self.polls = [], []
-
-    async def get_bot_qrcode(self, tokens):
-        self.codes.append(list(tokens))
-        return {"qrcode": f"q{len(self.codes)}", "qrcode_img_content": "https://qr.example/login"}
-
-    async def get_qrcode_status(self, code, **kwargs):
-        self.polls.append({"code": code, **kwargs})
-        return self.statuses.pop(0)
+CONFIRMED = {
+    "status": "confirmed",
+    "ilink_user_id": "reader",
+    "ilink_bot_id": "unit",
+    "bot_token": "new-session-fixture",
+    "baseurl": "https://next.example.org",
+}
 
 
 @pytest.fixture
-def fast_login(monkeypatch):
-    async def no_sleep(_):
-        pass
-
-    monkeypatch.setattr(wechat_cli.asyncio, "sleep", no_sleep)
-    monkeypatch.setattr(wechat_cli, "_render_qr", lambda _: None)
-
-
-def test_login_redirect_expiry_and_verification(monkeypatch, fast_login):
-    monkeypatch.setattr("builtins.input", lambda _: "1234")
-    client = LoginClient([
-        {"status": "scaned"},
-        {"status": "scaned_but_redirect", "redirect_host": "sh.ilinkai.weixin.qq.com"},
-        {"status": "expired"}, {"status": "need_verifycode"},
-        {"status": "confirmed", "bot_token": "test-token"},
-    ])
-    result = asyncio.run(wechat_cli._wait_for_login(client, ["old"]))
-    assert result["bot_token"] == "test-token" and client.codes == [["old"], ["old"]]
-    assert client.polls[2]["base_url"] == "https://sh.ilinkai.weixin.qq.com"
-    assert client.polls[-1] == {"code": "q2", "verify_code": "1234", "base_url": ILINK_BASE_URL}
-
-
-@pytest.mark.parametrize("statuses", [
-    [{"status": "verify_code_blocked"}], [{"status": "expired"}] * 4,
-])
-def test_login_stops_on_verification_failure_or_repeated_expiry(fast_login, statuses):
-    assert asyncio.run(wechat_cli._wait_for_login(LoginClient(statuses), [])) is None
-
-
-def test_force_login_withholds_old_token(monkeypatch, tmp_path):
-    save_session(tmp_path)
-    seen = []
-
-    async def wait(client, tokens):
-        seen.append(tokens)
-
-    monkeypatch.setattr(wechat_cli, "_wait_for_login", wait)
+def command(monkeypatch, tmp_path):
+    stream = StringIO()
+    console = Console(file=stream, width=220)
+    monkeypatch.setattr(console, "print_exception", Mock())
+    monkeypatch.setattr(cli, "console", console)
+    monkeypatch.setattr(cli, "load_dotenv", Mock())
+    monkeypatch.setattr(cli, "configure_logging", Mock())
+    monkeypatch.setattr(cli, "_render_qr", Mock())
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    request = AsyncMock(return_value=httpx.Response(200, json={"msgs": []}))
+    monkeypatch.setattr(wechat, "safe_request", request)
+    config = SimpleNamespace(
+        ai=SimpleNamespace(languages=["zh"]),
+        display=SimpleNamespace(icon_style="ascii"),
+        wechat=WeChatConfig(enabled=True),
+    )
     storage = StorageManager(str(tmp_path))
-    asyncio.run(wechat_cli._run_login(WeChatConfig(), storage, False))
-    assert seen == []
-    with pytest.raises(SystemExit):
-        asyncio.run(wechat_cli._run_login(WeChatConfig(), storage, True))
-    assert seen == [[]]
+    monkeypatch.setattr(storage, "load_config", Mock(return_value=config))
+    factory = Mock(return_value=storage)
+    monkeypatch.setattr(cli, "StorageManager", factory)
+
+    def execute(*args):
+        monkeypatch.setattr(sys, "argv", ["newsradar-wechat", *args])
+        try:
+            cli.main()
+        except SystemExit as end:
+            return end.code
+        return 0
+
+    return SimpleNamespace(run=execute, output=stream.getvalue, config=config.wechat,
+                           storage=factory, path=tmp_path / cli.SESSION_FILE, request=request)
 
 
-def test_login_saves_first_context_without_consuming_reply_budget(monkeypatch, tmp_path, capsys):
-    async def wait(client, tokens):
-        return {"status": "confirmed", "bot_token": "test-token", "ilink_user_id": "u@im.wechat"}
+@pytest.fixture
+def connected(command):
+    session = wechat.WeChatSession(
+        bot_token="original-session-fixture", user_id="reader", context_token="prior-context",
+        get_updates_buf="previous-cursor", context_sends=3,
+    )
+    session.save(command.path)
+    return session
 
-    class Inbox:
-        def __init__(self, *args):
-            pass
 
-        async def get_updates(self, cursor, *, timeout):
-            return {"get_updates_buf": "next", "msgs": [{
-                "message_type": 1, "from_user_id": "u@im.wechat", "context_token": "context",
-            }]}
+def test_status_propagates_paths_without_disclosing_session(command, connected):
+    assert command.run("-d", "state", "-c", "alt.json", "status") == 0
+    command.storage.assert_called_once_with(data_dir="state", config_path="alt.json")
+    command.request.assert_not_awaited()
+    shown = command.output()
+    assert "7/10" in shown and connected.user_id in shown
+    for private in (connected.context_token, connected.bot_token, connected.get_updates_buf):
+        assert private not in shown
 
-        async def send_text(self, *args, **kwargs):
-            raise AssertionError("Login should not spend the reader's reply budget")
 
-    monkeypatch.setattr(wechat_cli, "_wait_for_login", wait)
-    monkeypatch.setattr("src.services.wechat.ILinkClient", Inbox)
-    asyncio.run(wechat_cli._run_login(WeChatConfig(), StorageManager(str(tmp_path)), False))
-    saved = WeChatSession.load(tmp_path / "wechat_session.json")
-    assert saved.context_token == "context" and saved.get_updates_buf == "next"
-    assert saved.context_sends == 0 and "Connected" in capsys.readouterr().err
+def test_status_can_refresh_inbox_without_answering(command, connected):
+    command.request.return_value = first_message()
+    assert command.run("status", "--refresh") == 0
+    command.request.assert_awaited_once()
+    assert json.loads(command.request.await_args.kwargs["content"])["get_updates_buf"] == "previous-cursor"
+    assert wechat.WeChatSession.load(command.path).remaining_budget == 10
+
+
+def test_no_session_prompts_login(command):
+    assert command.run("status") == 1
+    assert "newsradar-wechat login" in command.output()
+    command.request.assert_not_awaited()
+
+
+def test_preview_can_run_before_enabling_or_pairing(command):
+    command.config.enabled = False
+    assert command.run("test", "--lang", "ru", "--dry-run") == 0
+    assert "Тест" in command.output()
+    assert not command.path.exists()
+    command.request.assert_not_awaited()
+
+
+def test_send_requires_opt_in_even_if_session_exists(command, connected):
+    command.config.enabled = False
+    assert command.run("test", "--lang", "zh") == 1
+    assert "wechat.enabled" in command.output()
+    command.request.assert_not_awaited()
+
+
+def qr(index):
+    return {"qrcode": f"id-{index}", "qrcode_img_content": f"image-{index}"}
+
+
+def test_expired_qr_redirect_and_phone_verification(command):
+    client = AsyncMock()
+    client.get_bot_qrcode.side_effect = [qr(1), qr(2)]
+    client.get_qrcode_status.side_effect = [
+        {"status": "expired"},
+        {"status": "scaned_but_redirect", "redirect_host": "scan.example.org"},
+        {"status": "need_verifycode"},
+        CONFIRMED,
+    ]
+    display = Mock()
+    code = AsyncMock(return_value=" 1234 ")
+    result = asyncio.run(cli._wait_for_login(
+        client, ["test-local"], render_qr=display, request_code=code,
+    ))
+    assert result == CONFIRMED
+    assert display.call_args_list == [call("image-1"), call("image-2")]
+    assert client.get_bot_qrcode.await_count == 2
+    code.assert_awaited_once()
+    polls = client.get_qrcode_status.await_args_list
+    assert [p.args[0] for p in polls] == ["id-1", "id-2", "id-2", "id-2"]
+    assert polls[-1].kwargs["verify_code"] == "1234"
+    assert polls[-1].kwargs["base_url"] == "https://scan.example.org"
+
+
+def test_repeated_expiry_stops_refreshes(command):
+    client = AsyncMock()
+    client.get_bot_qrcode.return_value = qr(1)
+    client.get_qrcode_status.side_effect = [{"status": "expired"}] * (cli.MAX_QR_REFRESHES + 2)
+    assert asyncio.run(cli._wait_for_login(client, [], render_qr=Mock())) is None
+    assert client.get_bot_qrcode.await_count == cli.MAX_QR_REFRESHES + 1
+    assert "login" in command.output()
+
+
+def test_rejected_verification_never_creates_a_session(command):
+    client = AsyncMock()
+    client.get_bot_qrcode.return_value = qr(1)
+    client.get_qrcode_status.side_effect = [
+        {"status": "need_verifycode"}, wechat.ILinkError("rejected", ret=-7),
+    ]
+    with pytest.raises(wechat.ILinkError, match="rejected"):
+        asyncio.run(cli._wait_for_login(
+            client, [], render_qr=Mock(), request_code=AsyncMock(return_value="2345"),
+        ))
+    assert not command.path.exists()
+    assert "2345" not in command.output()
+
+
+def first_message():
+    return httpx.Response(200, json={
+        "get_updates_buf": "next-position",
+        "msgs": [{"message_type": 1, "from_user_id": "reader", "context_token": "latest-thread"}],
+    })
+
+
+@pytest.mark.parametrize("force", [False, True])
+def test_first_context_is_stored_without_sending_a_reply(force, command, monkeypatch):
+    if force:
+        wechat.WeChatSession(bot_token="previous", user_id="reader").save(command.path)
+    approved = AsyncMock(return_value=CONFIRMED)
+    monkeypatch.setattr(cli, "_wait_for_login", approved)
+    monkeypatch.setattr(cli, "FIRST_MESSAGE_WAIT", 2)
+    command.request.return_value = first_message()
+    args = ["login", "--force"] if force else ["login"]
+    assert command.run(*args) == 0
+    assert approved.await_args.args[1] == []
+    command.request.assert_awaited_once()
+    assert command.request.await_args.args[2] == "https://next.example.org/ilink/bot/getupdates"
+    session = wechat.WeChatSession.load(command.path)
+    assert session.ready and session.bot_id == "unit"
+    assert session.bot_token == CONFIRMED["bot_token"] and session.user_id == "reader"
+    assert session.get_updates_buf == "next-position" and session.context_token == "latest-thread"
+    assert session.context_sends == 0
+    assert session.bot_token not in command.output() and session.context_token not in command.output()
+
+
+def test_already_paired_skips_qr_without_force(command, connected):
+    assert command.run("login") == 0
+    assert "--force" in command.output()
+    command.request.assert_not_awaited()
+    assert wechat.WeChatSession.load(command.path) == connected

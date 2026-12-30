@@ -1,223 +1,137 @@
-from __future__ import annotations
+"""Offline contract for GDELT DOC search and its single rate-limit retry."""
 
 import asyncio
-from datetime import UTC, datetime
-from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
 
-from src.models import GDELTConfig
+from src.models import GDELTConfig, SourceType
 from src.scrapers.gdelt import GDELTScraper
 
-SINCE = datetime(2026, 6, 27, 8, 30, 0, tzinfo=UTC)
+
+ARTICLE = {
+    "title": "Rail hub opens",
+    "url": "https://dispatch.example/rail",
+    "seendate": "20250301T093100Z",
+    "domain": "dispatch.example",
+    "language": "Italian",
+    "sourcecountry": "Italy",
+}
+START = datetime(2025, 3, 1, 10, 30, tzinfo=timezone(timedelta(hours=1)))
 
 
-def _mock_client(payload: dict | None = None) -> AsyncMock:
-    response = MagicMock()
-    response.json.return_value = payload if payload is not None else {}
-    response.raise_for_status.return_value = None
-    client = AsyncMock()
-    client.get.return_value = response
-    return client
-
-
-def _articles_payload() -> dict:
-    return {
-        "articles": [
-            {
-                "url": "https://example.com/ai-1",
-                "title": "AI breakthrough one",
-                "seendate": "20260628T120000Z",
-                "domain": "example.com",
-                "sourcecountry": "United States",
-                "language": "English",
-                "socialimage": "https://example.com/img1.jpg",
-            },
-            {
-                "url": "https://news.test/ai-2",
-                "title": "AI breakthrough two",
-                "seendate": "20260628T130000Z",
-                "domain": "news.test",
-                "sourcecountry": "United Kingdom",
-                "language": "English",
-            },
-        ]
-    }
-
-
-def test_time_window_uses_startdatetime_when_no_timespan() -> None:
-    client = _mock_client(_articles_payload())
-    config = GDELTConfig(enabled=True, query="ai")
-    scraper = GDELTScraper(config, client)
-
-    asyncio.run(scraper.fetch(SINCE))
-
-    params = client.get.call_args.kwargs["params"]
-    assert params["startdatetime"] == SINCE.strftime("%Y%m%d%H%M%S")
-    assert "enddatetime" in params
-    assert "timespan" not in params
-
-
-def test_time_window_uses_timespan_when_set() -> None:
-    client = _mock_client(_articles_payload())
-    config = GDELTConfig(enabled=True, query="ai", timespan="24h")
-    scraper = GDELTScraper(config, client)
-
-    asyncio.run(scraper.fetch(SINCE))
-
-    params = client.get.call_args.kwargs["params"]
-    assert params["timespan"] == "24h"
-    assert "startdatetime" not in params
-    assert "enddatetime" not in params
-
-
-def test_language_and_country_appended_to_query() -> None:
-    client = _mock_client(_articles_payload())
-    config = GDELTConfig(
-        enabled=True, query="ai", language="english", country="US"
-    )
-    scraper = GDELTScraper(config, client)
-
-    asyncio.run(scraper.fetch(SINCE))
-
-    params = client.get.call_args.kwargs["params"]
-    assert params["query"] == "ai sourcelang:english sourcecountry:US"
-
-
-def test_parses_articles_into_content_items() -> None:
-    client = _mock_client(_articles_payload())
-    config = GDELTConfig(enabled=True, query="ai", profile="gdelt-profile")
-    scraper = GDELTScraper(config, client)
-
-    items = asyncio.run(scraper.fetch(SINCE)).items
-
-    assert len(items) == 2
-    first = items[0]
-    assert str(first.url) == "https://example.com/ai-1"
-    assert first.title == "AI breakthrough one"
-    assert first.published_at == datetime(2026, 6, 28, 12, 0, 0, tzinfo=UTC)
-    assert first.metadata["domain"] == "example.com"
-    assert first.metadata["sourcecountry"] == "United States"
-    assert first.id.startswith("gdelt:article:")
-    assert first.profile == "gdelt-profile"
-
-
-@pytest.mark.parametrize("enabled, query", [(False, "ai"), (True, "   ")])
-def test_disabled_or_blank_query_skips_request(enabled, query):
-    client = AsyncMock()
-    scraper = GDELTScraper(GDELTConfig(enabled=enabled, query=query), client)
-    assert asyncio.run(scraper.fetch(SINCE)).items == []
-    client.get.assert_not_awaited()
-
-
-def test_http_error_returns_empty() -> None:
-    client = AsyncMock()
-    client.get.side_effect = httpx.HTTPError("boom")
-    config = GDELTConfig(enabled=True, query="ai")
-    scraper = GDELTScraper(config, client)
-
-    assert asyncio.run(scraper.fetch(SINCE)).items == []
-
-
-def test_missing_articles_key_returns_empty() -> None:
-    client = _mock_client({"foo": "bar"})
-    config = GDELTConfig(enabled=True, query="ai")
-    scraper = GDELTScraper(config, client)
-
-    assert asyncio.run(scraper.fetch(SINCE)).items == []
-
-
-def test_bad_article_is_skipped_not_crashing() -> None:
-    payload = {
-        "articles": [
-            {  # missing url -> skipped
-                "title": "No URL",
-                "seendate": "20260628T120000Z",
-                "domain": "example.com",
-            },
-            {  # unparseable seendate -> skipped
-                "url": "https://example.com/bad-date",
-                "title": "Bad date",
-                "seendate": "not-a-date",
-                "domain": "example.com",
-            },
-            {  # valid -> kept
-                "url": "https://example.com/good",
-                "title": "Good one",
-                "seendate": "20260628T140000Z",
-                "domain": "example.com",
-            },
-        ]
-    }
-    client = _mock_client(payload)
-    config = GDELTConfig(enabled=True, query="ai")
-    scraper = GDELTScraper(config, client)
-
-    items = asyncio.run(scraper.fetch(SINCE)).items
-
-    assert len(items) == 1
-    assert str(items[0].url) == "https://example.com/good"
-
-
-def test_plain_text_error_is_shown_to_the_user() -> None:
-    message = "Queries containing OR'd terms must be surrounded by ()."
-    response = httpx.Response(200, text=f"\x1b{message}\n", request=httpx.Request("GET", "https://example.com"))
-    client = AsyncMock()
-    client.get.return_value = response
-    scraper = GDELTScraper(GDELTConfig(enabled=True, query="ai OR robots"), client)
-
-    result = asyncio.run(scraper.fetch(SINCE))
-
-    assert result.items == []
-    assert f"GDELT returned no JSON: {message}" in result.failures["articles"]
-
-
-def test_non_string_article_fields_do_not_discard_valid_siblings() -> None:
-    good = _articles_payload()["articles"][0]
-    payload = {"articles": [
-        {**good, "title": {"unexpected": "object"}},
-        {**good, "url": 42},
-        {**good, "seendate": ["20260628T120000Z"]},
-        good,
-    ]}
-    scraper = GDELTScraper(GDELTConfig(enabled=True, query="ai"), _mock_client(payload))
-    result = asyncio.run(scraper.fetch(SINCE))
-    assert result.status == "success"
-    assert [item.title for item in result.items] == [good["title"]]
-
-
-@pytest.mark.parametrize("status, delay, final_status, attempts", [
-    (429, "7", 200, 2),
-    (429, "7", 429, 2),
-    (429, "61", 429, 1),
-    (500, "7", 500, 1),
-], ids=["recovered", "still-limited", "over-budget", "server-error"])
-def test_retry_only_once_within_budget(monkeypatch, status, delay, final_status, attempts):
+def search(*responses, **options):
+    settings = {"query": "rail network", "enabled": True, **options}
+    config = GDELTConfig(**settings)
     requests = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def server(request):
         requests.append(request)
-        if len(requests) == 1:
-            return httpx.Response(status, headers={"Retry-After": delay})
-        return httpx.Response(final_status, json=_articles_payload())
-
-    sleep = AsyncMock()
-    monkeypatch.setattr(asyncio, "sleep", sleep)
+        response = responses[len(requests) - 1]
+        return response if isinstance(response, httpx.Response) else httpx.Response(200, json=response)
 
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await GDELTScraper(GDELTConfig(enabled=True, query="ai"), client).fetch(SINCE)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(server)) as client:
+            return await GDELTScraper(config, client).fetch(START)
 
-    result = asyncio.run(run())
-    assert len(requests) == attempts
-    if attempts == 2:
-        assert requests[0].url == requests[1].url
-        sleep.assert_awaited_once_with(float(delay))
+    with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+        result = asyncio.run(run())
+    return result, [request.url.params for request in requests], sleep
+
+
+def test_absolute_window_uses_utc_doc_parameters():
+    _, requests, _ = search({}, max_records=26)
+    params, = requests
+    assert params["startdatetime"] == "20250301093000"
+    assert datetime.strptime(params["enddatetime"], "%Y%m%d%H%M%S").year >= 2025
+    assert "timespan" not in params
+    assert params["maxrecords"] == "26"
+    assert (params["mode"], params["sort"], params["format"]) == ("ArtList", "datedesc", "json")
+
+
+def test_explicit_span_excludes_both_absolute_bounds():
+    _, requests, _ = search({}, timespan="12h")
+    params, = requests
+    assert params["timespan"] == "12h"
+    assert not {"startdatetime", "enddatetime"}.intersection(params)
+
+
+def test_geographical_constraints_are_part_of_the_query():
+    _, requests, _ = search({}, language="Italian", country="IT")
+    assert requests[0]["query"] == "rail network sourcelang:Italian sourcecountry:IT"
+
+
+def test_article_preserves_identity_publisher_and_profile():
+    result, _, _ = search({"articles": [ARTICLE]}, profile=["mobility"], category="transport")
+    assert result.status == "success"
+    article, = result.items
+    assert article.source_type == SourceType.GDELT
+    assert article.id == "gdelt:article:20250301T093100Z::https://dispatch.example/rail"
+    assert article.title == ARTICLE["title"] and str(article.url) == ARTICLE["url"]
+    assert article.author == "dispatch.example"
+    assert article.published_at == datetime(2025, 3, 1, 9, 31, tzinfo=timezone.utc)
+    assert article.profile == ["mobility"]
+    expected = {
+        "domain": "dispatch.example", "category": "transport", "language": "Italian",
+        "sourcecountry": "Italy", "query": "rail network",
+    }
+    assert expected.items() <= article.metadata.items()
+
+
+@pytest.mark.parametrize("options", [{"enabled": False}, {"query": "\t  "}])
+def test_inactive_query_never_contacts_the_server(options):
+    result, queries, _ = search(**options)
+    assert not queries and not result.items and not result.failures
+
+
+@pytest.mark.parametrize("payload", [{}, {"articles": []}])
+def test_no_matches_is_a_completed_search(payload):
+    result, _, _ = search(payload)
+    assert result.status == "empty" and result.successful == 1
+    assert not result.items and not result.failures
+
+
+@pytest.mark.parametrize("bad", [
+    {"title": None}, {"url": "no host"}, {"seendate": "recent"},
+    {"title": ["unexpected"]}, {"url": 17}, {"seendate": {}}, {"domain": 23},
+])
+def test_invalid_record_isolated_from_a_valid_sibling(bad):
+    result, _, _ = search({"articles": [{**ARTICLE, **bad}, ARTICLE]})
+    assert result.status == "success"
+    assert [item.title for item in result.items] == [ARTICLE["title"]]
+
+
+def test_plain_text_query_diagnostic_reaches_the_caller():
+    result, _, _ = search(httpx.Response(200, text="Query phrase exceeds search limit"))
+    assert result.status == "failure" and not result.items
+    assert "Query phrase exceeds search limit" in result.failures["articles"]
+
+
+@pytest.mark.parametrize(
+    ("codes", "delay", "outcome"),
+    [
+        ([429, 200], 6, "success"),
+        ([429, 429], 6, "failure"),
+        ([429], 61, "failure"),
+        ([503], 5, "failure"),
+    ],
+)
+def test_retry_budget_and_error_reporting(codes, delay, outcome):
+    responses = [
+        httpx.Response(code, headers={"Retry-After": str(delay)}, json={"articles": [ARTICLE]})
+        for code in codes
+    ]
+    result, queries, sleep = search(*responses)
+    assert len(queries) == len(codes)
+    if len(codes) == 2:
+        sleep.assert_awaited_once_with(delay)
+        assert queries[0] == queries[1]
     else:
         sleep.assert_not_awaited()
-    if final_status == 200:
-        assert result.status == "success" and len(result.items) == 2
+    assert result.status == outcome
+    if outcome == "failure":
+        assert not result.items and str(codes[-1]) in result.failures["articles"]
     else:
-        assert result.status == "failure" and not result.items
-        assert str(final_status) in result.failures["articles"]
+        assert result.items[0].title == ARTICLE["title"]

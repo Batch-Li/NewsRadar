@@ -1,28 +1,35 @@
+"""Malformed address books must survive attempted updates byte-for-byte."""
+
 import pytest
 
 from src.storage.manager import ConfigError, StorageManager
 
 
+@pytest.mark.parametrize("content", ['[', '{}', 'null', '"person"', '["a@example.org", 0]'])
 @pytest.mark.parametrize("operation", ["add_subscriber", "remove_subscriber"])
-@pytest.mark.parametrize("content", ['{broken', 'null', '{}', '[42]', '"address"'])
 def test_subscriber_updates_do_not_replace_corrupt_lists(tmp_path, content, operation):
+    store = StorageManager(str(tmp_path))
     path = tmp_path / "subscribers.json"
-    path.write_text(content, encoding="utf-8")
-    storage = StorageManager(str(tmp_path))
-    with pytest.raises(ConfigError, match="subscriber"):
-        getattr(storage, operation)("reader@example.com")
-    assert path.read_text(encoding="utf-8") == content
+    path.write_text(content)
+    with pytest.raises(ConfigError):
+        getattr(store, operation)("a@example.org")
+    assert path.read_text() == content
 
 
 def test_missing_subscriber_file_starts_an_empty_list(tmp_path):
-    storage = StorageManager(str(tmp_path))
-    storage.add_subscriber("reader@example.com")
-    assert storage.load_subscribers() == ["reader@example.com"]
+    store = StorageManager(str(tmp_path))
+    assert store.load_subscribers() == []
+    store.add_subscriber("reader@example.org")
+    store.add_subscriber("reader@example.org")
+    assert store.load_subscribers() == ["reader@example.org"]
+    store.remove_subscriber("reader@example.org")
+    assert store.load_subscribers() == []
 
 
 def test_invalid_utf8_subscribers_are_preserved(tmp_path):
     path = tmp_path / "subscribers.json"
-    path.write_bytes(b"\xff\xfe")
-    with pytest.raises(ConfigError, match="subscriber"):
-        StorageManager(str(tmp_path)).add_subscriber("reader@example.com")
-    assert path.read_bytes() == b"\xff\xfe"
+    payload = b'["bad\xff@example.org"]'
+    path.write_bytes(payload)
+    with pytest.raises(ConfigError):
+        StorageManager(str(tmp_path)).add_subscriber("new@example.org")
+    assert path.read_bytes() == payload

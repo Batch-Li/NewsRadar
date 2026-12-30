@@ -49,7 +49,7 @@ def test_public_collector_never_constructs_private_routes_or_uses_auth(monkeypat
         assert sources.twitter.mode == "trends"
         assert sources.reddit.public_hot and sources.hackernews.front_page
         assert [s.type for s in sources.github] == ["trending"]
-        assert len(list(self._scrapers(None))) == 9
+        assert len(list(self._scrapers(None))) == len(CHARTS) + len(PUBLIC_FEEDS)
         return SimpleNamespace(items=[])
 
     monkeypatch.setattr(SourceCollector, "fetch", inspect_collector)

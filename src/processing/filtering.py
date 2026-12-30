@@ -1,4 +1,4 @@
-"""Score ordering and group quotas for digest selection."""
+"""Apply digest quotas to an ordered stream of stories."""
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -8,8 +8,6 @@ from ..models import ContentItem, DigestConfig
 
 @dataclass
 class BalancedDigestResult:
-    """Items and selection statistics from balanced digest filtering."""
-
     items: list[ContentItem]
     enabled: bool = False
     group_counts: dict[str, int] = field(default_factory=dict)
@@ -18,9 +16,24 @@ class BalancedDigestResult:
 
 
 def score_of(item: ContentItem, missing: float = -1) -> float:
-    """Rank unscored items below scored items, including those scored zero."""
     analysis = item.processing.analysis if item.processing else None
     return analysis.score if analysis and analysis.score is not None else missing
+
+
+def _group_index(
+    digest: DigestConfig, result: BalancedDigestResult, warn: Callable[[str], None] | None
+) -> dict[str, str]:
+    owners: dict[str, str] = {}
+    for key, group in digest.category_groups.items():
+        result.group_limits[key] = group.limit
+        for member in group.categories:
+            owner = owners.setdefault(member, key)
+            if owner != key and member not in result.duplicate_categories:
+                result.duplicate_categories.append(member)
+                if warn is not None:
+                    warn(f"Warning: category '{member}' occurs in multiple groups, using '{owner}'.")
+    result.group_limits.setdefault(digest.default_group, digest.default_group_limit)
+    return owners
 
 
 def apply_balanced_digest(
@@ -30,57 +43,28 @@ def apply_balanced_digest(
     presorted: bool = False,
     warn: Callable[[str], None] | None = None,
 ) -> BalancedDigestResult:
-    """Select in stable score order, respecting group quotas and the overall cap."""
-    groups = digest.category_groups
-    if not groups and digest.max_items is None and digest.default_group_limit is None:
-        return BalancedDigestResult(items=items)
+    if not (digest.category_groups or digest.max_items or digest.default_group_limit):
+        return BalancedDigestResult(items)
 
-    category_to_group: dict[str, str] = {}
-    duplicates: set[str] = set()
-    for key, group in groups.items():
-        for category in group.categories:
-            if category_to_group.setdefault(category, key) != key:
-                duplicates.add(category)
-
-    duplicate_categories = sorted(duplicates)
-    if warn is not None:
-        for category in duplicate_categories:
-            warn(
-                f"Warning: category '{category}' is configured in multiple "
-                f"groups; using '{category_to_group[category]}'."
-            )
-
-    group_limits: dict[str, int | None] = {
-        key: group.limit for key, group in groups.items()
-    }
-    group_limits.setdefault(digest.default_group, digest.default_group_limit)
-    group_counts: dict[str, int] = {}
-    selected: list[ContentItem] = []
+    accepted = BalancedDigestResult([], enabled=True)
+    owners = _group_index(digest, accepted, warn)
     ranked = items if presorted else sorted(items, key=score_of, reverse=True)
-    for item in ranked:
+    for story in ranked:
         if digest.group_by == "profile":
-            category = item.processing.classification.profile if item.processing else None
+            member = story.processing.classification.profile if story.processing else None
         else:
-            category = item.metadata.get("category")
-        key = (
-            category_to_group.get(category, digest.default_group)
-            if isinstance(category, str)
-            else digest.default_group
-        )
-        limit = group_limits[key]
-        count = group_counts.get(key, 0)
-        if limit is not None and count >= limit:
-            continue
+            member = story.metadata.get("category")
+        group = owners.get(member) if isinstance(member, str) else None
+        if group is None:
+            group = digest.default_group
 
-        selected.append(item)
-        group_counts[key] = count + 1
-        if len(selected) == digest.max_items:
+        limit = accepted.group_limits[group]
+        used = accepted.group_counts.get(group, 0)
+        if limit is not None and used >= limit:
+            continue
+        accepted.items.append(story)
+        accepted.group_counts[group] = used + 1
+        if len(accepted.items) == digest.max_items:
             break
 
-    return BalancedDigestResult(
-        items=selected,
-        enabled=True,
-        group_counts=group_counts,
-        group_limits=group_limits,
-        duplicate_categories=duplicate_categories,
-    )
+    return accepted

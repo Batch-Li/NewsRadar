@@ -7,9 +7,9 @@
     weibo:['s.weibo.com','/weibo','q'],
     zhihu:['www.zhihu.com','/search','q'],
     bilibili:['search.bilibili.com','/all','keyword'],
-    douyin:['www.douyin.com','/search/',null],
-    xiaohongshu:['www.xiaohongshu.com','/search_result','keyword']
+    douyin:['www.douyin.com','/search/',null]
   };
+  if(!Object.hasOwn(sites,site))return state('restricted');
   const [domain,route,param]=sites[site];
   if(location.protocol!=='https:')return state('wait');
   if(/^(?:passport|login)\./.test(host)||/^\/(?:signin|login|passport)\b/.test(path))return state('login');
@@ -60,11 +60,6 @@
         a.title||a.querySelector('img[alt]')?.alt||[...(card.innerText||'').split('\n')].map(clean)
           .filter(t=>!/^@|^[\d:.,万亿]+$/.test(t)).sort((a,b)=>b.length-a.length)[0];
       add(a.href,title);
-    }
-  }else if(site==='xiaohongshu'){
-    for(const a of document.querySelectorAll('a[href*="/search_result/"],a[href*="/explore/"]')){
-      const card=a.closest('section,.note-item')||a.parentElement;
-      add(a.href,read(card,'.title,.note-title')||a.title||a.querySelector('img[alt]')?.alt);
     }
   }
   if(items.length)return {status:'ok',query,items};

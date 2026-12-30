@@ -1,35 +1,36 @@
+"""The source article must stay in reading order under a prompt budget."""
+
+import pytest
+
 from src.processing.content import select_content
 
 
-def test_prefix_sampling_preserves_existing_behavior() -> None:
-    content = "0123456789" * 100
-
-    assert select_content(content, 500, "prefix") == content[:500]
-
-
-def test_head_middle_tail_sampling_preserves_article_ending() -> None:
-    content = "A" * 1000 + "MIDDLE-MARKER" + "B" * 1000 + "ENDING-MARKER"
-
-    selected = select_content(content, 600, "head-middle-tail")
-
-    assert len(selected) <= 600
-    assert selected.startswith("[Opening excerpt]")
-    assert "MIDDLE-MARKER" in selected
-    assert selected.endswith("ENDING-MARKER")
+@pytest.mark.parametrize("budget", [500, 501, 1024])
+def test_prefix_uses_character_offsets(budget):
+    text = "航海日志🧭\n" * 240
+    assert select_content(text, budget, "prefix") == text[:budget]
 
 
-def test_head_middle_tail_sampling_does_not_repeat_text_near_budget() -> None:
-    max_chars = 16000
-    content = "".join(chr(0xF0000 + index) for index in range(max_chars + 1))
+@pytest.mark.parametrize("mode", ["prefix", "head-middle-tail"])
+@pytest.mark.parametrize("length", [0, 120, 500])
+def test_already_short_enough(mode, length):
+    article = "铅" * length
+    assert select_content(article, 500, mode) == article
 
-    selected = select_content(content, max_chars, "head-middle-tail")
 
-    opening, rest = selected.split("\n\n[Middle excerpt]\n")
-    middle, closing = rest.split("\n\n[Closing excerpt]\n")
-    opening = opening.removeprefix("[Opening excerpt]\n")
-    text = opening + middle + closing
-    repeated_chars = len(text) - len(set(text))
-    assert repeated_chars == 0
-    assert len(selected) == max_chars
-    assert content.startswith(opening)
-    assert content.endswith(closing)
+@pytest.mark.parametrize("length,budget", [(501, 500), (999, 997), (5100, 700), (9017, 3059)])
+def test_samples_are_disjoint_and_include_the_conclusion(length, budget):
+    # Unique glyphs make even a one-character overlap detectable.
+    text = "".join(chr(0x4E00 + position) for position in range(length))
+    result = select_content(text, budget, "head-middle-tail")
+    assert len(result) <= budget
+    sections = result.split("\n\n")
+    assert [part.splitlines()[0] for part in sections] == [
+        "[Opening excerpt]", "[Middle excerpt]", "[Closing excerpt]"
+    ]
+    first, center, last = (part.split("\n", 1)[1] for part in sections)
+    assert text.startswith(first) and text.endswith(last)
+    assert text[length // 2] in center and center in text
+    offsets = [text.index(fragment) for fragment in (first, center, last)]
+    assert len(first) <= offsets[1] and offsets[1] + len(center) <= offsets[2]
+    assert all(len(part) >= budget // 5 for part in (first, center, last))

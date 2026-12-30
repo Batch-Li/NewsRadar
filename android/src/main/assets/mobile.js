@@ -9,7 +9,7 @@
   const feeds=new Map();
   const feedLifetime=12*60*60*1000;
   const feedTime=ms=>new Date(ms+8*3600000).toISOString().slice(5,19).replace('T',' ');
-  const domestic=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
+  const domestic=window.newsDefaultCharts;
   const overseas=['twitter','reddit','github','hackernews'];
   const defaults={sources:[...domestic,...overseas],endpoint:'https://api.deepseek.com',model:'deepseek-flash',autoTranslate:'ask',
     morning:false,evening:false,alerts:false,includeDetails:false,morningTime:'08:00',eveningTime:'18:00',
@@ -17,8 +17,18 @@
     take:30,limit:6,threshold:5,webhook:false,platform:'feishu',xFeed:'',rss:'https://feeds.bbci.co.uk/news/world/rss.xml',reddit:'',github:''};
   const isChart=(name,p)=>domestic.includes(name)||name==='hackernews'||(overseas.includes(name)&&
     (p.publicFeeds?p.publicFeeds.includes(name):!p[name==='twitter'?'xFeed':name]?.trim()));
-  const labels={weibo:'微博',zhihu:'知乎',bilibili:'B 站',douyin:'抖音',xiaohongshu:'小红书',
+  const labels={weibo:'微博',zhihu:'知乎',bilibili:'B 站',douyin:'抖音',baidu:'百度',toutiao:'今日头条',
     twitter:'X',reddit:'Reddit',github:'GitHub',hackernews:'Hacker News',rss:'RSS'};
+  function settings(saved){
+    const p={...defaults,...saved};
+    const ids=Array.isArray(p.sources)?p.sources:[];
+    const selected=[...new Set(ids.filter(id=>typeof id==='string'&&Object.hasOwn(labels,id)))];
+    const original=['weibo','zhihu','bilibili','douyin',...overseas];
+    p.sources=ids.length===9&&selected.length===8&&ids.some(id=>!selected.includes(id))&&original.every(id=>selected.includes(id))
+      ?defaults.sources:selected;
+    if(Array.isArray(p.publicFeeds))p.publicFeeds=p.publicFeeds.filter(id=>overseas.includes(id));
+    return p;
+  }
   function call(action,args={}){
     return new Promise((resolve,reject)=>{
       const id=++serial;
@@ -80,6 +90,7 @@
   }
   async function refresh(token,cacheOnly=false){
     const result={items:[],health:{},updated:'',offline:false,delayed:false,latestStatus:''};
+    if(!cacheOnly&&!prefs.sources.length)throw new Error('请在“信息源”中选择要阅读的平台。');
     if(!cacheOnly)last=null;
     const names=prefs.sources.filter(n=>isChart(n,prefs));
     if(names.length){
@@ -192,7 +203,8 @@
         return;
       case 'state':case 'save':{
         if(action==='save'){
-          const p=data.prefs;
+          const p=settings(data.prefs);
+          data={...data,prefs:p};
           for(const name of p.sources.filter(n=>!isChart(n,p))){
             const urls=feedUrls(name,p);
             if(!urls.length||urls.some(url=>!safeUrl(url)))throw new Error('请检查 '+labels[name]+' 的订阅设置。');
@@ -200,14 +212,14 @@
         }
         const state=await call(action,data);
         if(action==='save'){generation++;last=null;feeds.clear();}
-        prefs=state.prefs={...defaults,...state.prefs};
+        prefs=state.prefs=settings(state.prefs);
         if(action==='state')Object.assign(state,await refresh(generation,true));
         return state;
       }
       case 'read':return {...read(await call('read',data)),id:data.id};
       case 'forget':{
         const next=await call(action,data);
-        prefs=next.prefs={...defaults,...next.prefs};
+        prefs=next.prefs=settings(next.prefs);
         return next;
       }
       case 'test':

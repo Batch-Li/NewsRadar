@@ -1,13 +1,7 @@
-"""Lightweight token usage tracker shared across AI clients.
+"""Process-wide usage counters with isolated, mutable snapshots."""
 
-This module keeps a simple in-memory counter of tokens used during a single
-NewsRadar run, so the orchestrator can print a summary at the end.
-"""
-
-from __future__ import annotations
-
-from dataclasses import dataclass, field, replace
-from typing import Dict
+from dataclasses import dataclass, field
+from threading import Lock
 
 
 @dataclass
@@ -24,43 +18,37 @@ class ProviderUsage:
 class TokenUsageSnapshot:
     total_input_tokens: int
     total_output_tokens: int
-    per_provider: Dict[str, ProviderUsage] = field(default_factory=dict)
+    per_provider: dict[str, ProviderUsage] = field(default_factory=dict)
 
     @property
     def total_tokens(self) -> int:
         return self.total_input_tokens + self.total_output_tokens
 
 
-_provider_usage: Dict[str, ProviderUsage] = {}
+_lock = Lock()
+_provider_usage: dict[str, ProviderUsage] = {}
 
 
 def record_usage(provider: str, input_tokens: int = 0, output_tokens: int = 0) -> None:
-    """Accumulate token usage for a given provider.
-
-    Args:
-        provider: Provider identifier, e.g. "openai", "anthropic".
-        input_tokens: Prompt / input tokens used.
-        output_tokens: Completion / output tokens used.
-    """
-    if input_tokens <= 0 and output_tokens <= 0:
-        return
-
-    usage = _provider_usage.setdefault(provider, ProviderUsage())
-    usage.input_tokens += max(0, input_tokens)
-    usage.output_tokens += max(0, output_tokens)
+    incoming = max(input_tokens, 0)
+    outgoing = max(output_tokens, 0)
+    if incoming or outgoing:
+        with _lock:
+            counter = _provider_usage.setdefault(provider, ProviderUsage())
+            counter.input_tokens += incoming
+            counter.output_tokens += outgoing
 
 
 def get_usage_snapshot() -> TokenUsageSnapshot:
-    """Return a snapshot of accumulated token usage."""
-    total_in = sum(u.input_tokens for u in _provider_usage.values())
-    total_out = sum(u.output_tokens for u in _provider_usage.values())
-    return TokenUsageSnapshot(
-        total_input_tokens=total_in,
-        total_output_tokens=total_out,
-        per_provider={provider: replace(usage) for provider, usage in _provider_usage.items()},
-    )
+    with _lock:
+        totals = TokenUsageSnapshot(0, 0)
+        for name, usage in _provider_usage.items():
+            totals.per_provider[name] = ProviderUsage(usage.input_tokens, usage.output_tokens)
+            totals.total_input_tokens += usage.input_tokens
+            totals.total_output_tokens += usage.output_tokens
+        return totals
 
 
 def reset_usage() -> None:
-    """Reset all accumulated usage (useful for tests)."""
-    _provider_usage.clear()
+    with _lock:
+        _provider_usage.clear()

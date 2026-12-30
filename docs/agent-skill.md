@@ -1,118 +1,57 @@
----
-layout: default
-title: Agent Skill
----
-
 # NewsRadar Agent Skill
 
-The [NewsRadar skill](../skills/newsradar/SKILL.md)
-helps an AI assistant configure a news radar, generate and tune digests, create
-Profiles, schedule delivery, and contribute code. NewsRadar continues to run the
-AI pipeline with the model and credentials in its own configuration.
+The [NewsRadar skill](../skills/newsradar/SKILL.md) lets a local agent collect articles, inspect saved stages and prepare briefings through the same service as [MCP](../src/mcp/README.md). The bundled Python helper works without an MCP server. It needs a checkout with dependencies installed.
 
 ## Install
 
-Use a checkout of this repository. See the [README](../README.md) for the Python runtime and configuration.
+From the repository root, run `uv sync`. Choose a skill directory your agent scans. If the host supports project skills, keep the installation local to the project.
 
 ### Copy from a checkout
 
-Copy the **entire** `skills/newsradar` directory into your agent's skill directory:
+For an agent that reads `~/.agents/skills`, use the following on macOS or Linux. The final command skips an existing copy.
 
-| Agent | Personal skill destination | Reference |
-| --- | --- | --- |
-| Claude Code | `~/.claude/skills/newsradar/` | [Skills](https://code.claude.com/docs/en/skills) |
-| Codex | `~/.agents/skills/newsradar/` | [Skills](https://developers.openai.com/codex/skills) |
-| OpenCode V2 | `~/.config/opencode/skills/newsradar/` | [Skills](https://opencode.ai/v2/docs/skills/) |
-| OpenClaw | `~/.openclaw/skills/newsradar/` | [Skills](https://docs.openclaw.ai/tools/skills) |
-
-For example, from the checkout, when the destination does not already exist:
-
-```bash
-mkdir -p ~/.claude/skills
-cp -R skills/newsradar ~/.claude/skills/newsradar
+```sh
+mkdir -p "$HOME/.agents/skills"
+test -e "$HOME/.agents/skills/newsradar" || cp -R skills/newsradar "$HOME/.agents/skills/"
+export NEWSRADAR_PATH="$PWD"
 ```
 
-Use your agent's project-level installation or extra-directory configuration if
-preferred. For example, OpenCode V2 can load the checkout directly by adding its
-absolute `skills` directory to the existing configuration's `skills` array.
-This avoids maintaining a second copy.
+Other common destinations include `~/.claude/skills/`, `~/.config/opencode/skills/` and `~/.openclaw/skills/`. Copy the whole `newsradar` folder so the agent can find the scripts and references beside `SKILL.md`. Set `NEWSRADAR_PATH` in the agent's environment if it starts outside this shell.
 
 ### Start using the skill
 
-Follow the host's refresh/reload behavior and verify that `newsradar` appears in
-its available skills. For a first-time setup, say:
-
-> Use the NewsRadar skill to install and configure NewsRadar in my workspace, then
-> help me set up a Chinese news radar for AI and open-source projects.
-
-The assistant checks for an existing installation, prepares missing prerequisites,
-and helps configure the model and sources. Importing the skill alone does not run
-an installer.
-
-For model setup, the assistant preserves existing NewsRadar settings and prefers
-reusing an available provider API key before asking for new credentials. The
-provider, model, API endpoint, and key environment variable must match. A key
-stored privately by the host agent needs to be supplied to NewsRadar's process;
-an OAuth or subscription login is not a drop-in API key. New model settings are
-checked with a minimal JSON completion, since configuration validation alone
-does not verify connectivity. Scheduled jobs and containers also need access
-to the credentials in their own runtime environment.
-
-Eligible ChatGPT users can instead choose NewsRadar's dedicated
-[Sign in with ChatGPT](chatgpt.md) provider. The assistant can run the login and
-model-discovery commands while the user completes browser authorization.
-
-If NewsRadar is already installed, tell the assistant where the checkout is, or set
-`NEWSRADAR_PATH`. MCP is optional. A sandboxed agent needs access to the checkout
-and its runtime.
+Restart the host or reload its skills. Tell the agent which checkout and configuration to use. For example, “Use the NewsRadar skill to check my RSS setup. Report missing variable names and stop before fetching.”
 
 ## Try it
 
-- "Use NewsRadar to build a Chinese news radar for AI inference and open-source
-  tools, with at most ten stories a day."
-- "Read today's NewsRadar digest and give me the original links."
-- "Make a Profile for engineering write-ups that emphasizes solutions and
-  tradeoffs."
-- "Schedule NewsRadar at 08:00 Asia/Shanghai and send the digest to Feishu."
-- "Add an optional content extractor following this repository's conventions."
+Run these from the repository root. The first command prints the current call signature without executing the pipeline. The second lists saved runs.
 
-The helper can also be inspected directly:
-
-```bash
-uv run python skills/newsradar/scripts/newsradar_ops.py run_pipeline --describe
-uv run python skills/newsradar/scripts/newsradar_ops.py validate_config --params '{"check_env": false}'
+```sh
+helper=skills/newsradar/scripts/newsradar_ops.py
+uv run python "$helper" run_pipeline --describe
+uv run python "$helper" list_runs --params '{"limit":3}'
 ```
 
-Use `--params-file` for JSON parameters when shell quoting is inconvenient.
-`--describe` reads current service parameters without executing the operation.
-`ok: true` means the call returned; inspect native results for missing environment
-variables and partial failures. See the skill's pipeline reference for details.
+To validate the sample configuration without requiring provider credentials, run the following.
+
+```sh
+uv run python "$helper" validate_config \
+  --newsradar-path "$PWD" \
+  --params '{"config_path":"data/config.example.json","check_env":false}'
+```
+
+Use `--params-file` for a UTF-8 JSON object instead of inline `--params`. Set `--runs-root` consistently when using a separate archive. A successful call returns `ok: true`. Read the payload for missing environment variables, collection failures and failed items.
+
+| Goal | Operations |
+| --- | --- |
+| Review the input | `fetch_items`, then `get_run_stage` with the returned `run_id` and `stage: "raw"` |
+| Select stories | `score_items`, then `filter_items` |
+| Prepare a preview | `enrich_items`, then `generate_summary` with `save_to_newsradar_data: false` |
+| Inspect existing work | `list_runs`, `get_run_meta`, `get_run_stage`, `get_run_summary` |
+| Complete a new run | `run_pipeline` with the desired sources and languages |
+
+Fetching uses external services. Scoring, topic selection and enrichment may call a model. Repeating a stage can invalidate later results. Confirm before replacing a saved result, enabling scheduled work, posting a digest or sending a test message. The helper has no delivery operation.
 
 ## Maintain and evaluate
 
-Maintain one copy under `skills/newsradar`. Configuration knowledge belongs in the
-existing subject docs, and pipeline behavior belongs in NewsRadar. The helper
-forwards native method parameters and results rather than maintaining another
-CLI schema or reimplementing the pipeline. Only its operation allowlist needs
-updating when intentionally exposing a new service method.
-
-Run the optional `Deploy Docs` workflow manually to package the skill and third-party notice. Set the repository variable `NEWSRADAR_PAGES=true` to enable deployment on push.
-
-Run the adapter's offline regression tests after changing it:
-
-```bash
-uv sync --extra dev
-uv run pytest tests/test_newsradar_skill.py -q
-```
-
-For behavioral evaluation, use `skills/newsradar/evals/scenarios.json` in temporary
-checkouts with example configuration and fixture artifacts. Run a scenario with
-the skill and in a fresh session without it, using the same model, tools, and
-inputs. Record changed files, chosen operations, outputs, and whether each
-expected behavior was met. Include the non-trigger examples when checking the
-description. Fixture or mocked runs should cover routine evaluation; distinguish
-these from live provider and delivery checks.
-
-Adapted design principles: [Agent Skills specification](https://agentskills.io/specification),
-[Anthropic skill-creator](https://github.com/anthropics/skills/tree/main/skills/skill-creator),
-and [OpenAI skill-creator](https://github.com/openai/skills/tree/main/skills/.system/skill-creator).
+Refresh installed copies when the checkout changes. Check the current signatures with `--describe`, then use the [evaluation scenarios](../skills/newsradar/evals/scenarios.json) to verify that the agent respects the requested stage, reports partial results and leaves secrets private. See the [pipeline](../skills/newsradar/references/pipeline.md) and [automation](../skills/newsradar/references/automation.md) references before configuring scheduled delivery.

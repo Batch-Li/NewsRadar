@@ -1,9 +1,9 @@
 # 信息源预设与数据流
 
-[配置向导](../src/setup/wizard.py)读取 [本地预设](../data/presets.json)，用中英文关键词匹配感兴趣的主题。使用自建预设服务时，可通过环境变量 `NEWSRADAR_API_URL` 指定服务地址。向导会读取该地址的 `/api/presets`，服务不可用时回到本地预设。设置 `NEWSRADAR_OFFLINE=1` 可跳过远程预设请求。
+配置向导根据兴趣词匹配领域、标签及别名，合并重复候选。用户选定后，向导把订阅写入本地配置。后续采集直接读取这份配置，预设更新不会自动改变已有订阅。
+
+向导可从 `NEWSRADAR_API_URL` 指定的服务请求 `/api/presets`，也能读取仓库内的 [预设目录](../data/presets.json)。设置 `NEWSRADAR_OFFLINE=1` 可跳过远程预设查询。这个开关只针对预设，采集新闻和调用远程模型仍需联网。
 
 ## 国内热榜
 
-运行 `uv run newsradar-trends` 直接使用[国内平台配置](../data/config.cn.json)。平台采集器并行读取公开榜单，备用数据在一次运行内共享。评论读取范围由各平台的配置单独控制。
-
-预览命令将 Markdown 写到标准输出。运行 AI 简报时，模型会收到候选条目的内容与采集到的评论。投递渠道单独配置，详情见[配置说明](configuration.md)。
+用 `uv run newsradar-trends -c data/config.cn.json` 查看榜单，输出为 Markdown。若需要按主题选稿并生成简报，使用同一份配置执行 `uv run newsradar -c data/config.cn.json`。后者需配置模型，并会执行已启用的投递任务。榜单来源、备用数据及评论设置见[采集说明](configuration.md#chinese-social-charts)。

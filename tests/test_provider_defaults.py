@@ -1,23 +1,27 @@
-"""Offline regression checks for provider defaults."""
+"""Recommendations must be usable as complete connection settings."""
 
-import json
-from pathlib import Path
+import pytest
 
-from src.models import AI_PROVIDER_DEFAULTS, AIProvider
-
-
-def test_openai_example_matches_supported_default():
-    # https://developers.openai.com/api/docs/deprecations
-    model = AI_PROVIDER_DEFAULTS[AIProvider.OPENAI]["model"]
-    assert model != "gpt-4"
-    example = Path(__file__).resolve().parents[1] / "data/config.example.json"
-    ai = json.loads(example.read_text(encoding="utf-8"))["ai"]
-    assert ai["provider"] == "openai"
-    assert ai["model"] == model
+from src.models import AI_PROVIDER_DEFAULTS, AIConfig, AIProvider
 
 
-def test_gemini_default_avoids_retired_1_5_and_2_0_families():
-    # https://ai.google.dev/gemini-api/docs/deprecations
-    model = AI_PROVIDER_DEFAULTS[AIProvider.GEMINI]["model"]
-    assert model.startswith("gemini-")
-    assert not model.startswith(("gemini-1.5-", "gemini-2.0-"))
+@pytest.mark.parametrize(
+    ("provider", "model", "key"),
+    [
+        ("openai", "gpt-5.6-sol", "OPENAI_API_KEY"),
+        ("gemini", "gemini-3.6-flash", "GOOGLE_API_KEY"),
+        ("minimax", "MiniMax-M3.1-Flash", "MINIMAX_API_KEY"),
+        ("atlascloud", "deepseek-ai/deepseek-v4-flash", "ATLASCLOUD_API_KEY"),
+        ("litellm", "openai/gpt-4.1-mini", "LITELLM_API_KEY"),
+        ("deepseek", "deepseek-chat", "DEEPSEEK_API_KEY"),
+    ],
+)
+def test_model_and_key_recommendations(provider, model, key):
+    choice = AIProvider(provider)
+    config = AIConfig(provider=choice, **AI_PROVIDER_DEFAULTS[choice])
+    assert config.model == model
+    assert config.api_key_env == key
+
+
+def test_all_provider_choices_have_defaults():
+    assert set(AIProvider) == set(AI_PROVIDER_DEFAULTS)

@@ -1,78 +1,66 @@
-# Python
+# Local credentials, signing material and sessions
+.env
+.env.*
+!.env.example
+*.jks
+*.p12
+*.keystore
+data/x_cookies_*.json
+data/wechat_session.json
+data/mcp*.json
+
+# NewsRadar state
+data/config.json
+data/config*.json.bak*
+data/summaries/
+data/seen.json
+data/subscribers.json
+data/mcp-runs/
+/trends.md
+docs/_posts/*.md
+docs/lang-index/
+*.log
+
+# Android build outputs
+android/.gradle/
+android/local.properties
+*.apk
+*.aab
+
+# Local tools, virtual environments and tests
+.DS_Store
+.idea/
+.vscode/
+*.sw[op]
+*~
+todo.txt
+.venv
+venv/
+env/
+ENV/
+.uv/
+.pytest_cache
+.ruff_cache
+.coverage*
 __pycache__/
 *.py[cod]
 *$py.class
-*.so
 .Python
-build/
-develop-eggs/
+*.so
+
+# Package artifacts
 dist/
+build/
+.eggs/
+*.egg
+*.egg-info/
+.installed.cfg
+develop-eggs/
 downloads/
 eggs/
-.eggs/
 lib/
 lib64/
 parts/
 sdist/
 var/
 wheels/
-*.egg-info/
-.installed.cfg
-*.egg
-
-# Virtual environments
-venv/
-env/
-ENV/
-.venv
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# Environment variables
-.env
-.env.*
-!.env.example
-
-# Data files (keep structure, ignore content)
-data/config.json
-data/config*.json.bak*
-data/seen.json
-data/summaries/
-/trends.md
-data/subscribers.json
-data/mcp.secrets.json
-data/mcp-secrets.json
-data/mcp-runs/
-data/x_cookies_*.json
-data/wechat_session.json
-
-docs/_posts/*.md
-docs/lang-index/
-
-# Logs
-logs/*.log
-*.log
-
-# macOS
-.DS_Store
-
-# uv
-.uv/
-
-# todo
-todo.txt
-.ruff_cache
-.pytest_cache
-android/.gradle/
-android/local.properties
-android/.idea/
-*.jks
-*.p12
-*.keystore
-*.apk
-*.aab

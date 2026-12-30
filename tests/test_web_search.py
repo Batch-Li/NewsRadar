@@ -1,87 +1,71 @@
-"""web_search only returns results the summarizer can link."""
+"""Verify the search boundary without issuing network requests."""
+
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 
-from src.processing.tools import WebSearchTool
-
-_RELATIVE = {"title": "redirect", "href": "/go/v1/AT5gJRYJ", "body": ""}
+from src.processing import tools
 
 
-def _absolute(n: int) -> dict[str, str]:
-    return {"title": f"page {n}", "href": f"https://example.com/{n}", "body": "text"}
+@pytest.fixture
+def engine(monkeypatch):
+    factory = Mock()
+    monkeypatch.setattr(tools, "DDGS", factory)
+    return factory
 
 
-def _search(monkeypatch, *answers):
-    """Run the tool against a DDGS that returns these answers, one per call."""
-    calls = []
-
-    class FakeDDGS:
-        def __init__(self, **kwargs):
-            pass
-
-        def text(self, query, max_results):
-            calls.append(max_results)
-            return answers[len(calls) - 1]
-
-    monkeypatch.setattr("src.processing.tools.DDGS", FakeDDGS)
-    results = asyncio.run(WebSearchTool().execute({"query": "q"}))
-    # Over-fetching is what leaves absolute links to choose from.
-    assert all(requested == 10 for requested in calls)
-    return [r["url"] for r in results], len(calls)
+def search():
+    return asyncio.run(tools.WebSearchTool().execute({"query": "lunar atlas"}))
 
 
-@pytest.mark.parametrize("answers,urls,calls", [
-    ([[_RELATIVE, _absolute(1), _RELATIVE, _absolute(2), _absolute(3), _absolute(4)]],
-     [f"https://example.com/{n}" for n in (1, 2, 3)], 1),
-    ([[_RELATIVE] * 3, [_absolute(1)]], ["https://example.com/1"], 2),
-    ([[_RELATIVE] * 3, []], [], 2),
-    ([[]], [], 1),
-    ([[{"href": "http://"}, {"href": "HTTPS://Example.com/a"}]], ["HTTPS://Example.com/a"], 1),
-    ([[{"href": "javascript:alert(1)"}, {"href": "ftp://example.com/"}, {"href": None}, {}, _absolute(1)]],
-     ["https://example.com/1"], 1),
-    ([[{"href": " https://example.com/1\n"}]], ["https://example.com/1"], 1),
-], ids=["relative_links_are_skipped", "all_relative_is_retried", "nothing_absolute", "no_results",
-        "unlinkable_is_skipped", "other_schemes_and_missing_links_are_skipped", "padding_is_stripped"])
-def test_web_search_returns_absolute_links_only(monkeypatch, answers, urls, calls) -> None:
-    assert _search(monkeypatch, *answers) == (urls, calls)
+def result(link):
+    return {"href": link, "title": "Contours", "body": "Topography"}
 
 
-def test_web_search_returns_nothing_when_the_retry_raises(monkeypatch) -> None:
-    class FailingSecondTime:
-        calls = 0
-
-        def __init__(self, **kwargs):
-            pass
-
-        def text(self, query, max_results):
-            FailingSecondTime.calls += 1
-            if FailingSecondTime.calls > 1:
-                raise RuntimeError("rate limited")
-            return [_RELATIVE]
-
-    monkeypatch.setattr("src.processing.tools.DDGS", FailingSecondTime)
-
-    assert asyncio.run(WebSearchTool().execute({"query": "q"})) == []
-    assert FailingSecondTime.calls == 2
+PAGE = "https://atlas.example/moon?q=1#map"
 
 
-@pytest.mark.parametrize("seconds_per_answer,timeouts", [(40, [60, 20]), (70, [60])],
-                         ids=["retry_gets_the_time_left", "no_retry_after_the_deadline"])
-def test_web_search_attempts_share_the_search_timeout(monkeypatch, seconds_per_answer, timeouts) -> None:
-    clock, seen = [0.0], []
+@pytest.mark.parametrize(
+    "link",
+    ["/page", "//other.example/p", "data:text/html,a", "javascript:void(0)", "https:///p", "", None, 17],
+)
+def test_mixed_search_page_keeps_one_usable_result_and_stops(engine, link):
+    engine.return_value.text.return_value = [
+        result(link),
+        {"title": "No URL"},
+        result(f"  {PAGE}  "),
+    ]
+    assert search() == [{"title": "Contours", "url": PAGE, "text": "Topography"}]
+    engine.return_value.text.assert_called_once()
 
-    class SlowRedirects:
-        def __init__(self, **kwargs):
-            seen.append(kwargs["timeout"])
 
-        def text(self, query, max_results):
-            clock[0] += seconds_per_answer
-            return [_RELATIVE]
+@pytest.mark.parametrize(
+    "pages, links",
+    [
+        ([[]], []),
+        ([[result("../lost")], [result("http://atlas.example")]], ["http://atlas.example"]),
+        ([[result("/a")], [result("/b")]], []),
+        ([[result("/a")], TimeoutError("search expired")], []),
+    ],
+)
+def test_recovery_is_limited_to_one_nonempty_unusable_page(engine, pages, links):
+    engine.return_value.text.side_effect = pages
+    assert [row["url"] for row in search()] == links
+    assert engine.return_value.text.call_count == len(pages)
 
-    monkeypatch.setattr("src.processing.tools.DDGS", SlowRedirects)
-    monkeypatch.setattr("src.processing.tools.monotonic", lambda: clock[0])
-    monkeypatch.setenv("NEWSRADAR_WEB_SEARCH_TIMEOUT", "60")
 
-    assert asyncio.run(WebSearchTool().execute({"query": "q"})) == []
-    assert seen == timeouts
+@pytest.mark.parametrize("elapsed", [3, 10, 12])
+def test_deadline_applies_to_both_attempts(monkeypatch, engine, elapsed):
+    now = 120
+
+    def response(*args, **kwargs):
+        nonlocal now
+        now += elapsed
+        return [result("/lost")]
+
+    monkeypatch.setattr(tools, "monotonic", lambda: now)
+    engine.return_value.text.side_effect = response
+    assert tools._search_links("map", 10) == []
+    budgets = [request.kwargs["timeout"] for request in engine.call_args_list]
+    assert budgets == ([10, 7] if elapsed == 3 else [10])

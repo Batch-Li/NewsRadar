@@ -1,7 +1,8 @@
-"""Small, read-only BM25 search over NewsRadar's Markdown digests."""
+"""Read past Markdown digests into a searchable, per-batch archive."""
 
 import asyncio
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 import html
@@ -17,69 +18,65 @@ from ..ai.localization import LABELS
 from ..common.links import encode_digest_url
 from .deduplication import deduplication_url_key
 
+
 logger = logging.getLogger(__name__)
 
-_FILENAME = re.compile(r"^newsradar-(\d{4}-\d{2}-\d{2})(?:-.*)?\.md$")
-# Older digests use H2 for news; Profile-grouped digests use H3.
+_FILENAME = re.compile(r"newsradar-(\d{4}-\d\d-\d\d)(?:-.*)?\.md")
 _ITEM = re.compile(
-    r"^#{2,3} \[((?:\\.|[^\\\]])+)\]\((https?://\S+)\)[^\n]*\n",
+    r"^#{2,3}[ \t]+\[(?P<title>(?:\\.|[^\]\\\n])+)\]\((?P<url>https?://[^\s]+)\).*$",
     re.MULTILINE,
 )
-_TAG_LABELS = "|".join(re.escape(labels["tags"]) for labels in LABELS.values())
-_TAGS = re.compile(rf"^\*\*(?:{_TAG_LABELS})\*\*[:：]\s*(.*)$", re.MULTILINE)
-# A source name can include a Markdown-escaped underscore, e.g. google\_news.
-_SOURCE_LINE = re.compile(r"^(?:[a-z]|\\?_)+ · ")
+_TAG_LABELS = "|".join(re.escape(translation["tags"]) for translation in LABELS.values())
+_TAGS = re.compile(rf"^\*\*(?:{_TAG_LABELS})\*\*[ \t]*[:：][ \t]*(.*)$", re.MULTILINE)
+_SOURCE_LINE = re.compile(r"^[a-z_]+[ \t]+·")
+_MARKDOWN_ESCAPE = re.compile(r"\\([!#*()+.\[\]{}_<>|\\\x60-])")
+_SEPARATOR = re.compile(r"^---[ \t]*$", re.MULTILINE)
 
-# Search-only normalization. NFKC would also conflate technical terms like X² and X2.
-_FULLWIDTH_ASCII = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
-_ARABIC_VOWEL_SIGNS = re.compile("[\u064b-\u065f\u0670]")
-_STOP_WORDS = set("a an and are as at be by for from in is it of on or the to was with".split())
+_FULLWIDTH_ASCII = {n: n - 0xFEE0 for n in range(0xFF01, 0xFF5F)}
+_ARABIC_VOWEL_SIGNS = dict.fromkeys(range(0x064B, 0x0660))
+_STOP_WORDS = frozenset("a an and are as at be by for from in is it of on or the to was with".split())
 
-# A word ends where the script changes: Arabic writes "and" or "to" together with the next
-# word, also with a Latin name, and Japanese writes kana right behind kanji.
-# Group 1 is indexed in pairs of characters: Chinese and Japanese have no spaces, and
-# Korean words carry endings.
-_LATIN = "0-9a-z\u00e0-\u00f6\u00f8-\u02af\u1e00-\u1eff"
-_HAN = "\u3005-\u3007\u3400-\u9fff"
-_KANA = "\u3041-\u30fa\u30fc-\u30ff"  # without the middle dot
-_HANGUL = "\uac00-\ud7a3"
+# Keep scripts separate at word boundaries, including in unspaced multilingual
+# strings. Dots inside Latin names and version numbers carry information.
+_LATIN = "a-z0-9À-ÖØ-öø-ɏḀ-ỿ"
+_HAN = "々〆〇㐀-䶿一-鿿"
+_KANA = "ぁ-ゖゝ-ゟァ-ヺー-ヿ"
+_HANGUL = "가-힣"
 _WORDS = re.compile(
-    rf"([{_HAN}]+|[{_KANA}]+|[{_HANGUL}]+)"
-    rf"|[{_LATIN}]+(?:\.[{_LATIN}]+)*[+#]*"
-    rf"|[^\W_{_LATIN}{_HAN}{_KANA}{_HANGUL}]+"
+    rf"(?P<latin>[{_LATIN}]+(?:\.[{_LATIN}]+)*[+#]*)"
+    rf"|(?P<han>[{_HAN}]+)|(?P<kana>[{_KANA}]+)|(?P<hangul>[{_HANGUL}]+)"
+    rf"|(?P<other>[^\W_{_LATIN}{_HAN}{_KANA}{_HANGUL}]+)"
 )
 
 
 def _plain_text(text: str) -> str:
-    text = re.sub(r"\\([\\`*_{}\[\]<>()#+!|.-])", r"\1", text)
-    return html.unescape(text).replace("`", "").strip()
+    unescaped = _MARKDOWN_ESCAPE.sub(r"\1", text)
+    return html.unescape(unescaped.replace("\x60", "")).strip()
 
 
 def _tokenize(text: str) -> list[str]:
-    """Use whole words and overlapping CJK bigrams, without a segmenter."""
-    # Strip optional marks before splitting words. Fold width last: it preserves
-    # character offsets, so we can still distinguish fullwidth ＩＴ from English it.
-    text = unicodedata.normalize("NFC", text).casefold()
-    text = _ARABIC_VOWEL_SIGNS.sub("", text)
-    normalized = text if text.isascii() else text.translate(_FULLWIDTH_ASCII)
-
-    terms = []
-    for match in _WORDS.finditer(normalized):
-        word = match[0]
-        if match[1] and len(word) > 1:
-            terms.extend(word[index:index + 2] for index in range(len(word) - 1))
-        elif text[match.start():match.end()] not in _STOP_WORDS:
-            terms.append(word)
-    return terms
+    folded = unicodedata.normalize("NFC", text).casefold().translate(_ARABIC_VOWEL_SIGNS)
+    narrow = folded.translate(_FULLWIDTH_ASCII)
+    tokens: list[str] = []
+    for match in _WORDS.finditer(narrow):
+        token = match.group()
+        if match.lastgroup in ("han", "kana", "hangul") and len(token) > 1:
+            tokens.extend(token[i:i + 2] for i in range(len(token) - 1))
+        elif token not in _STOP_WORDS or folded[match.start():match.end()] != token:
+            # Full-width abbreviations such as ＩＴ can be meaningful terms.
+            tokens.append(token)
+    return tokens
 
 
 def _url_key(url: str) -> object:
-    # Digest links are percent-encoded by the renderer; item URLs may not be.
-    encoded = encode_digest_url(url)
     try:
-        return deduplication_url_key(encoded)
-    except ValueError:  # An archived link can be malformed.
-        return urldefrag(encoded)[0].rstrip("/")
+        return deduplication_url_key(encode_digest_url(url))
+    except ValueError:
+        # A malformed port in one historical link need not invalidate the file.
+        try:
+            return urldefrag(url).url.rstrip("/")
+        except ValueError:
+            return url.partition("#")[0].rstrip("/")
 
 
 @dataclass(frozen=True)
@@ -91,63 +88,103 @@ class HistoryEntry:
     filename: str
     terms: Counter[str]
 
+    def result(self) -> dict[str, str]:
+        excerpt = (self.summary or self.title)[:500]
+        return {
+            "title": f"{self.digest_date.isoformat()} — {self.title}",
+            "url": self.url,
+            "text": (
+                f"NewsRadar archive: {self.filename}. "
+                "Date is the digest date, not a verified event date.\n"
+                f"Archived summary: {excerpt}"
+            ),
+        }
+
+
+def _primary_paragraph(body: str) -> str:
+    # Secondary blocks, discussions and links are not evidence about the
+    # original event. Without a primary block, use the headline alone.
+    paragraph = re.split(r"\n[ \t]*\n", body.strip(), maxsplit=1)[0]
+    plain = _plain_text(paragraph)
+    if paragraph.startswith(("*", "#", "---")) or _SOURCE_LINE.match(plain):
+        return ""
+    return plain
+
+
+def _stories(markdown: str, day: date, filename: str) -> Iterator[HistoryEntry]:
+    headings = list(_ITEM.finditer(markdown))
+    for i, heading in enumerate(headings):
+        stop = headings[i + 1].start() if i + 1 < len(headings) else len(markdown)
+        body = _SEPARATOR.split(markdown[heading.end():stop], maxsplit=1)[0]
+        title = _plain_text(heading["title"])
+        summary = _primary_paragraph(body)
+        tags = " ".join(_TAGS.findall(body))
+        headline = Counter(_tokenize(title))
+        terms = headline + headline
+        terms.update(_tokenize(summary))
+        terms.update(_tokenize(_plain_text(tags)))
+        yield HistoryEntry(title, html.unescape(heading["url"]), summary, day, filename, terms)
+
 
 def _read_entries(directory: Path) -> list[HistoryEntry]:
-    entries = []
-    for path in sorted(directory.glob("newsradar-*.md")):
-        filename = _FILENAME.fullmatch(path.name)
-        if not filename:
+    index: list[HistoryEntry] = []
+    for file in sorted(directory.glob("newsradar-*.md")):
+        match = _FILENAME.fullmatch(file.name)
+        if not match or not file.is_file():
             continue
         try:
-            digest_date = date.fromisoformat(filename[1])
+            day = date.fromisoformat(match[1])
         except ValueError:
             continue
         try:
-            markdown = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
-            logger.warning("Could not read history file %s: %s", path.name, exc)
+            markdown = file.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as error:
+            logger.warning("Skipping unreadable digest %s (%s)", file.name, type(error).__name__)
             continue
-
-        headings = list(_ITEM.finditer(markdown))
-        for index, heading in enumerate(headings):
-            end = headings[index + 1].start() if index + 1 < len(headings) else len(markdown)
-            body = markdown[heading.end():end].split("\n---", 1)[0].strip()
-            summary = re.split(r"\n\s*\n", body, maxsplit=1)[0]
-            # Only the leading main summary is evidence. Exclude background,
-            # previous history callbacks, comments, and reference lists.
-            if summary.startswith(("#", "<", "*")) or _SOURCE_LINE.match(summary):
-                summary = ""
-            title, url = _plain_text(heading[1]), html.unescape(heading[2])
-            summary = _plain_text(summary)
-            tags = " ".join(_TAGS.findall(body))
-            terms = Counter(_tokenize(f"{title} {title} {summary} {tags}"))
-            entries.append(HistoryEntry(title, url, summary, digest_date, path.name, terms))
-    return entries
+        index.extend(_stories(markdown, day, file.name))
+    return index
 
 
 def _rank(entries: list[HistoryEntry], query: str) -> list[HistoryEntry]:
-    """BM25 with k1=1.5, b=0.75; dates break equal-score ties."""
-    terms = set(_tokenize(query))
-    if not entries or not terms:
+    """BM25 over this time window, with newer digests winning ties."""
+    wanted = set(_tokenize(query))
+    if not entries or not wanted:
         return []
-    lengths = [sum(entry.terms.values()) for entry in entries]
-    average_length = sum(lengths) / len(entries) or 1
-    idf = {}
-    for term in terms:
-        frequency = sum(term in entry.terms for entry in entries)
-        idf[term] = math.log(1 + (len(entries) - frequency + 0.5) / (frequency + 0.5))
 
-    scored = []
-    for entry, length in zip(entries, lengths):
+    frequency: Counter[str] = Counter()
+    sizes = []
+    for story in entries:
+        sizes.append(story.terms.total())
+        frequency.update(wanted.intersection(story.terms))
+    if not frequency:
+        return []
+
+    n = len(entries)
+    mean_size = sum(sizes) / n
+    weights = {
+        word: math.log((n + 1) / (count + 0.5))
+        for word, count in sorted(frequency.items())
+    }
+    k1, b = 1.2, 0.75
+    ranked = []
+    for story, length in zip(entries, sizes):
+        adjustment = k1 * (1 - b + b * length / mean_size)
         score = 0.0
-        normalization = 1.5 * (0.25 + 0.75 * length / average_length)
-        for term in terms:
-            frequency = entry.terms[term]
-            score += idf[term] * frequency * 2.5 / (frequency + normalization)
+        for word, weight in weights.items():
+            hits = story.terms[word]
+            if hits:
+                score += weight * (k1 + 1) * hits / (adjustment + hits)
         if score > 0:
-            scored.append((score, entry))
-    scored.sort(key=lambda pair: (pair[0], pair[1].digest_date), reverse=True)
-    return [entry for _, entry in scored]
+            ranked.append((score, story.digest_date, story))
+    ranked.sort(key=lambda row: row[:2], reverse=True)
+    return [story for _, _, story in ranked]
+
+
+def search_term(tool: str, arguments: dict[str, Any]) -> str:
+    raw = arguments.get("query")
+    if isinstance(raw, str) and (term := raw.strip()):
+        return term
+    raise ValueError(f"{tool} requires a non-empty query")
 
 
 class HistorySearchTool:
@@ -160,12 +197,18 @@ class HistorySearchTool:
 
     @staticmethod
     def validate_arguments(arguments: dict[str, Any]) -> None:
-        query = arguments.get("query")
-        if not isinstance(query, str) or not query.strip():
-            raise ValueError("history_search requires a non-empty query")
+        search_term(HistorySearchTool.name, arguments)
         days = arguments.get("days", 90)
         if type(days) is not int or not 1 <= days <= 365:
             raise ValueError("history_search days must be an integer from 1 to 365")
+
+    async def _archive(self) -> list[HistoryEntry]:
+        if self.summaries_dir is None:
+            return []
+        async with self._load_lock:
+            if self._entries is None:
+                self._entries = await asyncio.to_thread(_read_entries, self.summaries_dir)
+            return self._entries
 
     async def execute(
         self,
@@ -175,37 +218,18 @@ class HistorySearchTool:
         exclude_url: str = "",
     ) -> list[dict[str, str]]:
         self.validate_arguments(arguments)
-        query = arguments["query"]
-        days = arguments.get("days", 90)
-        if self.summaries_dir is None:
-            return []
-
-        async with self._load_lock:
-            if self._entries is None:
-                self._entries = await asyncio.to_thread(_read_entries, self.summaries_dir)
-
         today = datetime.now(timezone.utc).date()
-        before = min(before, today) if before else today
-        since = before - timedelta(days=days)
-        entries = [entry for entry in self._entries if since <= entry.digest_date < before]
-        ranked = await asyncio.to_thread(_rank, entries, query)
-
-        results = []
-        seen = {_url_key(exclude_url)}
-        for entry in ranked:
-            key = _url_key(entry.url)
+        end = min(today, before) if before else today
+        start = end - timedelta(days=arguments.get("days", 90))
+        eligible = [row for row in await self._archive() if start <= row.digest_date < end]
+        seen = {_url_key(exclude_url)} if exclude_url else set()
+        results: list[dict[str, str]] = []
+        for row in _rank(eligible, arguments["query"]):
+            key = _url_key(row.url)
             if key in seen:
                 continue
             seen.add(key)
-            results.append({
-                "title": f"{entry.digest_date.isoformat()} — {entry.title}",
-                "url": entry.url,
-                "text": (
-                    f"NewsRadar archive: {entry.filename}. "
-                    "Date is the digest date, not a verified event date.\n"
-                    f"Archived summary: {entry.summary[:500] or entry.title}"
-                ),
-            })
+            results.append(row.result())
             if len(results) == 3:
                 break
         return results

@@ -37,7 +37,7 @@ final class DigestEngine {
     private static final Pattern NAME = Pattern.compile("[a-z]{3,}");
     private static final Pattern NEGATION = Pattern.compile("不实|辟谣|否认|未曾|没有|并未|取消|澄清|假消息|非真|\\b(?:not|never|denied|false)\\b");
     private static final Pattern QUALIFIER = Pattern.compile("网传|据传|疑似|传闻|或将|可能|辟谣|澄清|否认|更正|自述|不实|尚未|据称|有望|传言|[?？]|\\b(?:rumou?rs?|allegedly|may|might|reportedly)\\b", Pattern.CASE_INSENSITIVE);
-    private static final Pattern SEARCH = Pattern.compile("^https://(?:x\\.com/search\\?|www\\.reddit\\.com/search/\\?|s\\.weibo\\.com/weibo\\?|www\\.xiaohongshu\\.com/search_result\\?|search\\.bilibili\\.com/|www\\.douyin\\.com/search/|www\\.zhihu\\.com/search\\?)",Pattern.CASE_INSENSITIVE);
+    private static final Pattern SEARCH = Pattern.compile("^https://(?:x\\.com/search\\?|www\\.reddit\\.com/search/\\?|s\\.weibo\\.com/weibo\\?|www\\.baidu\\.com/s\\?|search\\.bilibili\\.com/|www\\.douyin\\.com/search/|www\\.zhihu\\.com/search\\?)",Pattern.CASE_INSENSITIVE);
     private static final Pattern FILLER = Pattern.compile("标题(中|里|未|没有|提到|指出)|未披露具体|未在标题|资料未提|报道未说明|引发(了)?(广泛)?(热议|关注)|值得关注|尚待证实|有待观察|根据(所给|输入)|暂无更多");
     private static final Pattern ATTRIBUTION = Pattern.compile("官方|警方|权威|政府|专家|证实|确认|通报|宣布|已获批|首次|全球首|导致|造成|因此");
     private static final Pattern URL = Pattern.compile("(?i)https?://\\S+");

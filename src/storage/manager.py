@@ -1,11 +1,10 @@
-"""Storage manager for configuration and state persistence."""
+"""Read validated NewsRadar settings and publish complete files under the data directory."""
 
 import json
 import os
 import re
-import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
@@ -13,188 +12,176 @@ from ..common.files import atomic_write_text
 from ..models import Config
 
 
-# Matches ${VAR_NAME} in string config values. Names follow env-var rules
-# (ASCII letters, digits, underscore; must not start with a digit).
-_ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_ENV_VAR_PATTERN = re.compile(r"\$\{([A-Za-z_][A-Za-z_0-9]*)\}")
+
+
+class ConfigError(ValueError):
+    """A saved document could not be read as a valid application record."""
 
 
 def safe_output_path(root: Path, filename: str) -> Path:
-    """Return an output path only when it resolves below root."""
-    resolved_root = root.resolve()
-    candidate = (resolved_root / filename).resolve()
-    if candidate.parent != resolved_root:
-        raise ValueError(f"Output path escapes intended root: {candidate}")
-    return candidate
+    """Resolve links and require the resulting file to be a direct child of root."""
+    folder = root.resolve()
+    target = (folder / filename).resolve()
+    if target.parent == folder and target != folder:
+        return target
+    raise ValueError(f"Output path escapes intended root: {target}")
 
 
 def _expand_env_vars(value: Any) -> Any:
-    """Recursively expand ``${VAR}`` references inside any string leaves.
-
-    Containers (dicts, lists, tuples) are walked; non-string leaves are
-    returned unchanged. Strings with no ``${...}`` tokens are returned
-    unchanged. References to unset variables are **left as-is**, so
-    ``${MISSING}`` round-trips to ``${MISSING}`` and surfaces as a clear
-    downstream error rather than a silent empty string.
-
-    This is intentionally identical to the behaviour ``RSSScraper`` uses
-    for RSS feed URLs, so a single ``${VAR}`` convention works everywhere
-    in the config (AI ``base_url``, feed URLs, webhook URLs, ...).
-    """
+    """Expand each reference once, retaining unknown variables and object keys."""
     if isinstance(value, str):
-        return _ENV_VAR_PATTERN.sub(
-            lambda m: os.environ.get(m.group(1), m.group(0)),
-            value,
-        )
-    if isinstance(value, dict):
-        return {k: _expand_env_vars(v) for k, v in value.items()}
+        return _ENV_VAR_PATTERN.sub(lambda m: os.environ.get(m[1], m[0]), value)
     if isinstance(value, list):
-        return [_expand_env_vars(v) for v in value]
-    if isinstance(value, tuple):
-        return tuple(_expand_env_vars(v) for v in value)
+        return list(map(_expand_env_vars, value))
+    if isinstance(value, dict):
+        return {key: _expand_env_vars(child) for key, child in value.items()}
     return value
 
 
-def _restore_env_refs(new: Any, loaded: Any, raw: Any) -> Any:
-    """Put the file's ``${VAR}`` references back where the value did not change.
+def _uses_environment(value: Any) -> bool:
+    """Look for expressions in decoded JSON, including JSON-escaped dollar signs."""
+    if isinstance(value, dict):
+        return any(map(_uses_environment, value.values()))
+    if isinstance(value, list):
+        return any(map(_uses_environment, value))
+    return isinstance(value, str) and _ENV_VAR_PATTERN.search(value) is not None
 
-    ``loaded`` is what the file's ``raw`` values expanded to.
-    """
-    if isinstance(new, dict) and isinstance(loaded, dict) and isinstance(raw, dict):
-        return {k: _restore_env_refs(v, loaded.get(k), raw.get(k)) for k, v in new.items()}
-    if isinstance(new, list) and isinstance(loaded, list) and isinstance(raw, list):
-        return [_restore_list_item(v, loaded, raw) for v in new]
-    if new == loaded and isinstance(raw, str) and _ENV_VAR_PATTERN.search(raw):
-        return raw
+
+def _restore_env_refs(new: Any, loaded: Any, raw: Any) -> Any:
+    """Compare normalized values, recovering the source expression for unchanged fields."""
+    if isinstance(raw, str):
+        if _ENV_VAR_PATTERN.search(raw) and type(new) is type(loaded) and new == loaded:
+            return raw
+    elif isinstance(raw, dict) and isinstance(loaded, dict) and isinstance(new, dict):
+        return {
+            key: _restore_env_refs(value, loaded[key], raw[key])
+            if key in loaded and key in raw else value
+            for key, value in new.items()
+        }
+    elif isinstance(raw, list) and isinstance(loaded, list) and isinstance(new, list):
+        return [_restore_list_item(item, loaded, raw) for item in new]
     return new
 
 
 def _restore_list_item(item: Any, loaded: list, raw: list) -> Any:
-    """Restore references in a list item, which may have moved or been edited."""
-    for old, old_raw in zip(loaded, raw):
-        if old == item:
-            return _restore_env_refs(item, old, old_raw)
-    # An edited item equals no old one, so compare its fields with each of them.
-    for old, old_raw in zip(loaded, raw):
-        item = _restore_env_refs(item, old, old_raw)
+    """An edited list may contain moved entries, new entries, and renamed feeds."""
+    for previous, document in zip(loaded, raw):
+        if item == previous:
+            return _restore_env_refs(item, previous, document)
+
+    # Without an exact match, only restore fields that still match at the
+    # same relative key. Never assume the old list index identifies a feed.
+    if isinstance(item, dict):
+        for previous, document in zip(loaded, raw):
+            if isinstance(document, dict):
+                item = _restore_env_refs(item, previous, document)
     return item
 
 
-class ConfigError(ValueError):
-    """Raised when configuration is missing or invalid."""
+class _Settings(NamedTuple):
+    text: str
+    document: dict
+    model: Config
 
-    pass
+
+def _read_settings(path: Path) -> _Settings:
+    try:
+        text = path.read_bytes().decode("utf-8")
+        document = json.loads(text)
+    except FileNotFoundError:
+        raise FileNotFoundError(f"Configuration file not found: {path}") from None
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"Invalid JSON in configuration file {path}: {exc}") from None
+
+    try:
+        model = Config.model_validate(_expand_env_vars(document))
+    except ValidationError as exc:
+        # Validation inputs can include expanded API credentials.
+        errors = exc.errors(include_input=False, include_url=False, include_context=False)
+        fields = [
+            f"{'.'.join(map(str, error['loc'])) or 'config'}: {error['type']}"
+            for error in errors
+        ]
+        raise ConfigError(
+            f"Configuration validation failed for {path}\n" + "\n".join(fields)
+        ) from None
+    return _Settings(text, document, model)
 
 
 class StorageManager:
-    """Manages file-based storage for configuration and state."""
+    """Keep the selected configuration path separate from generated state."""
 
     def __init__(self, data_dir: str = "data", config_path: str | None = None):
         self.data_dir = Path(data_dir)
-        self.config_path = Path(config_path) if config_path is not None else self.data_dir / "config.json"
+        self.config_path = Path(config_path) if config_path else self.data_dir / "config.json"
         self.summaries_dir = self.data_dir / "summaries"
-
-        self.data_dir.mkdir(parents=True, exist_ok=True)
         self.summaries_dir.mkdir(parents=True, exist_ok=True)
+        self._loaded: tuple[str, dict] | None = None
 
     def load_config(self) -> Config:
-        if not self.config_path.exists():
-            raise FileNotFoundError(
-                f"Configuration file not found: {self.config_path}\n"
-                f"Please create it based on the template in README.md"
-            )
-
-        try:
-            with open(self.config_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except json.JSONDecodeError as e:
-            raise ConfigError(
-                f"Invalid JSON in configuration file: {self.config_path}\n" f"Error: {e}"
-            ) from e
-
-        # Expand ${VAR} references in every string value before pydantic
-        # validation. Keeps credentials / private endpoints / tenant IDs
-        # out of the JSON file so it is safe to commit to a public repo.
-        data = _expand_env_vars(data)
-
-        try:
-            return Config.model_validate(data)
-        except ValidationError as e:
-            raise ConfigError(
-                f"Configuration validation failed for {self.config_path}\n"
-                f"Details: {e}"
-            ) from e
+        settings = _read_settings(self.config_path)
+        # Preserve a separate comparison value even if the caller mutates the model
+        # or an environment variable changes before the next save.
+        self._loaded = (settings.text, settings.model.model_dump(mode="json"))
+        return settings.model
 
     def save_config(self, config: Config, backup: bool = True) -> Path:
-        """Save configuration to config.json, optionally backing up the existing file.
+        path = self.config_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        values = config.model_dump(mode="json")
+        output = values
+        try:
+            previous = _read_settings(path)
+        except FileNotFoundError:
+            previous = None
 
-        ``${VAR}`` references in the existing file are kept, so that saving a
-        loaded config does not write the expanded secrets into it.
+        if previous is not None and _uses_environment(previous.document):
+            if self._loaded is not None and self._loaded[0] == previous.text:
+                baseline = self._loaded[1]
+            else:
+                baseline = previous.model.model_dump(mode="json")
+            output = _restore_env_refs(values, baseline, previous.document)
 
-        Args:
-            config: The Config object to save.
-            backup: If True and config.json exists, copy it to config.json.bak first.
-
-        Returns:
-            Path to the saved config file.
-
-        Raises:
-            ConfigError: If the existing file is not a valid config. It is left
-                as it is, because its references could not be kept.
-        """
-        self.config_path.parent.mkdir(parents=True, exist_ok=True)
-
-        data = config.model_dump(mode="json")
-        if self.config_path.exists():
-            loaded = self.load_config().model_dump(mode="json")
-            raw = json.loads(self.config_path.read_text(encoding="utf-8"))
-            data = _restore_env_refs(data, loaded, raw)
-
-        if backup and self.config_path.exists():
-            shutil.copy2(self.config_path, self.config_path.with_suffix(".json.bak"))
-
-        content = json.dumps(data, indent=2, ensure_ascii=False)
-        atomic_write_text(self.config_path, f"{content}\n")
-
-        return self.config_path
+        text = json.dumps(output, indent=2, ensure_ascii=False) + "\n"
+        if backup and previous is not None:
+            atomic_write_text(path.with_suffix(".json.bak"), previous.text)
+        atomic_write_text(path, text)
+        self._loaded = (text, values)
+        return path
 
     def save_daily_summary(self, date: str, markdown: str, language: str = "en") -> Path:
         filename = f"newsradar-{date}-{language}.md"
-        filepath = safe_output_path(self.summaries_dir, filename)
+        destination = safe_output_path(self.summaries_dir, filename)
+        atomic_write_text(destination, markdown)
+        return destination
 
-        atomic_write_text(filepath, markdown)
-
-        return filepath
+    @property
+    def _subscriber_path(self) -> Path:
+        return self.data_dir / "subscribers.json"
 
     def load_subscribers(self) -> list:
-        """Loads the list of email subscribers."""
-        subscribers_path = self.data_dir / "subscribers.json"
-        if not subscribers_path.exists():
-            return []
-
+        path = self._subscriber_path
         try:
-            with open(subscribers_path, "r", encoding="utf-8") as f:
-                subscribers = json.load(f)
-        except (json.JSONDecodeError, UnicodeError) as exc:
-            raise ConfigError(f"Invalid subscriber file: {subscribers_path}") from exc
-        if not isinstance(subscribers, list) or any(not isinstance(address, str) for address in subscribers):
-            raise ConfigError(f"Invalid subscriber list: {subscribers_path}; expected a list of strings")
-        return subscribers
+            addresses = json.loads(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ConfigError(f"Cannot read subscriber list from {path}") from None
+        if isinstance(addresses, list) and all(isinstance(addr, str) for addr in addresses):
+            return addresses
+        raise ConfigError(f"Expected a list of subscriber addresses in {path}")
 
     def add_subscriber(self, email_addr: str):
-        """Adds a new subscriber email."""
-        subscribers = self.load_subscribers()
-        if email_addr not in subscribers:
-            subscribers.append(email_addr)
-            self._save_subscribers(subscribers)
+        addresses = self.load_subscribers()
+        if email_addr not in addresses:
+            self._save_subscribers([*addresses, email_addr])
 
     def remove_subscriber(self, email_addr: str):
-        """Removes a subscriber email."""
-        subscribers = self.load_subscribers()
-        if email_addr in subscribers:
-            subscribers.remove(email_addr)
-            self._save_subscribers(subscribers)
+        addresses = self.load_subscribers()
+        if email_addr in addresses:
+            addresses.remove(email_addr)
+            self._save_subscribers(addresses)
 
     def _save_subscribers(self, subscribers: list):
-        """Helper to save subscribers list."""
-        subscribers_path = self.data_dir / "subscribers.json"
-        atomic_write_text(subscribers_path, json.dumps(subscribers, indent=2))
+        atomic_write_text(self._subscriber_path, json.dumps(subscribers, indent=2))

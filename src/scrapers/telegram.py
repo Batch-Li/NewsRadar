@@ -1,12 +1,11 @@
-"""Telegram public channel scraper implementation."""
+"""Read public Telegram web previews and preserve message attribution."""
 
 import asyncio
 import logging
 from datetime import datetime
-from typing import List, Optional
 
 import httpx
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Tag
 from pydantic import HttpUrl, ValidationError
 
 from .. import __version__
@@ -17,137 +16,112 @@ from .base import BaseScraper, FetchResult
 from .social import post_title
 
 logger = logging.getLogger(__name__)
-
-TELEGRAM_WEB_BASES = (
-    "https://telegram.me/s",
-    "https://telegram.dog/s",
-    "https://t.me/s",
-)
 TELEGRAM_LINK_BASE = "https://telegram.me"
+TELEGRAM_WEB_BASES = ("https://telegram.me/s", "https://telegram.dog/s", "https://t.me/s")
 USER_AGENT = f"Mozilla/5.0 (compatible; NewsRadar/{__version__})"
+_PREVIEW_HOSTS = frozenset(HttpUrl(url).host for url in TELEGRAM_WEB_BASES)
+
+
+def _article_url(body: Tag) -> HttpUrl | None:
+    for anchor in body.select("a[href]"):
+        try:
+            candidate = HttpUrl(anchor["href"])
+        except ValidationError:
+            continue
+        if candidate.host not in _PREVIEW_HOSTS:
+            return candidate
+    return None
 
 
 class TelegramScraper(BaseScraper):
-    """Scraper for Telegram public channels via web preview."""
-
     def __init__(self, config: TelegramConfig, http_client: httpx.AsyncClient):
         super().__init__(config.model_dump(), http_client)
         self.telegram_config = config
 
     async def fetch(self, since: datetime) -> FetchResult:
         result = FetchResult()
-        if not self.config.get("enabled", True):
-            return result
-
-        tasks = []
-        for channel_cfg in self.telegram_config.channels:
-            if channel_cfg.enabled:
-                tasks.append(result.collect(channel_cfg.channel, self._fetch_channel(channel_cfg, since)))
-
-        await asyncio.gather(*tasks)
+        if self.telegram_config.enabled:
+            for channel in self.telegram_config.channels:
+                if channel.enabled:
+                    await result.collect(channel.channel, self._fetch_channel(channel, ensure_utc(since)))
         return result
 
-    async def _fetch_channel(self, cfg: TelegramChannelConfig, since: datetime) -> List[ContentItem]:
-        headers = {"User-Agent": USER_AGENT}
-        failures = []
+    async def _preview(self, url: str) -> str:
+        options = {
+            "headers": {"User-Agent": USER_AGENT},
+            "follow_redirects": True,
+            "timeout": 120.0,
+        }
+        page = await self.client.get(url, **options)
+        if page.status_code == 429:
+            delay = retry_delay_within_budget(page.headers.get("Retry-After"))
+            if delay is not None:
+                await asyncio.sleep(delay)
+                page = await self.client.get(url, **options)
+        page.raise_for_status()
+        return page.text
 
-        for web_base in TELEGRAM_WEB_BASES:
-            url = f"{web_base}/{cfg.channel}"
+    async def _fetch_channel(self, cfg: TelegramChannelConfig, since: datetime) -> list[ContentItem]:
+        error = None
+        for origin in TELEGRAM_WEB_BASES:
             try:
-                response = await self.client.get(url, headers=headers, follow_redirects=True, timeout=120.0)
-                if response.status_code == 429:
-                    retry_after = retry_delay_within_budget(response.headers.get("Retry-After"))
-                    if retry_after is not None:
-                        logger.warning("Telegram rate limited for %s, retrying after %gs", cfg.channel, retry_after)
-                        await asyncio.sleep(retry_after)
-                        response = await self.client.get(url, headers=headers, follow_redirects=True, timeout=120.0)
-                response.raise_for_status()
-                return self._parse_channel_html(response.text, cfg, since)
+                html = await self._preview(f"{origin}/{cfg.channel}")
             except httpx.HTTPError as exc:
-                failures.append(exc)
-                logger.warning(
-                    "Telegram request failed for %s via %s: [%s] %r",
-                    cfg.channel,
-                    web_base,
-                    type(exc).__name__,
-                    exc,
-                )
-
-        last_failure = failures[-1]
+                logger.warning("Telegram preview failed via %s (%s)", origin, type(exc).__name__)
+                error = exc
+                continue
+            return self._parse_channel_html(html, cfg, since)
         raise RuntimeError(
-            f"All Telegram endpoints failed for {cfg.channel}: "
-            f"{type(last_failure).__name__}: {last_failure}"
-        ) from last_failure
+            f"All Telegram endpoints failed for {cfg.channel}: {type(error).__name__}: {error}"
+        ) from error
 
     def _parse_channel_html(
         self, html: str, cfg: TelegramChannelConfig, since: datetime
-    ) -> List[ContentItem]:
-        soup = BeautifulSoup(html, "html.parser")
-        messages = soup.select("div.tgme_widget_message[data-post]")
-        # Telegram redirects group previews to a landing page with HTTP 200.
-        if not messages and soup.select_one("div.tgme_page"):
+    ) -> list[ContentItem]:
+        document = BeautifulSoup(html, "html.parser")
+        messages = document.select("div.tgme_widget_message")
+        if not messages and document.select_one(".tgme_page"):
             raise ValueError("Telegram returned a landing page. Use a public channel with a web preview.")
-
-        items = []
-        for msg in messages[-cfg.fetch_limit:]:
-            item = self._parse_message(msg, cfg, since)
-            if item:
-                items.append(item)
-        return items
+        # The preview lists the oldest messages first. Apply the inspection
+        # limit before parsing so media-only messages count toward the cap.
+        return [
+            item
+            for message in messages[-cfg.fetch_limit:]
+            if (item := self._parse_message(message, cfg, since)) is not None
+        ]
 
     def _parse_message(
-        self, msg_el, cfg: TelegramChannelConfig, since: datetime
-    ) -> Optional[ContentItem]:
-        channel = cfg.channel
-        # Extract message ID
-        data_post = msg_el.get("data-post", "")
-        msg_id = data_post.split("/")[-1] if "/" in data_post else data_post
-        if not msg_id:
+        self, msg_el: Tag, cfg: TelegramChannelConfig, since: datetime
+    ) -> ContentItem | None:
+        key = msg_el.get("data-post", "").rpartition("/")[2]
+        stamp = msg_el.select_one("time[datetime]")
+        published = parse_timestamp(stamp["datetime"]) if stamp else None
+        if not key or not published or published < ensure_utc(since):
             return None
 
-        time_el = msg_el.select_one("time[datetime]")
-        published_at = parse_timestamp(time_el["datetime"]) if time_el else None
-        if published_at is None or published_at < ensure_utc(since):
+        # Reply previews share the generic text class with the message itself.
+        body = msg_el.select_one("div.tgme_widget_message_text.js-message_text")
+        if body is None:
             return None
-
-        # Extract message text
-        text_el = msg_el.select_one("div.tgme_widget_message_text.js-message_text")
-        if not text_el:
+        for line_break in body.find_all("br"):
+            line_break.replace_with("\n")
+        content = body.get_text().strip()
+        if not content:
             return None
-
-        # Convert <br> to newlines, then strip tags
-        for br in text_el.find_all("br"):
-            br.replace_with("\n")
-        raw_text = text_el.get_text(separator="")
-        text = raw_text.strip()
-
-        if not text:
+        first_paragraph = content.partition("\n\n")[0].replace("\n", " ")
+        permalink = f"{TELEGRAM_LINK_BASE}/{cfg.channel}/{key}"
+        try:
+            return ContentItem(
+                id=self._generate_id(SourceType.TELEGRAM.value, cfg.channel, key),
+                source_type=SourceType.TELEGRAM,
+                url=_article_url(body) or permalink,
+                author=cfg.channel,
+                title=post_title(first_paragraph, cjk_only=True),
+                content=content,
+                published_at=published,
+                profile=cfg.profile,
+                metadata={"msg_url": permalink, "channel": cfg.channel, "category": cfg.category},
+            )
+        except ValidationError:
+            logger.debug("Skipping invalid Telegram message")
             return None
-
-        # Generate title from first paragraph
-        first_para = text.partition("\n\n")[0].replace("\n", " ")
-        title = post_title(first_para, cjk_only=True)
-
-        # Find first external link as canonical URL; fallback to message URL
-        msg_url = f"{TELEGRAM_LINK_BASE}/{channel}/{msg_id}"
-        canonical_url = msg_url
-        for a in text_el.find_all("a", href=True):
-            try:
-                link = HttpUrl(a["href"])
-            except ValidationError:
-                continue
-            if link.host not in {"t.me", "telegram.me", "telegram.dog"}:
-                canonical_url = link
-                break
-
-        return ContentItem(
-            id=self._generate_id("telegram", channel, msg_id),
-            source_type=SourceType.TELEGRAM,
-            title=title,
-            url=canonical_url,
-            content=text,
-            author=channel,
-            published_at=published_at,
-            profile=cfg.profile,
-            metadata={"msg_url": msg_url, "channel": channel, "category": cfg.category},
-        )

@@ -2,109 +2,64 @@
 
 ## Recommended Command
 
-Start the built-in MCP server from the NewsRadar repository root:
-
-```bash
-uv run newsradar-mcp
-```
-
-If you need a Python module fallback:
-
-```bash
-uv run python -m src.mcp.server
-```
+Install dependencies once with `uv sync` in the repository. Configure the client to start `uv run newsradar-mcp` over stdio. Keep stdout available for protocol messages. If the desktop client cannot find `uv`, replace it with the absolute executable path reported by `command -v uv`.
 
 ## Two Setup Modes
 
 ### Option A: Client Config With Explicit `cwd`
 
-Some MCP clients need a fixed working directory in their config. In that case, the absolute path is only used in the client-side `cwd` field, not in NewsRadar's code.
-
-Example:
+Use this form when the client supports a working directory. Replace the example path with your checkout.
 
 ```json
 {
   "mcpServers": {
     "newsradar": {
       "command": "uv",
-      "args": ["run", "newsradar-mcp"],
-      "cwd": "/absolute/path/to/NewsRadar"
+      "args": ["run", "newsradar-mcp", "--log-level", "WARNING"],
+      "cwd": "/home/reader/NewsRadar"
     }
   }
 }
 ```
 
-Restart the client after saving the config.
+For clients that ignore `cwd`, remove it and use `["--directory", "/home/reader/NewsRadar", "run", "newsradar-mcp"]` as the arguments. When configuration lives elsewhere, set `NEWSRADAR_PATH` in the server environment or pass `newsradar_path` to the tool.
 
 ### Option B: Local Start Without Any Path In Config
 
-If your workflow allows you to start the MCP server manually, no absolute path is needed at all:
-
-```bash
-cd /absolute/path/to/NewsRadar
-uv run newsradar-mcp
-```
-
-This is the cleanest way to avoid path values in client configuration.
-
-## Secret Files
-
-Instead of exporting environment variables manually, you can place a JSON file in one of these locations:
-
-- `.cursor/mcp.secrets.json`
-- `.cursor/mcp.secrets.local.json`
-- `config/mcp.secrets.json`
-- `config/mcp.secrets.local.json`
-- `<newsradar_path>/data/mcp.secrets.json`
-- `<newsradar_path>/data/mcp-secrets.json`
-
-Supported formats:
+Use this shorter entry when the host launches child processes from the checkout.
 
 ```json
 {
-  "OPENAI_API_KEY": "sk-xxxx",
-  "ANTHROPIC_API_KEY": "sk-ant-xxxx",
-  "GOOGLE_API_KEY": "xxxx",
-  "GITHUB_TOKEN": ""
+  "mcpServers": {
+    "newsradar": {
+      "command": "uv",
+      "args": ["run", "newsradar-mcp"]
+    }
+  }
 }
 ```
+
+For a terminal-based stdio inspector, open the repository first and supply the same command. A separately launched terminal process cannot receive a desktop client's stdio messages.
+
+## Secret Files
+
+Supply environment variables to the server process. The workspace can also provide a private `.env` or a JSON file selected with `NEWSRADAR_MCP_SECRETS_PATH`. The latter should point to an absolute path readable only by the account running the server.
 
 ```json
 {
   "env": {
-    "OPENAI_API_KEY": "sk-xxxx",
-    "ANTHROPIC_API_KEY": "sk-ant-xxxx",
-    "GOOGLE_API_KEY": "xxxx",
-    "GITHUB_TOKEN": ""
+    "DEEPSEEK_API_KEY": "<value supplied privately on this machine>"
   }
 }
 ```
 
-To use a secrets file elsewhere, set `NEWSRADAR_MCP_SECRETS_PATH` in the MCP
-server process environment. For a client config that supports per-server
-environment variables, add it to the NewsRadar server entry:
-
-```json
-{
-  "mcpServers": {
-    "newsradar": {
-      "command": "uv",
-      "args": ["run", "newsradar-mcp"],
-      "cwd": "/absolute/path/to/NewsRadar",
-      "env": {
-        "NEWSRADAR_MCP_SECRETS_PATH": "/absolute/path/to/mcp.secrets.json"
-      }
-    }
-  }
-}
-```
+Use uppercase environment names. Existing setups may use `data/mcp.secrets.json`, `data/mcp-secrets.json`, `.cursor/mcp.secrets.local.json`, `.cursor/mcp.secrets.json`, `config/mcp.secrets.local.json` or `config/mcp.secrets.json`. Keep one source of credentials and restart the client after changing it. Never put real credentials in a tracked client configuration, tool arguments or chat.
 
 ## Smoke Check
 
-Run the local smoke check from the repository root:
+1. Read `newsradar://server/info` to confirm that the client and server can communicate.
+2. Call `hz_get_metrics` with `{}`. This does not collect articles.
+3. Call `hz_validate_config` with `{"config_path":"data/config.example.json","check_env":false}` inside a checkout. Then validate your own configuration with `{}` and inspect `data.missing_env` and `data.warnings` before fetching.
+4. Call `hz_list_runs` with `{"limit":1}`. An empty list is expected on a new installation.
 
-```bash
-uv run python scripts/check_mcp.py
-```
-
-It verifies module import, path resolution, config loading, and metrics access.
+If a terminal works but a desktop client fails, compare the executable, working directory, environment and account. For saved runs, compare the run directory too. See the [tool and resource reference](README.md).

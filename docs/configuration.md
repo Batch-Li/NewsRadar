@@ -1,362 +1,35 @@
----
-layout: default
-title: Configuration Guide
----
-
 # Configuration Guide
 
-NewsRadar is configured through a `.env` file for secrets, a JSON file for runtime settings, and processing profiles for analysis and enrichment prompts. The JSON file defaults to `data/config.json`; profiles default to `profiles/`.
+This guide covers the Python CLI and its JSON configuration. For desktop or Android settings, see the [Chinese guide](i18n/README.zh.md). Choose a starting point based on what you want to read.
+
+| Starting point | What it does |
+| --- | --- |
+| `uv run newsradar-trends -c data/config.cn.json` | Fetches Chinese rankings and prints Markdown without model analysis. |
+| [Chinese charts](../data/config.cn.json) | Selects stories from six charts and prepares a Chinese briefing with DeepSeek. |
+| [Multiple sources](../data/config.example.json) | Shows feed subscriptions, model settings, score thresholds and disabled delivery examples. |
+| [GitHub configuration](../data/config.github.json) | Illustrates account activity, releases and Trending alongside other subscriptions. |
+| `uv run newsradar-wizard` | Builds a personal configuration interactively. |
+
+From the checkout, run `uv sync` with Python 3.11.5 or later. A normal `uv run newsradar` contacts sources and configured models, saves output and uses enabled delivery channels. Leave delivery off while testing.
 
 ## Configuration Paths
 
-`newsradar`, `newsradar-wizard`, `newsradar-webhook`, and `newsradar-wechat` all resolve configuration and state paths the same way:
+The CLI reads `data/config.json` unless told otherwise. The examples below show how to separate settings from output.
 
-| Option | Effect |
+```sh
+uv run newsradar-wizard --data-dir ./work
+uv run newsradar --config ./work/config.json --data-dir ./preview --hours 6
+```
+
+| Option | Meaning |
 | --- | --- |
-| `-d`, `--data-dir PATH` | Changes the state directory used for summaries, subscribers, and the default `<data-dir>/config.json` path. |
-| `-c`, `--config PATH` | Uses an explicit config file without changing the state directory. |
-
-```bash
-uv run newsradar --data-dir /srv/newsradar
-uv run newsradar --config /etc/newsradar/config.json
-uv run newsradar --data-dir /srv/newsradar --config /etc/newsradar/config.json
-```
-
-When both options are present, configuration is loaded from `--config`, while summaries and subscribers remain under `--data-dir`. Because this logic is identical across these CLIs, passing the same `-d`/`-c` flags to each one keeps them pointed at the same files — for example, generating a config with `newsradar-wizard --data-dir /srv/newsradar`, then running `newsradar --data-dir /srv/newsradar` and testing with `newsradar-webhook --data-dir /srv/newsradar`.
-
-Without either flag, these commands default to `data/config.json`. To bootstrap a custom location without the wizard, initialize it manually:
-
-```bash
-mkdir -p /etc/newsradar
-cp data/config.example.json /etc/newsradar/config.json
-```
-
-## Interactive Wizard
-
-`newsradar-wizard` asks about your interests and generates `data/config.json` from matched presets and, optionally, AI recommendations:
-
-```bash
-uv run newsradar-wizard
-```
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `-d`, `--data-dir PATH` | `data` | Path to the data directory |
-| `-c`, `--config PATH` | `<data-dir>/config.json` | Path to config file |
-| `-l`, `--log-level LEVEL` | `WARNING` | Logging level (DEBUG/INFO/WARNING/ERROR/CRITICAL) |
-
-## Terminal Icons
-
-The `display.icon_style` setting controls icons printed to the terminal:
-
-```json
-{
-  "display": {
-    "icon_style": "nerd"
-  }
-}
-```
-
-Supported styles:
-
-| Value | Description |
-| --- | --- |
-| `emoji` | Color emoji icons. This is the default when `display` is omitted. |
-| `nerd` | Monochrome Nerd Font icons. Requires a Nerd Font in the terminal. |
-| `ascii` | ASCII-only markers for terminals without Unicode icon support. |
-
-This setting affects terminal output only. Icons embedded in generated Markdown
-and webhook message content are unchanged.
-
-## Run Summary
-
-At the end of `newsradar`, `Publication` lists the languages saved locally. Check `Delivery` separately: `Webhook 2/3` means two of three messages succeeded. Email counts recipients accepted by the SMTP server, and WeChat counts complete digests, even when sent in chunks. `skipped` means a language was filtered out or the email list was empty.
-
-`Completed with warnings` keeps exit code 0. For example, a failed delivery or Pages copy does not invalidate the local digest. A fatal error, such as every active source failing, still exits with a nonzero code.
-
-## Processing Profiles
-
-Profiles define how to evaluate and present content; the runtime configuration
-defines what you collect, how much you keep, and where it goes. Use `tech-news`
-for events and context, `tech-blog` for engineering lessons, `finance-news` for
-market developments, or `ai-creator` for content ideas.
-
-The `processing` section controls profile discovery and the fallback used when
-automatic matching cannot select a profile:
-
-```json
-{
-  "processing": {
-    "profiles_dir": "profiles",
-    "default_profile": "tech-news",
-    "profile_settings": {
-      "tech-news": {
-        "threshold": 7.0,
-        "topic_dedup": true
-      },
-      "tech-blog": {
-        "threshold": 4.0,
-        "topic_dedup": false
-      }
-    }
-  }
-}
-```
-
-- `profiles_dir`: Directory containing one subdirectory per processing profile.
-- `default_profile`: ID of a profile present in `profiles_dir`.
-- `profile_settings`: User preferences keyed by profile ID. `threshold` accepts
-  `0` through `10` or `null` for no score filter; `topic_dedup` defaults to
-  `true`. Unknown profile IDs are rejected when NewsRadar starts.
-
-Each profile owns its matching, analysis, and enrichment behavior. Runtime
-filtering preferences stay in the main JSON configuration. See [Processing
-Profiles](profiles.md) for the file layout, complete schema, source routing
-rules, and block tool permissions.
-
-## AI Providers
-
-Configure which AI model analyzes and enriches your content.
-
-Set `ai.languages` to `["ru"]` for Russian Markdown digests or `["en", "ru"]`
-to produce both English and Russian digests. The same language setting applies
-to the overview and individual articles in multipart Markdown webhooks, webhook
-message titles, Feishu/Lark collapsible cards, and WeChat delivery notes.
-
-Set `ai.languages` to `["ar"]` for Modern Standard Arabic digests. GitHub Pages
-posts and email summaries are laid out right to left for Arabic (`ar`) and for
-the other right-to-left tags `fa`, `he` and `ur`. Use the bare tag `ar`: a
-region tag such as `ar-SA` gets the right-to-left layout but English labels.
-
-Fixed interface text (headings, labels, dates, message titles) is built in for
-`en`, `zh`, `ru`, `ar`, and `fr`. Other language tags still get AI-generated content in
-that language, but the fixed interface text falls back to English.
-
-For eligible ChatGPT subscribers, [Sign in with ChatGPT](chatgpt.md) provides an
-optional `openai-chatgpt` provider using the official ChatGPT plan-usage flow.
-Run `uv run newsradar-chatgpt login`, then select a model with
-`uv run newsradar-chatgpt models`, or choose `openai-chatgpt` in `newsradar-wizard`.
-This provider uses saved OAuth credentials instead of an API key.
-
-`api_key_env` is always an environment variable name, not the API key value.
-Store secrets in `.env` or your shell environment, then point `api_key_env` at
-that variable:
-
-```bash
-OPENAI_API_KEY=sk-your-key
-GOOGLE_API_KEY=your-gemini-key
-```
-
-When NewsRadar starts, environment variables have priority because
-the active config file does not store the secret. For local VS Code runs, create
-`.env` in the repository root and launch NewsRadar from that same root directory.
-
-Common API key variable names:
-
-| Provider | `api_key_env` value |
-| --- | --- |
-| Anthropic | `ANTHROPIC_API_KEY` |
-| OpenAI | `OPENAI_API_KEY` |
-| Azure OpenAI | `AZURE_OPENAI_API_KEY` |
-| Gemini | `GOOGLE_API_KEY` |
-| MiniMax | `MINIMAX_API_KEY` |
-| Aliyun DashScope | `DASHSCOPE_API_KEY` |
-| Doubao | `DOUBAO_API_KEY` |
-| DeepSeek | `DEEPSEEK_API_KEY` |
-| Atlas Cloud | `ATLASCLOUD_API_KEY` |
-
-**Ordered model fallback**:
-
-Use `ai.models` instead of top-level `provider`, `model`, `api_key_env` or
-`provider_chain` to choose each model and endpoint explicitly. Existing
-single-model and `provider_chain` configurations still work without changes.
-
-```json
-{
-  "ai": {
-    "models": [
-      {
-        "provider": "deepseek",
-        "model": "deepseek-v4-flash",
-        "api_key_env": "DEEPSEEK_API_KEY"
-      },
-      {
-        "provider": "openai",
-        "model": "gpt-5-mini",
-        "api_key_env": "OPENAI_API_KEY"
-      },
-      {
-        "provider": "openai",
-        "model": "qwen3.5",
-        "base_url": "https://example.com/v1",
-        "api_key_env": "QWEN_API_KEY"
-      }
-    ],
-    "temperature": 0.3,
-    "languages": ["zh"]
-  }
-}
-```
-
-Replace the example URL with your own OpenAI-compatible endpoint. Each request
-starts at the first entry. On an empty response, rate limit, billing error
-(HTTP 402), server error (HTTP 5xx), connection failure or other supported
-fallback error, NewsRadar sends the same prompts to the next entry. The first
-nonblank response wins. Other errors stop the request.
-
-The list must contain at least one entry. Providers may repeat. Set connection
-options and `extra_body` on each entry; keep `temperature`, `max_tokens`,
-`languages`, throttling and concurrency settings on `ai`.
-
-**Anthropic Claude**:
-
-```json
-{
-  "ai": {
-    "provider": "anthropic",
-    "model": "claude-sonnet-5-5",
-    "api_key_env": "ANTHROPIC_API_KEY",
-    "throttle_sec": 0
-  }
-}
-```
-
-For Anthropic, Azure OpenAI, and OpenAI-compatible APIs, NewsRadar retries without `temperature` when the
-model explicitly rejects it, then omits it for the rest of that client's lifetime.
-This also applies to internal `temperature=0` overrides and a `temperature` field
-in `ai.extra_body`. Models that accept temperature keep the configured value.
-OpenAI-compatible and Azure clients can adapt both the token-limit parameter and
-temperature in the same call, with at most one retry per parameter.
-
-**OpenAI**:
-
-```json
-{
-  "ai": {
-    "provider": "openai",
-    "model": "gpt-5.6-sol",
-    "api_key_env": "OPENAI_API_KEY",
-    "throttle_sec": 0
-  }
-}
-```
-
-**Gemini**:
-
-```json
-{
-  "ai": {
-    "provider": "gemini",
-    "model": "gemini-3.6-flash",
-    "api_key_env": "GOOGLE_API_KEY",
-    "throttle_sec": 0
-  }
-}
-```
-
-**Azure OpenAI**:
-
-```json
-{
-  "ai": {
-    "provider": "azure",
-    "model": "gpt-4o-production",
-    "api_key_env": "AZURE_OPENAI_API_KEY",
-    "azure_endpoint_env": "AZURE_OPENAI_ENDPOINT",
-    "api_version": "2024-10-21",
-    "throttle_sec": 0
-  }
-}
-```
-
-Set `AZURE_OPENAI_API_KEY` and `AZURE_OPENAI_ENDPOINT` in your `.env`. The `model` field should be your Azure deployment name, not just the base model family name.
-
-**MiniMax**:
-
-The built-in provider defaults to `MiniMax-M3.1-Flash` and the global
-OpenAI-compatible endpoint:
-
-```json
-{
-  "ai": {
-    "provider": "minimax",
-    "model": "MiniMax-M3.1-Flash",
-    "api_key_env": "MINIMAX_API_KEY",
-    "base_url": "https://api.minimax.io/v1",
-    "throttle_sec": 0
-  }
-}
-```
-
-Recommended models: `MiniMax-M3.1-Flash` (default), `MiniMax-M3`.
-Existing configurations and explicitly entered model IDs are left unchanged,
-including when MiniMax is the configured provider in a fallback chain. Model
-availability still depends on the configured endpoint and account.
-By default NewsRadar leaves thinking and reasoning effort unset, using the API
-defaults; Flash uses adaptive thinking with maximum effort. The completion
-interface is single-turn and does not expose tool conversations; to send
-provider-specific fields such as effort settings, use
-[`ai.extra_body`](#extra-request-fields).
-
-Use the endpoint for your account region and preferred compatible API:
-
-| Region | OpenAI-compatible base URL | Anthropic-compatible base URL |
-| --- | --- | --- |
-| Global | `https://api.minimax.io/v1` | `https://api.minimax.io/anthropic` |
-| China | `https://api.minimax.cn/v1` | `https://api.minimax.cn/anthropic` |
-
-These are the current [China SDK endpoints](https://platform.minimaxi.com/docs/api-reference/text-openai-api).
-Existing custom base URLs, including previously configured regional URLs, are
-passed through unchanged.
-
-For the Anthropic-compatible API, keep `provider` set to `minimax` and pass
-the base URL directly without adding `/v1`. NewsRadar selects its Anthropic
-client for this endpoint, and the SDK appends `/v1/messages` when sending a
-request:
-
-```json
-{
-  "ai": {
-    "provider": "minimax",
-    "model": "MiniMax-M3.1-Flash",
-    "api_key_env": "MINIMAX_API_KEY",
-    "base_url": "https://api.minimax.io/anthropic",
-    "throttle_sec": 0
-  }
-}
-```
-
-**Aliyun DashScope** (OpenAI-compatible):
-
-```json
-{
-  "ai": {
-    "provider": "ali",
-    "model": "qwen-plus",
-    "api_key_env": "DASHSCOPE_API_KEY",
-    "throttle_sec": 0
-  }
-}
-```
-
-Use the [DashScope compatible-mode](https://help.aliyun.com/zh/dashscope/developer-reference/use-dashscope-by-calling-openai-api) endpoint. Set `DASHSCOPE_API_KEY` in your `.env`. Optional: set `base_url` to override the default `https://dashscope.aliyuncs.com/compatible-mode/v1`.
-
-**Atlas Cloud** (OpenAI-compatible gateway):
-
-```json
-{
-  "ai": {
-    "provider": "atlascloud",
-    "model": "deepseek-ai/deepseek-v4-flash",
-    "api_key_env": "ATLASCLOUD_API_KEY",
-    "throttle_sec": 0
-  }
-}
-```
-
-Create a key in the [Atlas Cloud console](https://console.atlascloud.ai/api-keys) and set `ATLASCLOUD_API_KEY` in your `.env`. The default `base_url` is `https://api.atlascloud.ai/v1`. Model ids use the `vendor/model` form; list the current ones with `GET https://api.atlascloud.ai/v1/models`.
-
-**Ollama**:
+| `-d PATH`, `--data-dir PATH` | Base directory for the default configuration, summaries, subscribers and WeChat session. |
+| `-c PATH`, `--config PATH` | Explicit configuration file. Overrides the file lookup independently of the data directory. |
+| `--hours N` | Overrides `collection.time_window_hours` for one main CLI run. Use a positive integer. |
+| `-l LEVEL`, `--log-level LEVEL` | Controls log verbosity. The main CLI defaults to `WARNING`. |
+| `--export-pages` | Also writes a local site post. |
+
+Here is a complete configuration for a local Ollama server with a model named `llama3.1`. This example reads only Hacker News and saves up to five English articles.
 
 ```json
 {
@@ -364,984 +37,482 @@ Create a key in the [Atlas Cloud console](https://console.atlascloud.ai/api-keys
     "provider": "ollama",
     "model": "llama3.1",
     "api_key_env": "",
-    "base_url": "http://192.168.1.10:11434",
-    "throttle_sec": 0
-  }
-}
-```
-
-Omit `base_url` to use the default `http://localhost:11434/v1`.
-For remote Ollama servers, set `ai.base_url` in the active config file or set
-`NEWSRADAR_OLLAMA_BASE_URL` in `.env`. `OLLAMA_BASE_URL` and `OLLAMA_HOST` are
-also recognized. If the value omits `/v1`, NewsRadar appends it automatically
-for Ollama's OpenAI-compatible endpoint.
-
-### AI throttling
-
-If your model has a strict per-minute request cap, you can slow the scorer down in the active config file:
-
-```json
-{
-  "ai": {
-    "throttle_sec": 4.5
-  }
-}
-```
-
-- `throttle_sec`: Pause between scored items in seconds. Default is `0`.
-- `4.5` is a reasonable starting point for free-tier models capped around 15 requests per minute.
-- Set it back to `0` if you have enough throughput headroom and want maximum speed.
-
-### AI Concurrency
-
-By default, AI scoring and enrichment run one item at a time. If your API endpoint supports concurrent requests, you can increase throughput:
-
-```json
-{
-  "ai": {
-    "analysis_concurrency": 4,
-    "enrichment_concurrency": 2
-  }
-}
-```
-
-- `analysis_concurrency`: Number of items scored in parallel. Default is `1`.
-- `enrichment_concurrency`: Number of high-scoring items enriched in parallel. Default is `1`.
-- Both values are clamped to a minimum of `1`.
-- Preserve the existing retry behavior per item.
-- Result ordering is preserved regardless of concurrency.
-- If you also use `throttle_sec`, each concurrent task sleeps independently after finishing an item.
-
-### Extra request fields
-
-Some servers accept request fields that NewsRadar does not set itself. Use
-`ai.extra_body` to send them with every request. For example, to turn off the
-thinking phase of Qwen3-style models served by llama.cpp or vLLM, which
-otherwise return reasoning text instead of the requested JSON:
-
-```json
-{
-  "ai": {
-    "provider": "ollama",
-    "model": "qwen3",
-    "api_key_env": "",
-    "base_url": "http://127.0.0.1:8080",
-    "extra_body": {
-      "chat_template_kwargs": {"enable_thinking": false}
-    }
-  }
-}
-```
-
-- `extra_body`: Optional JSON object merged into the request body as is. Which
-  fields work depends on the server; NewsRadar does not validate them.
-- Supported for OpenAI-compatible, Azure OpenAI and Anthropic-compatible
-  providers. The `gemini` and `openai-chatgpt` providers reject it.
-- With `provider_chain`, it applies only to the configured `provider`, like
-  `base_url`.
-
-**Custom Base URL** (for proxies):
-
-```json
-{
-  "ai": {
-    "provider": "anthropic",
-    "base_url": "https://your-proxy.com/v1",
-    ...
-  }
-}
-```
-
-For `gemini`, leave out the API version: `/v1beta` is added to the URL automatically.
-
-For OpenAI-compatible gateways, NewsRadar sends `temperature` by default. If a newer reasoning-style model rejects that parameter with an error such as `temperature is deprecated for this model`, NewsRadar retries once without it and remembers that capability for later requests.
-
-## Information Sources
-
-All sources are configured under the top-level `sources` key in `config.json`.
-Source entries also accept `profile`:
-
-| Value | Behavior |
-| --- | --- |
-| `"tech-blog"` | Use that profile directly, without an AI matching call |
-| `"auto"` or omitted | Let AI choose one of all loaded profiles |
-| `["tech-news", "finance-news"]` | Let AI choose one profile from this candidate list |
-
-An unknown profile ID is an error. For nested sources, set the field on the
-item-producing entry, such as an RSS feed, Reddit subreddit or user, Telegram
-channel, Bluesky user or keyword query, Mastodon account or hashtag, or OpenBB
-watchlist. See
-[Source Routing](profiles.md#source-routing) for validation and fallback rules.
-
-### Chinese social charts
-
-Run `uv run newsradar-trends` from the repository root for a Markdown preview without AI or delivery. Use `-c PATH` to preview just the enabled charts in another config. For a Chinese AI briefing, configure `DEEPSEEK_API_KEY` and run `uv run newsradar -c data/config.cn.json`. The [China preset](../data/config.cn.json), setup wizard and desktop app start with up to 30 entries and six selected stories per chart. The preset uses a metered model.
-
-The five independent source keys are `weibo`, `zhihu`, `bilibili`, `douyin` and `xiaohongshu`. Each accepts `enabled` (default false), `fetch_limit` (1–100, default 10, subject to availability), `category` (defaults to the platform key) and `profile`. Use `social-trends` to distinguish attention from evidence when processing short search terms.
-
-Weibo, Zhihu, Bilibili and Douyin use public charts. Xiaohongshu reads the latest [hot-search-crawler](https://github.com/solarhell/hot-search-crawler) chart. When it is missing or over 30 minutes old, NewsRadar checks the hourly archive and keeps the newer result. The [daily snapshot from okdata.online](https://github.com/okdataapi/china-trends) serves as a fallback. The same [public JSON](https://okdata.online/data/trends/latest.json) backs up the other charts on failure. Backup links open platform searches. Bilibili switches from ranked videos to trending searches. The fetch report retains the original failure.
-
-Like GitHub Trending, these charts ignore `--hours`. The item date and ID use the time of observation in Beijing. Xiaohongshu charts expire after two hours and daily backups after 24 hours. Other Chinese chart backups expire after 12 hours.
-
-Set `fetch_comments` to the maximum top-level comments per entry (0–20, default 0) and `comment_item_limit` to the number of entries to check from the top (1–10, default 3). The sample reads up to three comments on each of the first three Bilibili videos.
-
-- `comment_provider: "public"` (default) reads public Bilibili video comments only.
-- `comment_provider: "opencli"` uses [OpenCLI](https://github.com/jackwener/opencli) and a connected browser. Enable this only for platforms you want to access through your session. See the [configuration example](i18n/README.zh.md#评论采集).
-
-A failed comment request leaves the ranking available. AI briefings send collected comments to the selected model. The preview runs locally without a model.
-
-### GitHub
-
-```json
-{
-  "sources": {
-    "github": [
-      {
-        "type": "user_events",
-        "username": "gvanrossum",
-        "enabled": true,
-        "category": "oss",
-        "profile": "tech-news"
-      },
-      {
-        "type": "repo_releases",
-        "owner": "python",
-        "repo": "cpython",
-        "enabled": true,
-        "category": "oss"
-      },
-      {
-        "type": "trending",
-        "since": "weekly",
-        "language": "python",
-        "spoken_language": "zh",
-        "enabled": true,
-        "category": "github-trending",
-        "profile": "tech-news"
-      }
-    ]
-  }
-}
-```
-
-The `trending` type scrapes the [GitHub Trending](https://github.com/trending) page — GitHub has no public Trending API. All filter fields are optional:
-
-- `since` — chart period: `"daily"` (default), `"weekly"`, or `"monthly"`. It selects which Trending chart is read and is independent of the digest time window.
-- `language` — programming language filter (e.g. `"python"`), matching the language path on the Trending page.
-- `spoken_language` — spoken language, mapped to GitHub's `spoken_language_code` query parameter (e.g. `"zh"`). Omitting both language filters keeps the all-language behavior.
-
-Trending items are snapshots of the live chart: item ids are date-scoped (`github:trending:<YYYY-MM-DD>:<owner>/<repo>`), so a repository that trends on consecutive days re-enters the digest, and the same repository appearing on several configured charts is merged into a single item per digest.
-
-### Hacker News
-
-```json
-{
+    "base_url": "http://localhost:11434/v1",
+    "languages": ["en"]
+  },
   "sources": {
     "hackernews": {
       "enabled": true,
-      "fetch_top_stories": 30,
-      "min_score": 100,
-      "category": "tech"
+      "fetch_top_stories": 20,
+      "min_score": 50,
+      "profile": "tech-news"
     }
+  },
+  "collection": {"time_window_hours": 24},
+  "digest": {"max_items": 5}
+}
+```
+
+The remaining examples are fragments. Merge them at the level specified in each section. JSON requires quoted property names and excludes comments and trailing commas.
+
+## Interactive Wizard
+
+Run `uv run newsradar-wizard` to select a provider, describe interests and review proposed subscriptions. The wizard can use [source presets](newsradar-hub-design.md) and model suggestions. Review prompts before submitting confidential interests to a remote provider. Merge mode retains existing settings and adds distinct targets. Use a separate `-c` path to explore a new setup.
+
+## Terminal Icons
+
+Set `display.icon_style` to `emoji` (default), `nerd` for a compatible patched font, or `ascii` for plain logs. This choice affects terminal output.
+
+## Run Summary
+
+Read collection results first. Check failed targets separately from successful requests that found nothing. Then compare the count after URL merging, analysis results and selected stories. The summary reports output and delivery separately. A saved briefing can coexist with a failed send. Token totals depend on usage information returned by the provider.
+
+## Processing Profiles
+
+A source's `profile` chooses how NewsRadar interprets its content. A string like `"tech-blog"` fixes the route. A list such as `["tech-news", "finance-news"]` lets the classifier choose within that set. Omitting the field or using `"auto"` allows general matching.
+
+Use `processing.profiles_dir` to select a directory and `processing.default_profile` for the fallback, normally `tech-news`. Put numeric cutoffs under `processing.profile_settings`. Use [profile routing](profiles.md#source-routing) for editorial choices and [filtering](#filtering) for briefing length.
+
+## AI Providers
+
+A single model uses `ai.provider`, `ai.model` and `ai.api_key_env`. Enter the name of an environment variable for the key. Choose a model enabled for your account. Provider presets in the wizard are starting values and can differ from the model pinned in an example file.
+
+| Provider ID | Conventional credential or setup | Connection details |
+| --- | --- | --- |
+| `openai` | `OPENAI_API_KEY` | Use an OpenAI-compatible base URL for a custom endpoint. |
+| `openai-chatgpt` | [Sign in and select a model](chatgpt.md) | Uses account permission and optional `chatgpt_account`. |
+| `anthropic` | `ANTHROPIC_API_KEY` | Use the service root for the Messages client. |
+| `azure` | `AZURE_OPENAI_API_KEY` | Use the deployment name as `model`, `azure_endpoint_env` for the endpoint variable and `api_version` for the deployment's API. |
+| `gemini` | `GOOGLE_API_KEY` | Uses the Google client and supports a custom `base_url`. |
+| `ali` | `DASHSCOPE_API_KEY` | DashScope compatible endpoint, e.g. `https://dashscope.aliyuncs.com/compatible-mode/v1`. |
+| `doubao` | `DOUBAO_API_KEY` | Supply the model or endpoint ID for the configured Ark deployment. |
+| `deepseek` | `DEEPSEEK_API_KEY` | The Chinese chart example uses `deepseek-flash` at `https://api.deepseek.com`. |
+| `minimax` | `MINIMAX_API_KEY` | Match the regional endpoint and protocol, e.g. `https://api.minimax.io/v1` or `https://api.minimax.io/anthropic`. |
+| `atlascloud` | `ATLASCLOUD_API_KEY` | Use a catalog model ID and `https://api.atlascloud.ai/v1`. |
+| `ollama` | `api_key_env: ""` for local access | Point `base_url` to the server's compatible API, commonly `http://localhost:11434/v1`. |
+| `litellm` | `LITELLM_API_KEY` or a configured variable | Install with `uv sync --extra litellm` and supply a provider-qualified model such as `openai/gpt-4.1-mini`. |
+
+For a custom gateway, set `base_url` to its API base, for example `https://example.org/v1`. Use the appropriate credential variable for that gateway. Article text, comments and prompts may reach every provider used for a request, including fallbacks.
+
+For ordered fallback, use a nonempty `ai.models` array. Supply connection details for each entry. Keep language preferences and processing limits on the enclosing `ai` object.
+
+```json
+{
+  "ai": {
+    "models": [
+      {"provider": "deepseek", "model": "deepseek-flash", "api_key_env": "DEEPSEEK_API_KEY", "base_url": "https://api.deepseek.com"},
+      {"provider": "ollama", "model": "llama3.1", "api_key_env": "", "base_url": "http://localhost:11434/v1"}
+    ],
+    "languages": ["zh", "en"],
+    "temperature": 0.3,
+    "max_tokens": 4096,
+    "throttle_sec": 0,
+    "analysis_concurrency": 1,
+    "enrichment_concurrency": 1
   }
 }
 ```
 
-### RSS Feeds
+Choose either `models` or single-model fields. The single-model format also accepts a comma-separated `provider_chain`, such as `"openai,ollama"`, with defaults for secondary providers. Eligible service outages can trigger fallback. Invalid requests and ChatGPT plan restrictions can stop processing.
+
+The default output is `["en"]`. Set `languages` to distinct codes in the desired order. For example, `["zh", "fr"]` requests two editions. Case and hyphen/underscore variants of the same language count as duplicates. An empty list disables language output. Localized labels include English, Chinese, Russian, Arabic and French.
+
+### AI throttling
+
+`throttle_sec` defaults to zero. Set a delay such as `1.5` to space out analysis of consecutive items. A single item can require multiple calls for classification, analysis or enrichment. The delay alone does not guarantee a fixed request rate.
+
+### AI Concurrency
+
+`analysis_concurrency` and `enrichment_concurrency` both default to one. Start there for a local model or a limited account. Increase one at a time and check response times and rate-limit errors. More source subscriptions, longer inputs and additional languages can increase total model usage.
+
+### Extra request fields
+
+For a provider with compatible request extensions, supply `extra_body` as a JSON object on the relevant model, for example `{"extra_body":{"top_p":0.9}}`. Check which keys the model accepts. Gemini and ChatGPT plan mode reject this option. A legacy provider chain applies the additional fields to its primary provider.
+
+The normal defaults are `temperature: 0.3` and `max_tokens: 4096`. Some compatible endpoints require a fixed temperature or a different token-limit field. The chat client can retry recognized parameter rejections. If a response ends before the required JSON is complete, check the output allowance and the requested number of sections.
+
+## Information Sources
+
+Add these entries under `sources`. The default time window is 24 hours. Lists can hold several targets with distinct routes. Check both the parent `enabled` switch and each target's switch. **Hacker News is enabled by default.** To isolate a feed or chart, set `"hackernews":{"enabled":false}` explicitly.
+
+Use `profile` to select a rubric and `category` on supported targets to assign a quota group. The [scraper reference](scrapers.md) explains date filtering, deduplication and partial failures.
+
+### Chinese social charts
+
+Use `weibo`, `zhihu`, `bilibili`, `douyin`, `baidu` or `toutiao`. All six are off by default and enabled in the [China preset](../data/config.cn.json). A single-platform example follows.
 
 ```json
 {
-  "sources": {
-    "rss": [
-      {
-        "name": "Blog Name",
-        "url": "https://example.com/feed.xml",
-        "enabled": true,
-        "category": "ai-ml",
-        "profile": "auto"
-      }
-    ]
+  "hackernews": {"enabled": false},
+  "bilibili": {
+    "enabled": true,
+    "fetch_limit": 30,
+    "profile": "social-trends",
+    "comment_provider": "public",
+    "comment_item_limit": 3,
+    "fetch_comments": 3
   }
+}
+```
+
+| Field | Range and behavior |
+| --- | --- |
+| `fetch_limit` | 1–100 entries per chart. The model default is 10. The Chinese example requests 30. |
+| `comment_item_limit` | 1–10 leading entries eligible for comments, default 3. |
+| `fetch_comments` | 0–20 comments per entry, default 0. |
+| `comment_provider` | `public` for public Bilibili comments or `opencli` for supported browser discussions. |
+
+The example requests up to nine comments across the top three videos. [OpenCLI](https://github.com/jackwener/opencli) requires a configured, authorized browser. [China Trends](https://github.com/okdataapi/china-trends) supplies backup rankings for Weibo, Zhihu, Bilibili and Douyin. Check the snapshot time when a chart appears old.
+
+### GitHub
+
+Use an array of targets. For authenticated public API requests, provide `GITHUB_TOKEN` privately.
+
+```json
+{
+  "github": [
+    {"type": "user_events", "username": "torvalds", "profile": "tech-news"},
+    {"type": "repo_releases", "owner": "astral-sh", "repo": "uv", "category": "releases"},
+    {"type": "trending", "since": "weekly", "language": "python", "spoken_language": "zh"}
+  ]
+}
+```
+
+Trending accepts `daily`, `weekly` or `monthly`. The default is daily. `language` filters programming languages and `spoken_language` narrows the chart by spoken language. Omit either to broaden the result.
+
+### Hacker News
+
+`{"hackernews":{"fetch_top_stories":30,"min_score":100}}` uses the regular feed defaults. The first field limits the number examined before filtering. The second refers to points on Hacker News. To use the public front-page ranking, set `front_page` to true.
+
+### RSS Feeds
+
+Each entry needs a name and an HTTP or HTTPS feed URL. For article text beyond the feed excerpt, choose a registered [extractor](extractors.md).
+
+```json
+{
+  "rss": [
+    {
+      "name": "Engineering",
+      "url": "https://example.org/feed.xml",
+      "profile": "tech-blog",
+      "category": "engineering",
+      "content_extractor": "trafilatura"
+    }
+  ]
 }
 ```
 
 ### Reddit
 
-NewsRadar requests Reddit listings without signing in. Reddit may redirect visitors to login or block requests even for public communities. If a listing fails, check the reported `r/` or `u/` entry: a login redirect followed by JSON 403 and RSS 404 indicates that anonymous access failed, not necessarily that the subreddit is missing. Check the name and public visibility, or disable the affected source if access remains unavailable.
+Set `public_hot: true` for public rankings. For named subscriptions, use bare names without `r/` or `u/` and choose separate sorting rules for each target.
 
 ```json
 {
-  "sources": {
-    "reddit": {
-      "enabled": true,
-      "fetch_comments": 5,
-      "subreddits": [
-        {
-          "subreddit": "MachineLearning",
-          "sort": "hot",
-          "fetch_limit": 25,
-          "min_score": 10,
-          "category": "ai-ml"
-        }
-      ],
-      "users": [
-        {
-          "username": "spez",
-          "sort": "new",
-          "fetch_limit": 10,
-          "category": "social"
-        }
-      ]
-    }
+  "reddit": {
+    "enabled": true,
+    "subreddits": [
+      {"subreddit": "programming", "sort": "top", "time_filter": "week", "fetch_limit": 15, "min_score": 40}
+    ],
+    "users": [{"username": "example_user", "sort": "new", "fetch_limit": 5}],
+    "fetch_comments": 3
   }
 }
 ```
+
+Common subreddit sorts include `hot`, `new`, `top`, `rising` and `controversial`. A ranking period such as `week` affects the listing. The collection cutoff still applies. Set `fetch_comments` to 0 to skip discussion requests.
 
 ### Telegram
 
-Telegram scraping uses the public web preview at `https://t.me/s/<channel>`, so no API key is required. Only public channels are supported.
-
-If Telegram returns a landing page, as it does for public groups, NewsRadar reports a fetch failure for that username. A channel preview with no recent posts still counts as a successful empty result.
-
-```json
-{
-  "sources": {
-    "telegram": {
-      "enabled": true,
-      "channels": [
-        {
-          "channel": "zaihuapd",
-          "enabled": true,
-          "fetch_limit": 20,
-          "category": "ai-news"
-        }
-      ]
-    }
-  }
-}
-```
-
-- `enabled` — enable or disable Telegram fetching globally
-- `channels` — list of public Telegram channels to monitor
-- `channel` — Telegram channel username only, without `@` or the full `https://t.me/` URL
-- `fetch_limit` — maximum number of recent messages to inspect per channel per run (default: `20`)
-- `category` — optional tag for balanced digest grouping (e.g., `"ai-news"`, `"finance"`)
+For a public channel at `https://t.me/example_channel`, use `{"telegram":{"enabled":true,"channels":[{"channel":"example_channel","fetch_limit":15}]}}`. Each limit must be positive. A channel can have its own profile or list of candidates. Private conversations and invite links are outside this collector.
 
 ### Twitter
 
-Set `mode` to `trends` to read the public worldwide chart from [Trends24](https://trends24.in/) without an account or token. Apify and Playwright support timelines. Apify also supports keyword searches and reply text.
-
-- **Apify** (default): requires an [Apify](https://apify.com) account. Set `APIFY_TOKEN` in your `.env` file. Usage counts against your Apify credits.
-- **Playwright** (`"mode": "playwright"`): requires a logged-in X account, but no Apify account or fees. See the [Twitter / X Cookie Guide](twitter-cookies.md). The defaults for `cookie_dir` and `cookie_file_pattern` are `data` and `x_cookies_*.json`, respectively.
-
-Example for Apify:
+`sources.twitter` accepts three modes. For public worldwide trends, use `{"twitter":{"enabled":true,"mode":"trends","profile":"social-trends"}}`. For a browser session, follow the [Playwright guide](twitter-cookies.md). For account and keyword searches through Apify, use the following structure.
 
 ```json
 {
-  "sources": {
-    "twitter": {
-      "enabled": true,
-      "mode": "apify",
-      "users": ["karpathy", "ylecun"],
-      "keywords": ["LLM", "open source"],
-      "fetch_limit": 10,
-      "category": "social",
-      "fetch_reply_text": false,
-      "max_replies_per_tweet": 3,
-      "max_tweets_to_expand": 10,
-      "reply_min_likes": 5
-    }
+  "twitter": {
+    "enabled": true,
+    "mode": "apify",
+    "users": ["example_user"],
+    "keywords": ["open source databases"],
+    "fetch_limit": 10,
+    "apify_token_env": "APIFY_TOKEN",
+    "actor_id": "altimis~scweet",
+    "fetch_reply_text": false,
+    "max_tweets_to_expand": 10,
+    "max_replies_per_tweet": 3,
+    "reply_min_likes": 5
   }
 }
 ```
 
-- `users` — Twitter screen names to monitor, without the `@` prefix
-- `keywords` — independent X search queries fetched via Apify scweet `source_mode: "search"`. These search beyond the configured `users`; they do not filter those users' timelines. Playwright mode logs a warning and skips keyword fetching.
-- `fetch_limit` — in Apify mode, the requested tweet limit per actor run is `max(100, fetch_limit)`. All configured users share one profile run, and each non-empty keyword query starts a separate search run. This is not a total limit for the Twitter source.
-- `category` — optional tag for balanced digest grouping (applies to all tweets from this source)
-- `fetch_reply_text` — when `true`, fetch actual reply bodies for important tweets and add them to each tweet's `comments` as typed entries (author, text, likes as `score`, reply count as `replies`). AI prompts render them under `--- Top Comments ---` so the AI can factor in community discussion. Disabled by default.
-- `max_replies_per_tweet` — maximum reply comments to store per tweet (default: 3)
-- `max_tweets_to_expand` — cap on how many tweets get reply expansion per run, to control Apify credit usage (default: 10)
-- `reply_min_likes` — only include replies with at least this many likes (default: 0)
-
-You can configure users, keywords, or both. Results are filtered to the current time window and merged, with duplicate tweet IDs removed across timelines and searches.
-
-For example, the configuration above starts three discovery runs: one for both users and one for each of the two keywords. Each run requests up to 100 tweets, for up to 300 before time filtering and deduplication. Adding keyword queries increases Apify usage; optional reply expansion starts additional runs.
-
-The scraper uses the `altimis/scweet` actor by default. You can override it with `actor_id` if needed.
+Apify is the default mode when a Twitter configuration is supplied. Enabling `fetch_reply_text` requests replies for shortlisted conversations and may incur additional charges. The two limits bound attempted posts and retained replies per post. The likes threshold filters replies.
 
 ### Bluesky
 
-Bluesky scraping uses the unauthenticated ATProto AppView HTTP API, so no app password or session is required. Author feeds are fetched from `https://public.api.bsky.app` by default. Keyword search uses `https://api.bsky.app` by default because `public.api.bsky.app` rejects unauthenticated `searchPosts` requests. A custom `api_base` is used for both author feeds and searches. Author feeds and keyword searches are independent targets; duplicate posts are merged by AT URI within each profile route.
+Enable the source and specify author feeds, keyword searches or both. The default author-feed base is `https://public.api.bsky.app`. A target may specify its own profile.
 
 ```json
 {
-  "sources": {
-    "bluesky": {
-      "enabled": true,
-      "api_base": "https://public.api.bsky.app",
-      "users": [
-        {
-          "handle": "bsky.app",
-          "enabled": true,
-          "fetch_limit": 30,
-          "min_likes": 0,
-          "exclude_replies": true,
-          "exclude_reposts": true,
-          "profile": "tech-news"
-        }
-      ],
-      "keywords": [
-        {
-          "query": "open source LLM",
-          "enabled": true,
-          "fetch_limit": 30,
-          "min_likes": 0,
-          "lang": "en",
-          "sort": "latest",
-          "profile": "tech-news"
-        }
-      ]
-    }
+  "bluesky": {
+    "enabled": true,
+    "users": [
+      {"handle": "bsky.app", "fetch_limit": 15, "exclude_replies": true, "exclude_reposts": true}
+    ],
+    "keywords": [
+      {"query": "open hardware", "lang": "en", "sort": "latest", "min_likes": 3}
+    ]
   }
 }
 ```
 
-- `enabled` — enable or disable Bluesky fetching globally (default: `false`)
-- `api_base` — AppView origin for author feeds (default: `https://public.api.bsky.app`). Keyword search uses `https://api.bsky.app` when this is left at the default, because `public.api.bsky.app` rejects unauthenticated `searchPosts`. Any other value is used for both author feeds and searches.
-- `users` — public accounts to monitor
-- `handle` — Bluesky handle, with or without a leading `@`
-- `keywords` — public post search queries
-- `query` — search text passed to `app.bsky.feed.searchPosts`
-- `fetch_limit` — maximum posts to inspect per user or query per run (default: `30`)
-- `min_likes` — skip posts with fewer likes than this threshold (default: `0`)
-- `exclude_replies` / `exclude_reposts` — user-feed filters (defaults: `true`)
-- `lang` — optional language filter for keyword search
-- `sort` — keyword search order: `"latest"` (default) or `"top"`
-- `profile` — optional processing profile on the source, a user, or a query
-
-Results are limited to the current collection window. HTTP 429 responses wait for `Retry-After` (delta-seconds or HTTP-date) up to 60 seconds and retry once. If the server asks for a longer delay, NewsRadar skips that retry rather than sending it early. A failing handle or query is reported without aborting the rest of the Bluesky fetch.
+Both target types support `fetch_limit` and `min_likes`. Search accepts `latest` or `top`.
 
 ### Mastodon
 
-NewsRadar uses the public Mastodon REST API without a login or app token. Some instances restrict anonymous access, especially to hashtag timelines. Account feeds use `GET /api/v1/accounts/lookup` then `GET /api/v1/accounts/{id}/statuses`. Hashtag timelines use `GET /api/v1/timelines/tag/{tag}`.
-
-`acct` accepts `@user@instance.tld`, `user@instance.tld`, or a local username with `instance` / `default_instance`. Instance values may include a scheme and trailing slashes (`https://mastodon.social/`) and are stored as hostnames. Within each profile route, the scraper keeps the first match for each instance and status ID. Cross-source URL deduplication runs separately.
+Set `default_instance` to a host such as `mastodon.social`. A target's `instance` can override it. Use an account name or a full federated address. A tag can be written without the leading hash.
 
 ```json
 {
-  "sources": {
-    "mastodon": {
-      "enabled": true,
-      "default_instance": "mastodon.social",
-      "accounts": [
-        {
-          "acct": "@Gargron@mastodon.social",
-          "enabled": true,
-          "fetch_limit": 40,
-          "min_favourites": 0,
-          "exclude_replies": true,
-          "exclude_reblogs": true,
-          "profile": "tech-news"
-        }
-      ],
-      "hashtags": [
-        {
-          "tag": "opensource",
-          "local": false,
-          "fetch_limit": 40,
-          "min_favourites": 0,
-          "exclude_replies": true,
-          "language": "en",
-          "profile": "tech-news"
-        }
-      ]
-    }
+  "mastodon": {
+    "enabled": true,
+    "default_instance": "mastodon.social",
+    "accounts": [{"acct": "alice@example.org", "exclude_reblogs": true}],
+    "hashtags": [{"tag": "opensource", "local": false, "language": "en", "fetch_limit": 20}]
   }
 }
 ```
 
-- `enabled` — enable or disable Mastodon fetching globally (default: `false`)
-- `default_instance` — hostname used when an account or hashtag omits `instance` (default: `mastodon.social`)
-- `accounts` — public accounts to monitor
-- `acct` — Mastodon address; a leading `@` is stripped. `user@instance` selects that instance. If `instance` names another server, the account is read through that server
-- `hashtags` — public hashtag timelines
-- `tag` — hashtag name; a leading `#` is stripped
-- `instance` — optional hostname for that account or hashtag (scheme and trailing slashes are stripped)
-- `local` — when `true`, hashtag results are limited to the selected instance
-- `fetch_limit` — statuses requested per account or hashtag (default: `40`, API cap `40`)
-- `min_favourites` — skip statuses with fewer favourites than this threshold (default: `0`)
-- `exclude_replies` — skip replies (defaults: `true`; also sent to the account statuses API)
-- `exclude_reblogs` — skip boosts on account feeds (default: `true`; also sent to the account statuses API)
-- `language` — optional case-insensitive match against `status.language`
-- `category` — optional tag for balanced digest grouping; set per account or hashtag
-- `profile` — optional processing profile on an account or hashtag
-
-Results are limited to the current collection window. HTTP 429 responses wait for `Retry-After` (delta-seconds or HTTP-date) up to 60 seconds and retry once. If the server asks for a longer delay, NewsRadar skips that retry rather than sending it early. A failing account or hashtag is reported without aborting the rest of the Mastodon fetch.
+Each target supports 1–40 posts, a nonnegative `min_favourites` and `exclude_replies`. Tag scope depends on the selected instance. A language filter can exclude posts with no matching language metadata.
 
 ### OpenBB Financial News
 
-OpenBB is useful when you want equity or macro news from providers such as yfinance, Benzinga, FMP, Intrinio, Tiingo, SEC, or Federal Reserve through one SDK.
-
-Install the optional dependency before enabling the source:
-
-```bash
-uv sync --extra openbb
-```
-
-If your platform struggles to build transitive dependencies, prefer:
-
-```bash
-uv pip install --only-binary=:all: openbb openbb-benzinga
-```
+Install the optional packages with `uv sync --extra openbb`. Use `uv run --extra openbb newsradar` when running that configuration. Some data providers require their own account setup.
 
 ```json
 {
-  "sources": {
-    "openbb": {
-      "enabled": true,
-      "watchlists": [
-        {
-          "name": "megacaps",
-          "enabled": true,
-          "provider": "yfinance",
-          "fetch_limit": 20,
-          "category": "equities",
-          "symbols": ["AAPL", "MSFT", "NVDA", "GOOGL", "AMZN", "META", "TSLA"]
-        }
-      ]
-    }
+  "openbb": {
+    "enabled": true,
+    "watchlists": [
+      {
+        "name": "Semiconductors",
+        "symbols": ["AMD", "NVDA"],
+        "provider": "yfinance",
+        "fetch_limit": 12,
+        "profile": "finance-news",
+        "category": "equities"
+      }
+    ],
+    "fetch_filings": false,
+    "filings_provider": "sec"
   }
 }
 ```
 
-- `enabled` — enable or disable the OpenBB source globally
-- `watchlists` — list of named ticker groups; each watchlist becomes one `news.company()` call per run
-- `name` — label shown in NewsRadar metadata and selection breakdowns
-- `provider` — OpenBB provider name such as `yfinance` or `benzinga`
-- `fetch_limit` — maximum news rows requested for that watchlist
-- `category` — optional tag stored on fetched items
-- `symbols` — ticker symbols to fetch together; group symbols by provider to keep requests efficient
+Include at least one symbol in each active watchlist. Set `fetch_filings` to true to request filings in addition to company news. The filing provider is independent of each watchlist's news provider.
 
-OpenBB provider credentials are handled by the OpenBB SDK itself, using its own environment variables or user settings. NewsRadar does not pass those secrets through the active config file.
+### GDELT and Google News
+
+These search sources are opt-in. Use GDELT's `language` and `country` filters when needed. Omit `timespan` to use the run's computed start time. For Google News, `language` and `country` select a feed edition. Set `ceid` for an explicit edition code.
+
+```json
+{
+  "gdelt": {"enabled": true, "query": "space telescope", "mode": "ArtList", "max_records": 50},
+  "google_news": {"enabled": true, "query": "space telescope", "language": "en", "country": "US", "max_results": 25}
+}
+```
 
 ### OSS Insight (Removed)
 
-OSS Insight [shut down on December 4, 2026](https://ossinsight.io/blog/ossinsight-is-shutting-down), and `api.ossinsight.io` now returns `410 Gone`. The OSS Insight source has been removed. Existing configs that still contain a `sources.ossinsight` section continue to load, but the section is ignored; if it is enabled, NewsRadar prints a warning on each run. Remove the section from your config to silence it.
+The legacy `ossinsight` field remains recognizable for migration. Use GitHub Trending for new repository charts. See the [migration guide](upgrading.md) for other retired fields.
 
 ## Filtering
 
-Score filtering is configured under `processing.profile_settings` in the runtime
-configuration. Each profile can use a different `threshold`; set it to `null` or
-omit that profile's settings to disable score filtering. See [Processing
-Profiles](profiles.md#filtering) and [Scoring](scoring.md).
-
-The runtime `collection` section controls the fetch window and contains only
-`time_window_hours`:
+Use this top-level fragment for separate source quotas and a shared briefing limit.
 
 ```json
 {
-  "collection": {
-    "time_window_hours": 24
-  }
-}
-```
-
-- `time_window_hours`: Fetch content from last N hours
-
-The runtime `digest` section controls final section order and optional balanced
-digest limits:
-
-```json
-{
+  "processing": {
+    "profile_settings": {
+      "tech-news": {"threshold": 7, "topic_dedup": true},
+      "tech-blog": {"threshold": 4.5, "topic_dedup": false}
+    }
+  },
   "digest": {
-    "max_items": 20,
-    "profile_order": ["tech-news", "tech-blog", "finance-news"],
+    "group_by": "category",
     "category_groups": {
-      "ai": {
-        "name": "AI / Machine Learning",
-        "limit": 5,
-        "categories": ["ai-news", "ai-tools", "machine-learning", "llm"]
-      },
-      "finance": {
-        "name": "Finance",
-        "limit": 5,
-        "categories": ["finance", "equities", "crypto"]
-      }
+      "software": {"name": "Software", "categories": ["engineering", "releases"], "limit": 4},
+      "markets": {"categories": ["equities"], "limit": 2}
     },
     "default_group": "other",
-    "default_group_limit": 3
+    "default_group_limit": 3,
+    "max_items": 8,
+    "profile_order": ["tech-news", "tech-blog"]
   }
 }
 ```
 
-- `max_items`: Optional final cap after all group limits are applied
-- `profile_order`: Optional final-summary section priority. When non-empty,
-  loaded profiles not listed here are appended in profile discovery order.
-  When empty or omitted, sections follow their first appearance in the selected
-  items. Unknown or duplicate IDs are rejected. The example prioritizes the
-  three listed profiles in that order.
-- `category_groups`: Optional map of quota groups. Each group requires a positive
-  `limit` and a non-empty `categories` list. Items within each group are kept by
-  analysis score, highest first.
-- `category_groups.*.name`: Optional display name used in run logs
-- `group_by`: What `category_groups` match. `"category"` (default) uses the
-  source category; `"profile"` uses the resolved processing profile, and the
-  `categories` lists then contain profile IDs.
-- `default_group`: Group key for items whose category (or profile, with
-  `group_by: "profile"`) does not match any configured group. Default is
-  `other`. Use a different key, such as `uncategorized`, if `category_groups`
-  already defines an `other` quota and you want unmatched items counted
-  separately. Reusing a key makes matched and unmatched items share that
-  configured group's limit.
-- `default_group_limit`: Optional positive limit for unmatched items. It applies
-  only when `default_group` is not a key in `category_groups`. In that case, if
-  this limit is omitted, unmatched items are unlimited except for `max_items`.
-
-Balanced digest filtering runs after configured profile filtering and topic
-deduplication, but before enrichment. This reduces enrichment calls to only the
-items that can appear in the final digest.
-
-Group matching uses the source category stored in `ContentItem.metadata.category`.
-All source types support a `category` field: `sources.rss[].category`,
-`sources.github[].category`, `sources.hackernews.category`,
-`sources.reddit.subreddits[].category`, `sources.reddit.users[].category`,
-`sources.telegram.channels[].category`, `sources.twitter.category`,
-`sources.openbb.watchlists[].category`,
-`sources.gdelt.category`, and `sources.google_news.category`.
-Sources without a category set enter the default group.
-
-With `"group_by": "profile"`, group matching uses the final resolved profile in
-`item.processing.classification.profile` instead, and each `categories` list
-contains profile IDs. This lets quotas follow the content domain rather than the
-source, for example with mixed feeds that use automatic or candidate-profile
-routing:
-
-```json
-{
-  "digest": {
-    "max_items": 18,
-    "group_by": "profile",
-    "category_groups": {
-      "tech": {
-        "name": "Technology",
-        "limit": 12,
-        "categories": ["tech-news", "tech-blog"]
-      },
-      "finance": {
-        "name": "Finance",
-        "limit": 5,
-        "categories": ["finance-news"]
-      }
-    },
-    "default_group_limit": 3
-  }
-}
-```
-
-Profiles in the same group share its limit: `tech-news` and `tech-blog` items
-together contribute at most 12 items. Profiles not listed in any group, such as
-`ai-creator`, enter the default group and its `default_group_limit`. Unknown
-profile IDs are rejected at startup and by MCP config validation.
-
-If the same category appears in multiple groups, NewsRadar logs a warning and uses
-the first group in configuration order. Omitting `category_groups`,
-`max_items`, and `default_group_limit` disables balanced digest limits;
-configured profile thresholds still apply.
+1. A profile's `threshold` is inclusive and ranges from 0 to 10. Omission or `null` skips the numeric cutoff. Topic merging defaults to enabled within each profile.
+2. The example groups `engineering` and `releases` under a shared four-story limit. Repeated category assignments use the first match. Unlisted categories share the default group.
+3. For quotas by resolved profile, set `group_by` to `profile` and put profile IDs in the same `categories` arrays. Every referenced profile must exist.
+4. Group limits and the optional global `max_items` must be positive. Omit `default_group_limit` and `max_items` for no corresponding cap. The overall limit applies last.
+5. `profile_order` controls the reading order. Additional profiles can still appear. See [scoring](scoring.md) for the selection sequence.
 
 ## Environment Variable Substitution
 
-Any string value in the active config file supports `${VAR_NAME}` syntax. Variables are expanded at runtime from the environment (including values loaded from `.env`). This lets you keep secrets, tenant-specific endpoints, and private URLs out of the checked-in JSON file.
+NewsRadar expands `${NAME}` inside configuration strings. This works in a URL such as `https://example.org/feed?key=${FEED_KEY}` and in `ai.base_url`. An unset variable can remain as a literal placeholder. Check the environment of the process that actually runs the job.
 
-Example:
-
-```json
-{
-  "ai": {
-    "base_url": "${NEWSRADAR_AI_BASE_URL}"
-  },
-  "sources": {
-    "rss": [
-      {
-        "name": "LWN.net",
-        "url": "https://lwn.net/headlines/full_text?key=${LWN_KEY}",
-        "enabled": true
-      }
-    ]
-  },
-  "webhook": {
-    "url_env": "NEWSRADAR_WEBHOOK_URL",
-    "headers": "Authorization: Bearer ${NEWSRADAR_WEBHOOK_TOKEN}"
-  }
-}
-```
-
-- `${NAME}` is replaced only when `NAME` is a valid identifier like `LWN_KEY` or `NEWSRADAR_AI_BASE_URL`.
-- Unset variables are left as `${NAME}` instead of becoming an empty string, so configuration mistakes fail loudly downstream.
-- Expansion is recursive through dicts, lists, and tuples; non-string values are left unchanged.
+Fields ending in `_env` normally hold a variable **name**, such as `"password_env":"EMAIL_PASSWORD"`. Store the value in the process environment or a private local `.env` file. Keep credentials, session files and expanded URLs out of shared logs and version control. An external service may see a token embedded in a URL sent to it.
 
 ## Email Subscription
 
-Email delivery is optional and disabled unless `email.enabled` is `true`. NewsRadar uses SMTP to send daily summaries and IMAP to check subscribe/unsubscribe requests.
+Email is off by default. Add this top-level object and replace the example hosts and sender. Keep delivery disabled until the recipient list is ready.
 
 ```json
 {
   "email": {
-    "enabled": true,
-    "smtp_server": "smtp.qq.com",
+    "enabled": false,
+    "email_address": "briefing@example.org",
+    "sender_name": "Morning briefing",
+    "smtp_server": "smtp.example.org",
     "smtp_port": 465,
-    "smtp_username": null,
-    "imap_enabled": true,
-    "imap_server": "imap.qq.com",
+    "imap_server": "imap.example.org",
     "imap_port": 993,
-    "email_address": "reader@example.com",
+    "imap_enabled": true,
     "password_env": "EMAIL_PASSWORD",
-    "sender_name": "NewsRadar Daily",
     "subscribe_keyword": "SUBSCRIBE",
     "unsubscribe_keyword": "UNSUBSCRIBE"
   }
 }
 ```
 
-- `enabled`: Turns email subscription handling and daily email delivery on or off.
-- `smtp_server` / `smtp_port`: SMTP server used to send emails.
-- `smtp_username`: Optional SMTP login username. If omitted, NewsRadar uses `email_address`.
-- `imap_enabled`: Turns IMAP subscribe/unsubscribe checks on or off. Set it to `false` for send-only SMTP providers.
-- `imap_server` / `imap_port`: IMAP server used to scan incoming subscription requests when `imap_enabled` is `true`.
-- `email_address`: Sender account and mailbox checked for subscription requests.
-- `password_env`: Environment variable containing the email password or app password. Defaults to `EMAIL_PASSWORD`.
-- `sender_name`: Display name shown in sent emails.
-- `subscribe_keyword` / `unsubscribe_keyword`: Keywords NewsRadar looks for in incoming email subjects.
+SMTP uses implicit TLS on port 465 and STARTTLS on other ports. Set `smtp_username` if the login differs from the sender address. The named environment variable should contain the credential accepted by the mail server.
 
-Resend SMTP example:
-
-```json
-{
-  "email": {
-    "enabled": true,
-    "smtp_server": "smtp.resend.com",
-    "smtp_port": 465,
-    "smtp_username": "resend",
-    "password_env": "RESEND_API_KEY",
-    "imap_enabled": false,
-    "imap_server": "",
-    "imap_port": 993,
-    "email_address": "noreply@example.com",
-    "sender_name": "NewsRadar Daily"
-  }
-}
-```
-
-Set `RESEND_API_KEY` in `.env`. Recipients are loaded from `<data-dir>/subscribers.json` (`data/subscribers.json` by default).
+With IMAP enabled, the subscription check examines unread messages for the subject keywords and updates `<data-dir>/subscribers.json`. Use a dedicated mailbox. To manage recipients yourself, set `imap_enabled` to false, keep the required `imap_server` field, and store an array of approved addresses such as `["reader@example.org"]` in the subscriber file. Resolve malformed JSON before restarting. Review the count of accepted recipients after sending.
 
 ## Webhook Notification
 
-Webhook notification is optional and disabled unless `webhook.enabled` is `true`. NewsRadar can call Feishu/Lark, DingTalk, Slack, Discord, or any custom webhook endpoint when the pipeline succeeds or fails.
+Choose a receiver and assign its full URL to a private environment variable. This top-level example sends one JSON message for each English edition when enabled.
 
 ```json
 {
   "webhook": {
-    "enabled": true,
+    "enabled": false,
     "url_env": "NEWSRADAR_WEBHOOK_URL",
-    "delivery": "summary",
-    "overview_position": "first",
     "platform": "generic",
+    "languages": ["en"],
+    "delivery": "summary",
     "layout": "markdown",
-    "fallback_layout": "markdown",
-    "languages": null,
-    "request_body": {
-      "text": "#{message_title}\n#{summary}"
-    },
-    "headers": ""
+    "request_body": {"title": "#{message_title}", "text": "#{summary}"}
   }
 }
 ```
 
-- `enabled`: Turns webhook delivery on or off. The default is `false`.
-- `url_env`: Environment variable that contains the webhook URL. For example, set `NEWSRADAR_WEBHOOK_URL=https://...` in `.env`. If it is missing or empty, NewsRadar prints a warning and skips the webhook.
-- `delivery`: Controls how messages are sent. Use `summary` for one full message, or `summary_and_items` for one overview message followed by one message per selected item.
-  On HTTP 429, NewsRadar retries a message up to three times, following `Retry-After` (default: 5 seconds). Each language’s batch has a total wait budget of 60 seconds. If the requested delay exceeds the remaining budget or retries run out, NewsRadar reports the current message as failed and counts unsent messages toward the delivery total. It does not retry network errors or errors in HTTP 200 response bodies.
-- `overview_position`: Controls where the overview is sent in `summary_and_items` mode. Use `first` for the traditional order, or `last` to send item details in reverse and keep the overview as the newest chat message.
-- `platform`: Optional webhook platform hint. Use `generic` by default, or `feishu` / `lark` to enable platform-specific card rendering, or `wecom` for WeCom (企业微信) group robot webhooks. With `generic`, a JSON response with a `code` other than `0` or `200`, a non-zero `errcode`, or `"ok": false` counts as a failed delivery, even when the HTTP status is 200.
-- `layout`: Controls the message layout. Use `markdown` for templated Markdown delivery, or `collapsible` with `platform: "feishu"` / `"lark"` for a single Feishu Card JSON 2.0 message with each item in a collapsed panel.
-- `fallback_layout`: Reserved fallback layout for unsupported platform/layout combinations. The current safe fallback is `markdown`.
-- `languages`: Optional webhook-only language filter. Use `["zh"]` or `["en"]` to send only selected languages; use `null` or omit it to send all configured `ai.languages`.
-- `published_url`: Optional template for the published digest URL, for platforms that can link to a hosted digest (WeCom). Supports `#{date}`, `#{language}` and the date parts `#{year}`, `#{month}`, `#{day}`, e.g. `https://example.github.io/NewsRadar/#{year}/#{month}/#{day}/summary-#{language}.html`. Omit it when the digest is not hosted; WeCom then attaches the uploaded Markdown file to its card instead.
-- `request_body`: Optional request body. If empty, NewsRadar sends a `GET` request. If provided, NewsRadar sends a `POST` request.
-- `headers`: Optional custom headers, one `Key: Value` pair per line.
-
-When `request_body` is a JSON object or array, NewsRadar renders placeholders and serializes it as JSON. When it is a string, NewsRadar renders it directly and detects JSON if the rendered string is valid JSON.
+Supported platform IDs are `generic`, `slack`, `discord`, `dingtalk`, `feishu`, `lark` and `wecom`. Match the payload to the receiver. For a simple text message, Slack commonly uses `{"text":"#{summary}"}` and Discord uses `{"content":"#{summary}"}`. Check receiver length limits before enabling delivery.
 
 ### Delivery Modes And Layouts
 
-`delivery` controls how many webhook messages NewsRadar sends:
-
-- `summary`: Sends one message containing the full daily summary. This is simple, but some chat platforms may reject long messages.
-- `summary_and_items`: Sends one overview message plus one message per selected item. In each item message, `#{summary}` contains only that item's Markdown body. This is useful for platforms that reject or truncate long messages.
-
-`layout` controls how each message is rendered:
-
-- `markdown`: Uses your `request_body` template for each message. This is the default and works with generic webhooks, DingTalk, Slack, Discord, Feishu, and Lark.
-- `collapsible`: Currently supported for `platform: "feishu"` or `"lark"`. NewsRadar ignores `request_body` and builds one Feishu/Lark Card JSON 2.0 message with each item in a collapsed panel.
-
-For platforms without a platform-specific layout, keep `layout: "markdown"` and choose the message count with `delivery`.
+| Setting | Effect |
+| --- | --- |
+| `delivery: "summary"` | One digest per allowed language. |
+| `delivery: "summary_and_items"` | One overview plus a message per selected story. |
+| `overview_position: "first"` | Send the overview before the articles. |
+| `overview_position: "last"` | Send items in reverse order and the overview last so it is the newest message. |
+| `layout: "markdown"` | Use regular formatted messages. |
+| `layout: "collapsible"` | Request a Feishu or Lark card with expandable sections. Keep `fallback_layout` at `markdown` for simpler receivers. |
+| `languages: null` | Include all generated languages. Supply an array such as `["zh"]` to restrict delivery. |
 
 ### WeCom Group Robot
 
-Set `platform: "wecom"` for a WeCom (企业微信) group robot webhook. With the default `delivery: "summary"`, NewsRadar checks the rendered Markdown `content` (including the title) against WeCom's 4096-byte UTF-8 limit:
+Use `"platform":"wecom"` and the group robot URL variable. Omit `request_body` to use the built-in Markdown format. The 4,096-byte limit applies to the rendered UTF-8 message. For a long digest, NewsRadar prepares a card with up to three headlines. Without a hosted copy, the sender can upload the Markdown document and link it from the card. This sends the full document to WeCom.
 
-- A digest that fits within 4096 bytes is sent as one Markdown message.
-- A longer digest is sent as **one `template_card`** (`text_notice`) instead of a second message. The card shows the top headlines and a row that opens the full digest:
-  - With `published_url`, that row and the whole-card tap open the hosted digest (e.g. GitHub Pages); no attachment is uploaded.
-  - Without `published_url`, NewsRadar uploads the Markdown file (`NewsRadar-<date>-<lang>.md`) to the robot's `upload_media` endpoint (derived from the webhook URL, `type=file`) and lists it in the card as a `type: 2` attachment before sending the card.
-  - WeCom requires `card_action` on every `text_notice` card and rejects an empty URL. Without a hosted digest the card action points at the top headline's URL so the card stays tappable.
-- When `request_body` is omitted, NewsRadar uses its default WeCom markdown body (`{"msgtype": "markdown", "markdown": {"content": "#{message_title}\n\n#{summary}"}}`).
-- WeCom responses carry `errcode`/`errmsg`; a non-zero `errcode` is reported as a platform failure.
-
-With `delivery: "summary_and_items"`, NewsRadar sends the overview and individual items in the configured `overview_position` order instead. Each Markdown message must fit the limit on its own; this mode does not switch to a card.
-
-Custom `headers` apply to both the card and the attachment upload. NewsRadar sets the appropriate `Content-Type` for each request. Dry runs preview the card and planned attachment without uploading anything.
-
-Example (hosted digest, so the card links out):
-
-```json
-{
-  "webhook": {
-    "enabled": true,
-    "url_env": "NEWSRADAR_WEBHOOK_URL",
-    "platform": "wecom",
-    "delivery": "summary",
-    "languages": ["zh"],
-    "published_url": "https://example.github.io/NewsRadar/#{year}/#{month}/#{day}/summary-#{language}.html",
-    "request_body": {
-      "msgtype": "markdown",
-      "markdown": {"content": "#{message_title}\n\n#{summary}"}
-    }
-  }
-}
-```
-
-Omit `published_url` when the digest is not hosted; the long-digest card then carries the uploaded Markdown attachment instead.
-
-Example `summary_and_items` Markdown delivery config:
-
-```json
-{
-  "webhook": {
-    "enabled": true,
-    "url_env": "NEWSRADAR_WEBHOOK_URL",
-    "delivery": "summary_and_items",
-    "overview_position": "last",
-    "platform": "generic",
-    "layout": "markdown",
-    "request_body": {
-      "text": "#{message_title}\n\n#{summary?limit=3000&split=---}"
-    }
-  }
-}
-```
-
-With `summary_and_items`, NewsRadar sends one overview plus one message per selected item. `overview_position: "last"` sends item messages first and keeps the overview as the newest chat message; omit it or set `"first"` to send the overview first.
+If a readable copy already exists, set `published_url` to a template such as `https://example.org/briefings/#{date}/#{language}.html`. This setting supplies a link and avoids the attachment upload. Hosting the document is a separate step.
 
 ### Webhook Templates
 
-Available variables:
+The sender substitutes `#{field}` in text or nested JSON. An object or array in `request_body` is useful for JSON APIs. A string can carry a form body. For a generic webhook without a body the sender uses GET, so avoid putting private content in the URL. Add custom headers as newline-separated `Name: Value` lines in the `headers` string.
 
-| Variable | Description |
-|----------|-------------|
-| `#{date}` | Report date, for example `2026-04-24` |
-| `#{language}` | Language code, such as `en` or `zh` |
-| `#{important_items}` | Number of items selected by profile filtering |
-| `#{all_items}` | Total number of fetched items |
-| `#{result}` | `success` or `failed` |
-| `#{timestamp}` | Unix timestamp |
-| `#{message_title}` | Message title, such as the daily title, overview title, or item title |
-| `#{message_kind}` | Message kind: `summary`, `overview`, `item`, `failure`, or `manual` |
-| `#{summary}` | Message Markdown. In `summary_and_items` mode this is the overview or one item body, depending on the message |
+| Context | Fields |
+| --- | --- |
+| Result and time | `#{result}`, `#{date}`, `#{year}`, `#{month}`, `#{day}`, `#{timestamp}` |
+| Edition | `#{language}`, `#{important_items}`, `#{all_items}`, `#{summary}` |
+| Current message | `#{message_kind}`, `#{message_title}` |
+| One story | `#{item_title}`, `#{item_url}`, `#{item_score}`, `#{item_profile}`, `#{item_profile_name}` |
+| Position | `#{item_index}`, `#{item_count}`, `#{profile_item_index}`, `#{profile_item_count}` |
 
-When `delivery` is `summary_and_items`, item messages also include:
-
-| Variable | Description |
-|----------|-------------|
-| `#{item_index}` | 1-based item number |
-| `#{item_count}` | Total number of item messages |
-| `#{profile_item_index}` | 1-based item number within the current Profile |
-| `#{profile_item_count}` | Number of item messages in the current Profile |
-| `#{item_profile}` | Current Profile ID |
-| `#{item_profile_name}` | Localized current Profile name |
-| `#{item_title}` | Current item title |
-| `#{item_url}` | Current item URL |
-| `#{item_score}` | Current item analysis score |
-
-For webhook delivery, NewsRadar flattens HTML disclosure blocks such as `<details><summary>...</summary>` in `#{summary}` into plain Markdown link lists. This makes the generated summary easier to render in chat products. Saved Markdown files, GitHub Pages, and email content are unchanged.
-
-Use `#{key?limit=N&split=DELIM}` to truncate long values by splitting on `DELIM` and keeping segments until the total character count reaches `N`.
-
-```text
-#{summary?limit=3000&split=---}
-```
+Use item fields in item messages. The `profile_item_*` positions restart within each profile. To shorten a summary on a section boundary, use `#{summary?limit=3000&split=---}`. A character cap may still exceed a receiver's byte limit. Preview multilingual messages separately.
 
 ### DingTalk
 
-In DingTalk, create a custom group robot and use a custom keyword such as `NewsRadar`. The keyword must appear in the body content.
+Set `platform` to `dingtalk` and place the following object under `webhook.request_body`. Include any keyword required by the receiving robot in the rendered title or text.
 
 ```json
 {
   "msgtype": "markdown",
-  "markdown": {
-    "title": "NewsRadar #{date} Daily",
-    "text": "NewsRadar result: #{result}\n\nNewsRadar important items: #{important_items}/#{all_items}\n\n#{summary}"
-  }
+  "markdown": {"title": "#{message_title}", "text": "## NewsRadar\n\n#{summary}"}
 }
 ```
 
 ### Feishu / Lark
 
-In Feishu or Lark, create a custom group robot and use a custom keyword such as `NewsRadar`. The keyword must appear in the body content.
-
-Use Card JSON 2.0 for Markdown rendering. The card must include `"schema": "2.0"` and put rich-text Markdown components under `card.body.elements`.
-
-To keep the group chat compact while still allowing readers to browse the full briefing inside Feishu, use the collapsible layout:
+For a single grouped card, use the following top-level section. Change `feishu` to `lark` for a Lark robot. To design a custom card, choose the Markdown layout and adapt the nested `request_body` in the [multiple-source example](../data/config.example.json).
 
 ```json
 {
   "webhook": {
-    "enabled": true,
+    "enabled": false,
     "url_env": "NEWSRADAR_WEBHOOK_URL",
     "platform": "feishu",
+    "delivery": "summary",
     "layout": "collapsible",
-    "fallback_layout": "markdown",
-    "languages": ["zh"]
-  }
-}
-```
-
-With this layout, NewsRadar sends one interactive card containing the overview and one collapsed panel per selected item. Each panel can be expanded in Feishu to read the full item detail. The regular `request_body` template is ignored for this rendered card. Failure and manual notifications are sent as a plain card with the message title and text, unless you set `request_body`, which is then used for them.
-
-```json
-{
-  "msg_type": "interactive",
-  "card": {
-    "schema": "2.0",
-    "config": {
-      "wide_screen_mode": true
-    },
-    "header": {
-      "title": {
-        "tag": "plain_text",
-        "content": "#{message_title}"
-      },
-      "template": "blue"
-    },
-    "body": {
-      "elements": [
-        {
-          "tag": "markdown",
-          "content": "NewsRadar result: #{result}\nNewsRadar important items: #{important_items}/#{all_items}"
-        },
-        {
-          "tag": "hr"
-        },
-        {
-          "tag": "markdown",
-          "content": "#{summary}"
-        }
-      ]
-    }
+    "fallback_layout": "markdown"
   }
 }
 ```
 
 ### Testing
 
-Use `newsradar-webhook` to preview or send a test notification without running the full pipeline:
+Use a separate test configuration with `webhook.enabled` set to true and its URL variable set. Preview the rendered result without sending.
 
-Dry-run previews remove URL query strings and redact token-bearing Discord, Slack, and Feishu/Lark webhook paths.
-
-```bash
-uv run newsradar-webhook --dry-run
+```sh
+uv run newsradar-webhook -c data/preview.json --dry-run --lang en
+uv run newsradar-webhook -c data/preview.json --dry-run --delivery summary_and_items
 ```
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `--lang LANG` | first configured language | Language to test |
-| `--dry-run` | off | Preview rendered content without sending |
-| `--delivery {summary,summary_and_items}` | value from config | Override delivery mode for this test |
-| `-d`, `--data-dir PATH` | `data` | Path to the data directory |
-| `-c`, `--config PATH` | `<data-dir>/config.json` | Path to config file |
-| `-l`, `--log-level LEVEL` | `WARNING` | Logging level (DEBUG/INFO/WARNING/ERROR/CRITICAL) |
-
+Removing `--dry-run` sends real test messages. Verify the destination and language first. A language filter may intentionally skip delivery. A platform can reject a message even with HTTP 200. Inspect the platform result and per-message count before retrying a partial send.
 
 ## WeChat Notification
 
-NewsRadar sends briefings to your WeChat through the iLink Bot API, following
-Tencent's `openclaw-weixin` client protocol. Enable it in your configuration:
+Use `wechat` for a direct WeChat connection. Company group robots use [WeCom](#wecom-group-robot).
 
 ```json
 {
-  "wechat": {
-    "enabled": true,
-    "languages": ["zh"],
-    "chunk_size": 4000
-  }
+  "wechat": {"enabled": false, "languages": ["zh"], "chunk_size": 4000}
 }
 ```
 
-- `enabled`: Defaults to `false`.
-- `languages`: Optional filter; omit it or use `null` to send all `ai.languages`.
-- `chunk_size`: Maximum characters per message, from 1 to 4000 (default: 4000).
-  Long briefings are split at paragraph or line boundaries where possible.
+Preview without a connected session using `uv run newsradar-wechat test --lang zh --dry-run`. To connect, run the following commands in order, scanning the QR code and sending the bot a message from the intended account after login.
 
-```bash
-uv run newsradar-wechat login                     # scan with WeChat, then message the bot
-uv run newsradar-wechat status                    # connection and estimated replies left
-uv run newsradar-wechat test --lang zh --dry-run  # preview without connecting or sending
-uv run newsradar-wechat test --lang zh             # send a test message
+```sh
+uv run newsradar-wechat login
+uv run newsradar-wechat status --refresh
 ```
 
-The normal `newsradar` run then delivers its generated briefings and failure
-notifications. Login credentials and the
-latest conversation context are saved in `<data-dir>/wechat_session.json`.
-Keep this file between scheduled runs; on POSIX it is written with mode `0600`.
+Use the same data directory for login and delivery, for example `uv run newsradar-wechat -d ./work status`. Protect `<data-dir>/wechat_session.json`. The `login --force` option starts a fresh connection. Enable `wechat.enabled` when ready. Running `test` without `--dry-run` sends a message.
 
-**WeChat limits:** a user message provides the context required for replies.
-Live testing of this integration observed a limit of 10 replies per context;
-NewsRadar tracks an estimate, reminds you when it runs low, and stops on a server
-rejection. Send the bot another message to refresh the context. Long or
-multilingual briefings may exhaust the budget partway through. A daily budget
-reset has not been confirmed; the API response remains authoritative.
-
-If setup timed out waiting for your first message, send one and run
-`uv run newsradar-wechat status --refresh`. A receive-session timeout (`-14`) does
-not necessarily prevent delivery; if it persists, use `login --force`.
-Markdown is adapted for WeChat by flattening HTML and removing images and
-in-page links.
-
-For custom paths, put `-d` / `-c` before the subcommand, for example
-`uv run newsradar-wechat -d ./my-data login`. With Docker, reuse the existing data
-mount and override the entrypoint:
-
-```bash
-docker compose run --rm --entrypoint uv newsradar run newsradar-wechat login
-docker compose run --rm --entrypoint uv newsradar run newsradar-wechat test --lang zh
-```
+Each chunk holds 1–4,000 characters. Long editions use several messages and share an estimated reply allowance across languages. The service determines the actual limit. If delivery stops because the conversation needs refreshing, send a new message from the linked account and refresh status. Check how many chunks arrived before resending.
 
 ## Archives and delivery
 
-NewsRadar saves each digest in `data/summaries/` or `<data-dir>/summaries/`. The [daily script](../scripts/daily-run.sh) runs the last 24 hours of news and delivers through the channels enabled in your configuration. It accepts the same options as `newsradar`. The [scheduled workflow template](../.github/workflows/daily-summary.yml.disabled) uses the runner's temporary storage and configured delivery channels.
+The main CLI writes `<data-dir>/summaries/newsradar-YYYY-MM-DD-<language>.md` for each output language. Repeating a run for the same date and language can replace the earlier edition. Use a separate `-d` directory for comparisons. Keep the archive available to [historical search](profiles.md#historical-news-search).
+
+Inspect the terminal's delivery counts after publication. A successful local write confirms that the archive exists. Check each remote channel independently, especially when a receiver accepts only certain languages.
 
 ## Static Site
 
-[Public charts](../.github/workflows/preview.yml) builds the reader from public rankings and a separate demo. For a personal Jekyll site, pass `--export-pages` to generate a local copy in `docs/_posts/`. Review the exported posts before deploying that site.
+Pass `--export-pages` to also create a Jekyll post in `docs/_posts/`. For example, `uv run newsradar -c data/config.cn.json --export-pages` performs a normal briefing run and creates the local post. Review private feed links, excerpts and comments before any deployment. Site publication is separate from this CLI flag.
 
 ## MCP Server
 
-NewsRadar includes an MCP server for AI assistants and MCP-compatible clients.
-
-```bash
-uv run newsradar-mcp
-```
-
-Available tools include `hz_validate_config`, `hz_fetch_items`, `hz_score_items`, `hz_filter_items`, `hz_enrich_items`, `hz_generate_summary`, and `hz_run_pipeline`.
-
-See [`src/mcp/README.md`](../src/mcp/README.md) for the full tool reference and [`src/mcp/integration.md`](../src/mcp/integration.md) for client setup.
+Use [the MCP server](../src/mcp/README.md) for staged processing. Configure the [client launcher](../src/mcp/integration.md), call `hz_validate_config`, then choose `hz_run_pipeline` or step through `hz_fetch_items`, `hz_score_items`, `hz_filter_items`, `hz_enrich_items` and `hz_generate_summary`. Keep the same `run_id`. MCP previews are run-local by default. Set `save_to_newsradar_data` when you want the result in the regular archive.

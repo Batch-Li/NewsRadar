@@ -1,32 +1,51 @@
+"""A draft must not interrupt the release feed."""
+
 import asyncio
 from datetime import datetime, timezone
 
 import httpx
+import pytest
 
-from src.models import GitHubSourceConfig
+from src.models import GitHubSourceConfig, SourceType
 from src.scrapers.github import GitHubScraper
 
 
-def test_unpublished_releases_do_not_discard_published_releases():
-    published = {
-        "id": 2, "draft": False, "published_at": "2026-11-01T12:00:00Z",
-        "tag_name": "v2", "html_url": "https://github.com/org/repo/releases/tag/v2",
-        "author": {"login": "maintainer"}, "body": None,
-    }
-    releases = [
-        {**published, "id": 1, "draft": True, "published_at": None},
-        {**published, "id": 3, "published_at": None},
-        published,
-    ]
+@pytest.mark.parametrize("draft", [{"published_at": None}, {}])
+def test_release_feed_survives_a_gap_in_publication_dates(draft):
+    since = datetime(2025, 3, 14, tzinfo=timezone.utc)
+    source = GitHubSourceConfig(type="repo_releases", owner="river", repo="boat", profile="oss")
 
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(
-            lambda _: httpx.Response(200, json=releases)
-        )) as client:
-            scraper = GitHubScraper([GitHubSourceConfig(type="repo_releases", owner="org", repo="repo")], client)
-            return await scraper.fetch(datetime(2026, 10, 31, tzinfo=timezone.utc))
+    def version(n, **fields):
+        return {
+            "id": n,
+            "tag_name": f"v{n}",
+            "name": f"Boat {n}",
+            "html_url": f"https://github.com/river/boat/releases/tag/v{n}",
+            "author": {"login": "captain"},
+            "body": "Improve navigation",
+            **fields,
+        }
 
-    result = asyncio.run(run())
+    def releases(request):
+        assert request.url.path == "/repos/river/boat/releases"
+        return httpx.Response(200, json=[
+            version(4, published_at="2025-03-15T12:30:00Z"),
+            version(3, draft=True, **draft),
+            version(2, published_at="2025-03-14T09:00:00Z"),
+            version(1, published_at="2025-03-13T23:59:59Z"),
+        ])
+
+    async def load():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(releases)) as client:
+            return await GitHubScraper([source], client).fetch(since)
+
+    result = asyncio.run(load())
     assert result.status == "success"
-    assert [item.title for item in result.items] == ["org/repo released v2"]
-    assert result.items[0].content is None
+    assert {item.id for item in result.items} == {"github:release:4", "github:release:2"}
+    for item in result.items:
+        assert item.source_type == SourceType.GITHUB
+        assert item.profile == "oss"
+        assert item.metadata["repo"] == "river/boat"
+        assert str(item.url).endswith("/" + item.metadata["tag"])
+        assert item.author == "captain"
+        assert item.content == "Improve navigation"

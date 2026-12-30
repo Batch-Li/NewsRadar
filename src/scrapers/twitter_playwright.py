@@ -1,469 +1,375 @@
-"""Twitter scraper using Playwright + Cookie (replaces Apify)."""
+"""Read profile timelines from normal X pages in isolated browser contexts."""
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
-import random
+from contextlib import AsyncExitStack
 from datetime import datetime
 from html import escape, unescape
 from pathlib import Path
-from typing import Optional
+from urllib.parse import quote
 
-from ..common.datetime import parse_timestamp
+from ..common.datetime import ensure_utc, parse_timestamp
 from ..models import ContentItem, SourceType, TwitterConfig
 from .base import BaseScraper, FetchResult
-from .social import tweet_title
+from .social import post_timestamp, tweet_title
 
-logger = logging.getLogger(__name__)
-
-# Optional Playwright imports — gracefully degraded if not installed
 try:
     from playwright.async_api import async_playwright
-    from playwright_stealth import Stealth
-
-    PLAYWRIGHT_AVAILABLE = True
 except ImportError:
-    PLAYWRIGHT_AVAILABLE = False
-    Stealth = None  # type: ignore[misc,assignment]
+    async_playwright = None
+
+PLAYWRIGHT_AVAILABLE = async_playwright is not None
+# Compatibility hook for callers supplying a Playwright context manager.
+# By default Chromium runs directly, without browser interception extensions.
+Stealth = None
+logger = logging.getLogger(__name__)
 
 
 def _get_proxy() -> str:
-    """Resolve proxy from common env vars (PROXY, http_proxy, all_proxy)."""
-    for key in ("PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.getenv(key, "").strip()
-        if val:
-            return val
+    for name in ("PROXY", "https_proxy", "http_proxy", "all_proxy"):
+        if value := os.getenv(name, "").strip():
+            return value
     return ""
 
 
 def _load_browser_cookies(file_path: str) -> list[dict]:
-    """Read browser-exported cookie JSON and convert to Playwright format."""
-    if not Path(file_path).exists():
+    """Translate an explicitly configured JSON export to Playwright's cookie format."""
+    path = Path(file_path)
+    if not path.is_file():
         return []
-    with open(file_path, encoding="utf-8") as f:
-        cookies = json.load(f)
-    pw_cookies = []
-    for c in cookies:
-        pc: dict = {
-            "name": c["name"],
-            "value": c["value"],
-            "domain": c["domain"],
-            "path": c.get("path", "/"),
-            "secure": c.get("secure", True),
-            "httpOnly": c.get("httpOnly", False),
+    records = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(records, list):
+        raise ValueError("Expected an array of cookies")
+    cookies = []
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError("Invalid cookie entry")
+        name, value, domain = (record[k] for k in ("name", "value", "domain"))
+        if not all(isinstance(v, str) for v in (name, value, domain)) or not name:
+            raise ValueError("Invalid cookie fields")
+        host = domain.lstrip(".").lower()
+        if host not in ("x.com", "twitter.com") and not host.endswith((".x.com", ".twitter.com")):
+            continue
+        cookie = {
+            "name": name, "value": value, "domain": domain,
+            "path": record.get("path") or "/",
+            "secure": record.get("secure", True),
+            "httpOnly": record.get("httpOnly", False),
         }
-        if c.get("expirationDate"):
-            pc["expires"] = c["expirationDate"]
-        pw_cookies.append(pc)
-    return pw_cookies
+        expiry = record.get("expirationDate")
+        if isinstance(expiry, (float, int)) and expiry > 0:
+            cookie["expires"] = expiry
+        cookies.append(cookie)
+    if records and not cookies:
+        raise ValueError("No X cookies in export")
+    return cookies
 
 
 def _load_valid_cookie_sets(
     cookie_files: list[Path], result: FetchResult
 ) -> list[tuple[int, list[dict]]]:
-    """Load usable cookie files while retaining diagnostics for invalid files."""
-    valid_cookie_sets = []
-    for cookie_index, cookie_file in enumerate(cookie_files):
+    sessions = []
+    for slot, path in enumerate(cookie_files):
         try:
-            cookies = _load_browser_cookies(str(cookie_file))
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            result.fail(
-                f"cookie_file_{cookie_index + 1}",
-                ValueError(f"Invalid cookie file ({type(exc).__name__})"),
-            )
-            logger.warning(
-                "Skipping invalid Twitter cookie file #%d (%s)",
-                cookie_index + 1,
-                type(exc).__name__,
-            )
-            continue
-        valid_cookie_sets.append((cookie_index, cookies))
-    return valid_cookie_sets
+            cookies = _load_browser_cookies(str(path))
+        except (OSError, KeyError, ValueError, TypeError, RecursionError):
+            # A parser exception can contain a line of JSON or a cookie value.
+            result.fail(f"cookie_file_{slot + 1}", ValueError("Invalid cookie file"))
+        else:
+            sessions.append((slot, cookies))
+    return sessions
+
+
+def _mapping(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _field(value: dict, *path: str):
+    for key in path:
+        value = _mapping(value).get(key)
+    return value
+
+
+def _body(tweet: dict) -> str:
+    note = _field(tweet, "note_tweet", "note_tweet_results", "result", "text")
+    if isinstance(note, str) and note.strip():
+        # Notes are plain text. Legacy content is already entity-encoded.
+        return escape(note.strip(), quote=False)
+    text = _field(tweet, "legacy", "full_text")
+    return text if isinstance(text, str) else ""
 
 
 def _full_text(tweet: dict) -> str:
-    """Return the whole post, since X shortens long posts and reposts in ``full_text``."""
-    legacy = tweet["legacy"]
-    text = legacy["full_text"]
-    try:
-        original = (legacy.get("retweeted_status_result") or {}).get("result") or {}
-        original = original.get("tweet") or original  # Posts with limited visibility are wrapped.
-        if ((original.get("legacy") or {}).get("full_text") or "").strip():
-            prefix, separator, _ = text.partition(": ")
-            if separator and prefix.startswith("RT @"):
-                return f"{prefix}: {_full_text(original)}"
-        note = ((tweet.get("note_tweet") or {}).get("note_tweet_results") or {}).get("result") or {}
-        # Unlike full_text, notes are not HTML-escaped. Escape them so both decode the same way.
-        return escape((note.get("text") or "").strip(), quote=False) or text
-    except AttributeError:  # An unexpected shape must not lose this post or the ones after it.
-        return text
+    preview = _body(tweet)
+    label, separator, _ = preview.partition(": ")
+    if separator and label.startswith("RT @"):
+        original = _field(tweet, "legacy", "retweeted_status_result", "result")
+        if _field(original, "__typename") == "TweetWithVisibilityResults":
+            original = original.get("tweet")
+        if complete := _body(original):
+            return label + separator + complete
+    return preview
+
+
+def _timeline_posts(node):
+    """Walk the timeline containers, stopping at a post even if its body is empty."""
+    if isinstance(node, list):
+        for child in node:
+            yield from _timeline_posts(child)
+    elif isinstance(node, dict):
+        legacy = _mapping(node.get("legacy"))
+        if node.get("rest_id") and ("full_text" in legacy or "note_tweet" in node):
+            yield node
+            return
+        for key, child in node.items():
+            if key not in {"legacy", "quoted_status_result", "retweeted_status_result", "core"}:
+                yield from _timeline_posts(child)
+
+
+def _photos(legacy: dict) -> list[str]:
+    media = _field(legacy, "extended_entities", "media") or _field(legacy, "entities", "media")
+    if not isinstance(media, list):
+        return []
+    return [
+        photo["media_url_https"] for photo in media
+        if _field(photo, "type") == "photo" and _field(photo, "media_url_https")
+    ]
+
+
+class _Timeline:
+    """Separate a confirmed empty response from a failed or missing response."""
+
+    def __init__(self, since: datetime, limit: int):
+        self.since = ensure_utc(since)
+        self.limit = limit
+        self.confirmed = False
+        self.received_posts = False
+        self.restricted = False
+        self.rows: dict[str, dict] = {}
+
+    async def receive(self, response) -> None:
+        if "UserTweets" not in response.url:
+            return
+        if getattr(response, "status", 200) in (401, 403, 429):
+            self.restricted = True
+            return
+        try:
+            payload = _mapping(await response.json())
+        except Exception:
+            return
+        errors = payload.get("errors")
+        if errors:
+            # A rejected request is not a transient rendering failure. Do not
+            # submit it again through another session.
+            if isinstance(errors, list) and any(
+                _field(error, "code") in (32, 63, 88, 89, 179, 326) for error in errors
+            ):
+                self.restricted = True
+            return
+        profile = _mapping(_field(payload, "data", "user", "result"))
+        if profile.get("__typename") == "UserUnavailable":
+            return
+        for container in (profile.get("timeline"), profile.get("timeline_v2"), payload):
+            if not isinstance(container, dict):
+                continue
+            timeline = _mapping(container.get("timeline", container))
+            if not any(isinstance(timeline.get(k), list) for k in ("entries", "instructions")):
+                continue
+            self.confirmed = True
+            for tweet in _timeline_posts(timeline):
+                self.received_posts = True
+                if len(self.rows) >= self.limit:
+                    return
+                self._insert(tweet)
+            return
+
+    def _insert(self, tweet: dict) -> None:
+        key = str(tweet["rest_id"])
+        if key in self.rows:
+            return
+        legacy = _mapping(tweet.get("legacy"))
+        raw = legacy.get("created_at")
+        timestamp = post_timestamp(raw)
+        text = _full_text(tweet)
+        if not timestamp or timestamp < self.since or not text:
+            return
+        self.rows[key] = {
+            "tweet_id": key, "text": text, "datetime_raw": raw,
+            "datetime": raw if parse_timestamp(raw) else timestamp.isoformat(),
+            "is_retweet": bool(legacy.get("retweeted_status_id_str")),
+            "images": _photos(legacy),
+        }
 
 
 class TwitterPlaywrightScraper(BaseScraper):
-    """Fetch tweets via Playwright + Cookie using GraphQL interception (free alternative to Apify)."""
-
     def __init__(self, config: TwitterConfig, http_client=None):
-        super().__init__(config.model_dump(), http_client)
-        self.twitter_config = config
+        super().__init__(config, http_client)
 
     async def fetch(self, since: datetime) -> FetchResult:
         result = FetchResult()
-        if not self.twitter_config.enabled:
+        if not self.config.enabled:
             return result
-
-        users = [u.strip().lstrip("@") for u in self.twitter_config.users if u.strip()]
-        keywords = [k.strip() for k in self.twitter_config.keywords if k.strip()]
-        if keywords:
+        if any(query.strip() for query in self.config.keywords):
+            logger.warning("Keyword search requires Apify mode")
             result.fail("keywords", ValueError("Keyword search requires Apify mode"))
-            logger.warning(
-                "Twitter keyword search is not supported in playwright mode; "
-                "skipping keywords %s. Use Apify mode (APIFY_TOKEN) to fetch by keyword.",
-                keywords,
-            )
+        users = [user for raw in self.config.users if (user := raw.strip().lstrip("@"))]
         if not users:
-            logger.debug("No Twitter users configured, skipping.")
             return result
-
         if not PLAYWRIGHT_AVAILABLE:
             result.fail("playwright", ImportError("Install the twitter extra and Chromium to enable this source"))
             return result
-
-        cookie_dir = Path(self.twitter_config.cookie_dir)
-        pattern = self.twitter_config.cookie_file_pattern
-        cookie_files = sorted(cookie_dir.glob(pattern))
-        if not cookie_files:
-            result.fail("cookies", FileNotFoundError(f"No cookie files matching {pattern} in {cookie_dir}"))
-            return result
-
+        folder = Path(self.config.cookie_dir)
+        pattern = self.config.cookie_file_pattern
         try:
-            await self._fetch_users(since, users, cookie_files, result)
-        except Exception as exc:
-            result.fail("browser", exc)
+            files = sorted(path for path in folder.glob(pattern) if path.is_file())
+        except (ValueError, OSError, NotImplementedError):
+            result.fail("cookies", ValueError("Invalid cookie directory or filename pattern"))
+            return result
+        if not files:
+            result.fail("cookies", FileNotFoundError(f"No cookie files matching {pattern} in {folder}"))
+            return result
+        try:
+            await self._fetch_users(since, users, files, result)
+        except Exception as error:
+            # Browser errors can include a proxy URL or serialized session state.
+            message = str(error).splitlines()[0] if str(error) else type(error).__name__
+            proxy = _get_proxy()
+            if (proxy and proxy in message) or any(
+                s in message.lower() for s in ("cookie", "token", "password", "://", "proxy", "authorization")
+            ):
+                message = "Chromium session failed"
+            result.fail("browser", RuntimeError(message))
         return result
 
     async def _fetch_users(
         self, since: datetime, users: list[str], cookie_files: list[Path], result: FetchResult
     ) -> None:
-        logger.info(
-            "Fetching Twitter (Playwright) for %d users using %d cookie sets",
-            len(users),
-            len(cookie_files),
-        )
-
-        all_items = result.items
-        failed_users: list[tuple[str, int]] = []
-        lock = asyncio.Lock()
-
-        valid_cookie_sets = _load_valid_cookie_sets(cookie_files, result)
-        if not valid_cookie_sets:
+        sessions = _load_valid_cookie_sets(cookie_files, result)
+        if not sessions:
             return
-
-        async with Stealth().use_async(async_playwright()) as p:  # type: ignore[union-attr]
-            launch_kwargs: dict = {"headless": True}
+        manager = async_playwright()
+        if Stealth is not None:
+            manager = Stealth().use_async(manager)
+        async with manager as engine, AsyncExitStack() as resources:
             proxy = _get_proxy()
-            if proxy:
-                launch_kwargs["proxy"] = {"server": proxy}
-            browser = await p.chromium.launch(**launch_kwargs)
-
+            browser = await engine.chromium.launch(
+                headless=True, proxy={"server": proxy} if proxy else None
+            )
+            resources.push_async_callback(browser.close)
             contexts = []
-            context_cookie_numbers: list[int] = []
-            for cookie_index, cookies in valid_cookie_sets:
-                ctx = await browser.new_context(
-                    user_agent=(
-                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-                        f"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/13{cookie_index}.0.0.0 Safari/537.36"
-                    ),
-                    viewport={"width": 1280, "height": 800},
-                    locale="en-US",
-                    timezone_id="UTC",
-                    color_scheme="dark",
-                )
-                if cookies:
-                    await ctx.add_cookies(cookies)
-                contexts.append(ctx)
-                context_cookie_numbers.append(cookie_index + 1)
-
-            # Warm-up each context by visiting x.com/home
-            for i, ctx in enumerate(contexts):
-                page = await ctx.new_page()
+            for slot, cookies in sessions:
                 try:
-                    await page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=15000)
-                    await asyncio.sleep(2)
-                    logger.info("Cookie #%d warm-up done", context_cookie_numbers[i])
-                except Exception as exc:
-                    logger.warning(
-                        "Cookie #%d warm-up failed: %s",
-                        context_cookie_numbers[i],
-                        type(exc).__name__,
+                    context = await browser.new_context(
+                        user_agent=(
+                            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                            f"(KHTML, like Gecko) Chrome/{130 + slot % 3}.0.0.0 Safari/537.36"
+                        )
                     )
-                finally:
-                    await page.close()
-
-            num_contexts = len(contexts)
-
-            async def process_queue(context_idx: int, queue: list[str], is_retry: bool = False):
-                ctx = contexts[context_idx]
-                consecutive_failures = 0
-
-                for username in queue:
-                    wait_time = (
-                        random.uniform(5.0, 10.0) if not is_retry else random.uniform(10.0, 20.0)
-                    )
-                    await asyncio.sleep(wait_time)
-
-                    if consecutive_failures >= 5:
-                        logger.warning("Context #%d cooling down (30s)", context_idx + 1)
-                        await asyncio.sleep(30)
-                        consecutive_failures = 0
-
-                    logger.info(
-                        "Scraping @%s with cookie #%d...",
-                        username,
-                        context_cookie_numbers[context_idx],
-                    )
-                    tweets = await self._scrape_user(ctx, username, since)
-
-                    if tweets is not None:
-                        logger.info("  -> @%s: %d tweets found", username, len(tweets))
-                        consecutive_failures = 0
-                        parsed = [item for item in (self._parse_tweet(t, username) for t in tweets) if item]
-                        async with lock:
-                            all_items.extend(parsed)
-                            result.successful += 1
-                    else:
-                        consecutive_failures += 1
-                        if not is_retry:
-                            async with lock:
-                                failed_users.append((username, context_idx))
-                        else:
-                            result.fail(username, RuntimeError("Could not fetch timeline after retrying"))
-
-            # Round-robin assign users to context queues
-            queues: list[list[str]] = [[] for _ in range(num_contexts)]
-            for i, username in enumerate(users):
-                queues[i % num_contexts].append(username)
-
-            # First pass — all queues in parallel
-            await asyncio.gather(*[process_queue(i, q) for i, q in enumerate(queues)])
-
-            # Retry failed users with a different context
-            if failed_users:
-                logger.info("Retrying %d failed Twitter accounts with alternate cookies", len(failed_users))
-                await asyncio.sleep(20)
-                retry_queues: list[list[str]] = [[] for _ in range(num_contexts)]
-                for username, original_idx in failed_users:
-                    new_idx = (original_idx + 1) % num_contexts if num_contexts >= 2 else 0
-                    retry_queues[new_idx].append(username)
-
-                await asyncio.gather(*[
-                    process_queue(i, q, is_retry=True)
-                    for i, q in enumerate(retry_queues)
-                    if q
-                ])
-
-            for ctx in contexts:
-                await ctx.close()
-            await browser.close()
-
-        logger.info("Fetched %d tweets via Playwright.", len(all_items))
-
-    async def _scrape_user(self, ctx, username: str, since: datetime) -> Optional[list[dict]]:
-        """Scrape a single user's tweets via GraphQL interception."""
-        page = await ctx.new_page()
-        graphql_tweets: list[dict] = []
-        timeline_loaded = False
-
-        async def handle_response(response):
-            nonlocal timeline_loaded
-            if "UserTweets" not in response.url:
+                    resources.push_async_callback(context.close)
+                    await context.add_cookies(cookies)
+                except Exception:
+                    result.fail(f"cookie_file_{slot + 1}", ValueError("Invalid cookie file or session"))
+                    continue
+                contexts.append((slot, context))
+                try:
+                    warmup = await context.new_page()
+                    try:
+                        await warmup.goto("https://x.com/", wait_until="domcontentloaded", timeout=30000)
+                    finally:
+                        await warmup.close()
+                    logger.info("Cookie #%d warm-up done", slot + 1)
+                except Exception:
+                    logger.warning("Cookie #%d warm-up unavailable", slot + 1)
+            if not contexts:
                 return
-            try:
-                data = await response.json()
 
-                def extract_tweets(obj):
-                    if isinstance(obj, dict):
-                        legacy = obj.get("legacy")
-                        # Accounts and link cards also have these two fields, but no post text.
-                        if obj.get("rest_id") and isinstance(legacy, dict) and legacy.get("full_text"):
-                            media_entities = (
-                                legacy.get("extended_entities", {}).get("media", [])
-                                or legacy.get("entities", {}).get("media", [])
-                            )
-                            images = [
-                                m["media_url_https"]
-                                for m in media_entities
-                                if m.get("type") == "photo" and m.get("media_url_https")
-                            ]
-                            tweet = {
-                                "tweet_id": obj["rest_id"],
-                                "text": _full_text(obj),
-                                "datetime_raw": legacy.get("created_at", ""),
-                                "is_retweet": (
-                                    "retweeted_status_result" in obj.get("core", {})
-                                    or "retweeted_status_id_str" in legacy
-                                ),
-                                "images": images,
-                            }
-                            try:
-                                dt = datetime.strptime(tweet["datetime_raw"], "%a %b %d %H:%M:%S %z %Y")
-                                tweet["datetime"] = dt.isoformat()
-                            except (ValueError, TypeError):
-                                tweet["datetime"] = tweet["datetime_raw"]
-                            graphql_tweets.append(tweet)
-                            return
-                        for key, v in obj.items():
-                            # Nested quote/retweet records belong to other authors,
-                            # not separate posts by the requested timeline owner.
-                            if key not in ("quoted_status_result", "retweeted_status_result"):
-                                extract_tweets(v)
-                    elif isinstance(obj, list):
-                        for item in obj:
-                            extract_tweets(item)
+            async def collect(group, handles, *, retry=False):
+                slot, ctx = group
+                pending = []
+                for user in handles:
+                    logger.info("Reading @%s with cookie #%d", user, slot + 1)
+                    try:
+                        rows = await self._scrape_user(ctx, user, since)
+                    except PermissionError:
+                        result.fail(user, PermissionError("Timeline access unavailable"))
+                        continue
+                    except Exception:
+                        rows = None
+                    if rows is None:
+                        if retry:
+                            result.fail(user, RuntimeError("Could not fetch timeline after retrying"))
+                        else:
+                            pending.append(user)
+                        continue
+                    result.successful += 1
+                    for row in rows:
+                        if item := self._parse_tweet(row, user):
+                            result.items.append(item)
+                return pending
 
-                extract_tweets(data)
-                result = ((data.get("data") or {}).get("user") or {}).get("result") or {}
-                if not data.get("errors") and (result.get("timeline") or result.get("timeline_v2")):
-                    timeline_loaded = True
-            except Exception as exc:
-                logger.debug("GraphQL parse error: %s", exc)
+            # Only one page per account at a time. Retry transient loads after the first pass.
+            count = len(contexts)
+            pending = await asyncio.gather(*(
+                collect(group, users[i::count]) for i, group in enumerate(contexts)
+            ))
+            await asyncio.gather(*(
+                collect(contexts[(i + 1) % count], handles, retry=True)
+                for i, handles in enumerate(pending) if handles
+            ))
 
-        page.on("response", handle_response)
-
-        # Block heavy resources
-        async def route_handler(route):
-            if route.request.resource_type in ("media", "image", "video"):
-                await route.abort()
-            else:
-                url = route.request.url.lower()
-                if any(k in url for k in ("google-analytics", "doubleclick", "scribe.twitter.com")):
-                    await route.abort()
-                else:
-                    await route.continue_()
-
-        await page.route("**/*", route_handler)
-
+    async def _scrape_user(self, ctx, username: str, since: datetime) -> list[dict] | None:
+        page = await ctx.new_page()
+        feed = _Timeline(since, self.config.fetch_limit)
         try:
-            await asyncio.sleep(random.uniform(2, 4))
-
-            for attempt in range(3):
-                if attempt > 0:
-                    await asyncio.sleep(random.uniform(5, 10))
-                try:
-                    await page.goto(
-                        f"https://x.com/{username}",
-                        wait_until="domcontentloaded",
-                        timeout=25000,
-                    )
-                    break
-                except Exception as exc:
-                    if "Timeout" in str(exc):
-                        logger.debug("Page load slow (attempt %d/3)", attempt + 1)
-                        if attempt == 2:
-                            break
-                    else:
-                        if attempt == 2:
-                            raise
-                        logger.debug("Page visit error (attempt %d/3): %s", attempt + 1, exc)
-
-            await asyncio.sleep(5)
-            start_time = asyncio.get_event_loop().time()
-
-            # Quick diagnostic: check if page requires login
-            body_text = await page.evaluate("document.body ? document.body.innerText : ''")
-            if body_text and any(k in body_text.lower() for k in ("log in", "sign up", "create account")):
-                logger.warning("  -> @%s page shows login gate — cookie may be invalid", username)
-
-            finished = False
-            while True:
-                if graphql_tweets:
-                    result = []
-                    seen = set()
-                    for t in graphql_tweets:
-                        uid = t.get("tweet_id") or hashlib.md5(t["text"].encode()).hexdigest()
-                        if uid in seen:
-                            continue
-                        seen.add(uid)
-                        try:
-                            tweet_time = datetime.fromisoformat(t["datetime"])
-                            if tweet_time < since:
-                                continue
-                        except Exception:
-                            continue
-                        result.append(t)
-
-                    if result:
-                        logger.info("  -> @%s: %d tweets within time window", username, len(result))
-                        return result[: self.twitter_config.fetch_limit]
-                    logger.info("  -> @%s: intercepted %d tweets but all outside time window", username, len(graphql_tweets))
-                    return []
-
-                # Checked after the posts, so that those from the last scroll still count.
-                if finished or (asyncio.get_event_loop().time() - start_time) >= 60:
-                    break
-
-                # Check for error pages
-                body_text = await page.evaluate("document.body ? document.body.innerText : ''")
-                if body_text and any(
-                    kw in body_text
-                    for kw in ("Retry", "Something went wrong", "出错了", "重新加载")
-                ):
-                    await page.reload(wait_until="load", timeout=30000)
-                    await asyncio.sleep(5)
-
-                # Simulate human browsing
-                await page.mouse.move(random.randint(100, 600), random.randint(100, 600))
-                await page.evaluate(f"window.scrollBy(0, {random.randint(300, 700)})")
-                await asyncio.sleep(random.uniform(2, 4))
-
-                at_bottom = await page.evaluate(
-                    "window.innerHeight + window.scrollY >= document.body.scrollHeight"
+            page.on("response", feed.receive)
+            await page.goto(
+                f"https://x.com/{quote(username, safe='')}",
+                wait_until="domcontentloaded", timeout=30000,
+            )
+            clock = asyncio.get_event_loop().time
+            limit = clock() + 60
+            bottom_count = 0
+            await asyncio.sleep(1)
+            while not feed.received_posts and not feed.restricted and clock() < limit:
+                await page.mouse.move(400, 400)
+                bottom = await page.evaluate(
+                    """() => {
+                        window.scrollBy(0, window.innerHeight);
+                        return window.scrollY + window.innerHeight >= document.body.scrollHeight;
+                    }"""
                 )
-                finished = at_bottom and (asyncio.get_event_loop().time() - start_time) > 20
-
-            if not timeline_loaded:
-                logger.warning("  -> @%s: no GraphQL data intercepted (cookie or page issue)", username)
-                return None
-            return []
-
-        except Exception as exc:
-            logger.warning("Failed to scrape @%s: %s", username, exc)
-            return None
+                await asyncio.sleep(1.5)
+                bottom_count = bottom_count + 1 if bottom else 0
+                if bottom_count >= 3:
+                    break
+            if feed.restricted:
+                raise PermissionError("Timeline access unavailable")
+            return list(feed.rows.values()) if feed.confirmed else None
         finally:
             await page.close()
 
-    def _parse_tweet(self, tweet: dict, username: str) -> Optional[ContentItem]:
-        """Convert raw tweet dict to NewsRadar ContentItem."""
+    def _parse_tweet(self, tweet: dict, username: str) -> ContentItem | None:
+        if not isinstance(tweet, dict):
+            return None
+        timestamp = parse_timestamp(tweet.get("datetime"))
+        key, text = tweet.get("tweet_id"), tweet.get("text")
+        if not key or not timestamp or not isinstance(text, str) or not text:
+            return None
+        body = unescape(text)
         try:
-            tweet_id = str(tweet.get("tweet_id", ""))
-            if not tweet_id:
-                return None
-
-            text = unescape(tweet.get("text") or "")  # X escapes &, < and > in post text
-            if not text:
-                return None
-
-            published_at = parse_timestamp(tweet.get("datetime"))
-            if published_at is None:
-                return None
-
             return ContentItem(
-                id=self._generate_id(SourceType.TWITTER.value, "tweet", tweet_id),
                 source_type=SourceType.TWITTER,
-                title=tweet_title(username, text),
-                url=f"https://x.com/{username}/status/{tweet_id}",
-                content=text,
-                author=username,
-                published_at=published_at,
-                profile=self.twitter_config.profile,
+                id=self._generate_id("twitter", "tweet", str(key)),
+                title=tweet_title(username, body), content=body,
+                url=f"https://x.com/{username}/status/{key}",
+                author=username, published_at=timestamp, profile=self.config.profile,
                 metadata={
-                    "tweet_id": tweet_id,
-                    "is_retweet": tweet.get("is_retweet", False),
+                    "tweet_id": str(key), "category": self.config.category,
                     "images": tweet.get("images", []),
-                    "category": self.twitter_config.category,
+                    "is_retweet": tweet.get("is_retweet", False),
                 },
             )
-        except Exception as exc:
-            logger.debug("Failed to parse tweet: %s", exc)
+        except ValueError:
             return None

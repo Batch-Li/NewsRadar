@@ -1,952 +1,524 @@
-from __future__ import annotations
+"""Offline contract tests using the real run store, filtering, and renderer."""
 
 import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 import json
-from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from src.models import (
-    AIConfig,
-    ClassificationResult,
-    Comment,
-    Config,
-    ContentAnalysis,
-    ContentArtifact,
-    ContentBlock,
-    ContentItem,
-    DigestConfig,
-    ProcessingConfig,
-    ProcessingResult,
-    ProfileSettingsConfig,
-    SourcesConfig,
-    SourceType,
-    TwitterConfig,
-)
-from src.ai.summarizer import DailySummarizer
 from src.ai.enricher import EnrichmentBatchResult
-from src.mcp import newsradar_adapter
-from src.mcp.server import hz_get_metrics
+from src.ai.errors import AIProviderUnavailableError
+from src.mcp import service
 from src.mcp.errors import NewsRadarMcpError
-from src.mcp.service import NewsRadarPipelineService
+from src.mcp.newsradar_adapter import items_to_dicts
+from src.models import Config, ContentArtifact, ContentItem
 from src.orchestrator import NewsRadarOrchestrator
 from src.processing.filtering import BalancedDigestResult
 from src.processing.selection import FilteringPipelineResult
 from src.scrapers.collector import FetchReport, SourceCollector, SourceFetchOutcome
-from src.scrapers.twitter import TwitterScraper
-from src.services.webhook import WebhookDeliveryResult, WebhookDeliveryStatus
-from src.processing import ProfileRegistry
+from src.services.webhook import WebhookDeliveryResult, WebhookDeliveryStatus, WebhookNotifier
+from src.storage.manager import StorageManager
 
 
-PROFILES = ProfileRegistry.load(
-    Path(__file__).resolve().parents[1] / "profiles", "tech-news"
-)
+PROFILES = str(Path(__file__).resolve().parents[1] / "profiles")
 
 
-def make_item(item_id: str, score: float | None = None) -> ContentItem:
-    item = ContentItem(
-        id=item_id,
-        source_type=SourceType.RSS,
-        title=f"Item {item_id}",
-        url=f"https://example.com/{item_id}",
-        content="content",
-        author="tester",
-        published_at=datetime.now(timezone.utc),
-        profile="tech-news",
-        processing=ProcessingResult(
-            classification=ClassificationResult(
-                profile="tech-news", method="source_override"
-            ),
-            analysis=(
-                ContentAnalysis(score=score, reason="test", summary=item_id)
-                if score is not None
-                else None
-            ),
-        ),
-    )
-    return item
-
-
-def test_validate_config_smoke(tmp_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        (repo_root / "data" / "config.example.json").read_text(encoding="utf-8"),
-        encoding="utf-8",
+def story(key, score=8.0, *, profile="tech-news", source="rss"):
+    return ContentItem(
+        id=key, title=f"Story {key}", source_type=source, published_at="2025-05-12T20:30:00Z",
+        url=f"https://column.example.org/articles/{key}", content="Background material",
+        processing={
+            "classification": {"profile": profile, "method": "source_override"},
+            "analysis": {"score": score, "reason": "Novel result", "summary": f"Abstract {key}"},
+        },
     )
 
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    result = asyncio.run(
-        service.validate_config(
-            newsradar_path=str(repo_root),
-            config_path=str(config_path),
-            check_env=False,
-        )
+
+def localized(key):
+    article = story(key)
+    article.processing.artifacts["en"] = ContentArtifact(
+        language="en", title=f"Translated {key}",
+        blocks=[{"id": "why", "title": "Context", "content": "This matters.", "primary": True}],
+        sources=[{"id": "src", "title": "Reference", "url": "https://reference.example.org/source"}],
     )
-
-    assert result["config_path"] == str(config_path.resolve())
-    assert result["enabled_sources"]
-    assert result["missing_env"] == []
+    return article
 
 
-def test_validate_config_checks_model_list_keys(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("HZ_TEST_FIRST", "configured")
-    monkeypatch.delenv("HZ_TEST_BACKUP", raising=False)
-    models = [
-        {"provider": "openai", "model": "primary", "api_key_env": "HZ_TEST_FIRST"},
-        {"provider": "openai", "model": "backup", "api_key_env": "HZ_TEST_BACKUP"},
-    ]
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({"ai": {"models": models}, "sources": {}}))
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    result = asyncio.run(service.validate_config(
-        newsradar_path=str(Path(__file__).resolve().parents[1]),
-        config_path=str(path),
-        check_env=True,
-    ))
-    assert result["ai"]["model"] == "primary"
-    assert result["missing_env"] == ["HZ_TEST_BACKUP"]
+def run(awaitable):
+    return asyncio.run(awaitable)
 
 
-@pytest.mark.parametrize("overrides", [
-    {"sources": {"telegram": {"channels": [{"channel": "news", "profile": ["tech-news", "missing-profile"]}]}}},
-    {"processing": {"profile_settings": {"missing-profile": {"threshold": 7}}}},
-    {"digest": {"profile_order": ["missing-profile"]}},
-    {"digest": {
-        "group_by": "profile",
-        "category_groups": {"tech": {"limit": 1, "categories": ["tech-news", "missing-profile"]}},
-    }},
-])
-def test_validate_config_rejects_unknown_profile_references(tmp_path: Path, overrides) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    config = {
-        "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-        "sources": {},
-        **overrides,
-    }
-    config_path = tmp_path / "config.json"
-    config_path.write_text(json.dumps(config), encoding="utf-8")
+@dataclass
+class Workspace:
+    root: Path
+    api: service.NewsRadarPipelineService
+    config: dict
+    collect: AsyncMock
+    analyze: AsyncMock
+    enrich: AsyncMock
 
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    with pytest.raises(NewsRadarMcpError) as exc_info:
-        asyncio.run(
-            service.validate_config(
-                newsradar_path=str(repo_root),
-                config_path=str(config_path),
-                check_env=False,
-            )
-        )
+    @property
+    def store(self):
+        return self.api.run_store
 
-    assert exc_info.value.code == "HZ_CONFIG_INVALID"
-    assert "missing-profile" in exc_info.value.details["error"]
+    @property
+    def paths(self):
+        return {"newsradar_path": str(self.root), "config_path": str(self.root / "personal.json")}
 
+    def write(self, **changes):
+        self.config.update(changes)
+        Path(self.paths["config_path"]).write_text(json.dumps(self.config), encoding="utf-8")
 
-def test_get_effective_config_can_filter_sources(tmp_path: Path) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    config_path = tmp_path / "config.json"
-    config_path.write_text(
-        (repo_root / "data" / "config.example.json").read_text(encoding="utf-8"),
-        encoding="utf-8",
-    )
+    def save(self, stage, *items, **metadata):
+        key = self.store.create_run()
+        self.store.update_meta(key, {**self.paths, **metadata})
+        self.store.save_items(key, stage, items_to_dicts(list(items)))
+        return key
 
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    result = service.get_effective_config(
-        newsradar_path=str(repo_root),
-        config_path=str(config_path),
-        sources=["rss"],
-    )
+    def supply(self, *outcomes):
+        self.collect.return_value = FetchReport(list(outcomes))
 
-    assert result["selected_sources"] == ["rss"]
-    assert result["config"]["sources"]["github"] == []
-    assert result["config"]["sources"]["rss"]
-
-
-def test_get_effective_config_redacts_expanded_query_and_header_secrets(
-    tmp_path: Path, monkeypatch
-) -> None:
-    repo_root = Path(__file__).resolve().parents[1]
-    config = json.loads((repo_root / "data" / "config.example.json").read_text(encoding="utf-8"))
-    config["sources"]["rss"][0]["url"] = "https://example.com/feed?key=${FEED_TOKEN}&view=full"
-    config["sources"]["rss"][1]["url"] = "https://${URL_USER}:${URL_PASSWORD}@example.com/private"
-    config["webhook"]["headers"] = "Authorization: Bearer ${AUTH_TOKEN}\nX-Trace: useful"
-    config["webhook"]["request_body"] = {"api_key": "${BODY_KEY}", "message": "useful"}
-    config_path = tmp_path / "config.json"
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    monkeypatch.setenv("FEED_TOKEN", "feed-secret")
-    monkeypatch.setenv("AUTH_TOKEN", "header-secret")
-    monkeypatch.setenv("BODY_KEY", "body-secret")
-    monkeypatch.setenv("URL_USER", "private-user")
-    monkeypatch.setenv("URL_PASSWORD", "private-password")
-
-    result = NewsRadarPipelineService(runs_root=tmp_path / "runs").get_effective_config(
-        newsradar_path=str(repo_root), config_path=str(config_path)
-    )
-    rendered = json.dumps(result)
-
-    assert "feed-secret" not in rendered
-    assert "header-secret" not in rendered
-    assert "body-secret" not in rendered
-    assert "private-user" not in rendered
-    assert "private-password" not in rendered
-    assert result["config"]["sources"]["rss"][0]["url"] == (
-        "https://example.com/feed?key=%3Credacted%3E&view=full"
-    )
-    assert result["config"]["sources"]["rss"][1]["url"] == "https://<redacted>@example.com/private"
-    assert result["config"]["webhook"]["headers"] == "Authorization: <redacted>\nX-Trace: useful"
-    assert result["config"]["webhook"]["request_body"] == {
-        "api_key": "<redacted>",
-        "message": "useful",
-    }
-    assert result["config"]["ai"]["api_key_env"] == "OPENAI_API_KEY"
-
-
-def test_metrics_tool_smoke() -> None:
-    result = hz_get_metrics()
-
-    assert result["ok"] is True
-    assert result["tool"] == "hz_get_metrics"
+    def pipeline(self, **params):
+        return run(self.api.run_pipeline(**self.paths, topic_dedup=False, **params))
 
 
 @pytest.fixture
-def pipeline_config(tmp_path: Path, monkeypatch) -> dict[str, str]:
-    monkeypatch.setattr("src.mcp.service.load_environment", lambda _: None)
-    config_path = tmp_path / "config.json"
-    config_path.write_text(json.dumps({
-        "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-        "sources": {},
-    }), encoding="utf-8")
-    return {
-        "newsradar_path": str(Path(__file__).resolve().parents[1]),
-        "config_path": str(config_path),
-    }
+def ws(tmp_path, monkeypatch):
+    # Collection, model calls and credential discovery stop at the boundary of the test.
+    monkeypatch.setattr(service, "load_environment", Mock())
+    monkeypatch.delenv("NR_TEST_ENGINE", raising=False)
+    collect = AsyncMock()
+    analyze = AsyncMock(side_effect=lambda items: items)
+    enrich = AsyncMock(return_value=EnrichmentBatchResult(["solo"]))
+    monkeypatch.setattr(SourceCollector, "fetch", collect)
+    monkeypatch.setattr(NewsRadarOrchestrator, "analyze_items", analyze)
+    monkeypatch.setattr(NewsRadarOrchestrator, "enrich_items", enrich)
+    root = tmp_path.resolve()
+    scenario = Workspace(
+        root, service.NewsRadarPipelineService(root / "runs"), {}, collect, analyze, enrich,
+    )
+    scenario.write(
+        ai={"provider": "openai", "api_key_env": "NR_TEST_ENGINE", "model": "unit",
+            "languages": ["zh", "en"]},
+        sources={"rss": [{"name": "Daily", "url": "https://column.example.org/news"}]},
+        processing={"profiles_dir": PROFILES},
+        collection={"time_window_hours": 17},
+    )
+    scenario.supply(SourceFetchOutcome("rss", "success", [story("solo")]))
+    return scenario
 
 
-@pytest.mark.parametrize("method", ["fetch_items", "run_pipeline"])
-@pytest.mark.parametrize(
-    "configured, override, expected",
-    [
-        (96, {}, 96),
-        (96, {"hours": 6}, 6),
-        (None, {}, 24),
-        (0, {}, None),
-        (0, {"hours": 6}, 6),
-        (96, {"hours": 0}, None),
-    ],
-)
-def test_mcp_collection_window(
-    tmp_path, monkeypatch, pipeline_config, method, configured, override, expected
-):
+def test_validate_config_smoke(ws):
+    checked = run(ws.api.validate_config(**ws.paths))
+    assert checked["missing_env"] == ["NR_TEST_ENGINE"]
+    assert checked["ai"]["languages"] == ["zh", "en"]
+    assert set(checked["enabled_sources"]) == {"rss", "hackernews"}
+    assert checked["collection"] == {"time_window_hours": 17}
+    ignored = run(ws.api.validate_config(**ws.paths, check_env=False, sources=["RSS", "unavailable"]))
+    assert ignored["missing_env"] == []
+    assert ignored["unknown_sources"] == ["unavailable"]
+    assert ignored["enabled_sources"] == ["rss"]
+
+
+def test_validate_config_checks_model_list_keys(ws, monkeypatch):
+    monkeypatch.setenv("NR_BASE_MODEL", "offline")
+    ws.write(ai={"models": [
+        {"provider": "openai", "model": "base", "api_key_env": "NR_BASE_MODEL"},
+        {"provider": "gemini", "model": "alternate", "api_key_env": "NR_TEST_ENGINE"},
+    ]})
+    checked = run(ws.api.validate_config(**ws.paths))
+    assert checked["missing_env"] == ["NR_TEST_ENGINE"]
+    monkeypatch.setenv("NR_TEST_ENGINE", "offline")
+    assert not run(ws.api.validate_config(**ws.paths))["missing_env"]
+
+
+@pytest.mark.parametrize("overrides", [
+    {"sources": {"hackernews": {"profile": "undefined-profile"}}},
+    {"processing": {"profiles_dir": PROFILES, "default_profile": "undefined-profile"}},
+    {"processing": {"profiles_dir": PROFILES, "profile_settings": {"undefined-profile": {}}}},
+    {"digest": {"profile_order": ["tech-news", "undefined-profile"]}},
+])
+def test_validate_config_rejects_unknown_profile_references(ws, overrides):
+    ws.write(**overrides)
+    with pytest.raises(NewsRadarMcpError) as error:
+        run(ws.api.validate_config(**ws.paths))
+    assert error.value.code == "HZ_CONFIG_INVALID"
+    assert "undefined-profile" in str(error.value.details)
+
+
+def test_get_effective_config_can_filter_sources(ws):
+    result = ws.api.get_effective_config(**ws.paths, sources=["rss", "invalid"])
+    assert result["unknown_sources"] == ["invalid"]
+    assert result["selected_sources"] == ["rss"]
+    sources = result["config"]["sources"]
+    assert sources["rss"][0]["enabled"]
+    assert not sources["hackernews"]["enabled"]
+    assert ws.api.get_effective_config(**ws.paths)["config"]["sources"]["hackernews"]["enabled"]
+
+
+def test_get_effective_config_redacts_expanded_query_and_header_secrets(ws, monkeypatch):
+    monkeypatch.setenv("NR_TEST_QUERY", "sensitive-value-a")
+    monkeypatch.setenv("NR_TEST_HEADER", "sensitive-value-b")
+    ws.write(
+        sources={"rss": [{"name": "Updates",
+                          "url": "https://news.example.org/r?section=world&token=${NR_TEST_QUERY}"}]},
+        webhook={"headers": "Authorization: Bearer ${NR_TEST_HEADER}"},
+    )
+    config = ws.api.get_effective_config(**ws.paths)["config"]
+    assert "sensitive-value" not in json.dumps(config)
+    assert "section=world" in config["sources"]["rss"][0]["url"]
+    assert "redacted" in config["webhook"]["headers"].lower()
+    assert "sensitive-value" not in Path(ws.paths["config_path"]).read_text()
+
+
+def test_metrics_tool_smoke(ws, monkeypatch):
     from src.mcp import server
 
-    config_path = Path(pipeline_config["config_path"])
-    config = json.loads(config_path.read_text())
-    if configured is not None:
-        config["collection"] = {"time_window_hours": configured}
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    service = NewsRadarPipelineService(runs_root=tmp_path / "runs")
-    monkeypatch.setattr(server, "service", service)
-    fetch = AsyncMock(return_value=FetchReport([]))
-    monkeypatch.setattr(SourceCollector, "fetch", fetch)
+    monkeypatch.setattr(server, "service", ws.api)
+    before = server.hz_get_metrics()
+    assert before["ok"] and before["tool"] == "hz_get_metrics"
+    assert server.hz_list_runs()["ok"]
+    assert not server.hz_get_run_stage("absent", "raw")["ok"]
+    updated = server.hz_get_metrics()["data"]
+    assert updated["tool_calls_total"] >= before["data"]["tool_calls_total"] + 2
+    assert updated["tool_calls_failed"] > before["data"]["tool_calls_failed"]
+    assert updated["tool_calls_success"] > before["data"]["tool_calls_success"]
+    assert updated["uptime_seconds"] >= 0
 
-    # An empty source result avoids model calls while exercising both the service
-    # and the public MCP tool's real argument defaults and run metadata.
-    arguments = {**pipeline_config, **override}
-    tool = getattr(server, f"hz_{method}")
+
+@pytest.mark.parametrize(("hours", "expected"), [(None, 17), (4, 4), (0, None), (-3, None), (True, None)])
+def test_mcp_collection_window(ws, hours, expected):
     if expected is None:
-        with pytest.raises(NewsRadarMcpError, match="hours must be greater than 0") as exc:
-            asyncio.run(getattr(service, method)(**arguments))
-        assert exc.value.code == "HZ_INVALID_INPUT"
-        result = asyncio.run(tool(**arguments))
-        assert result["ok"] is False
-        assert result["error"]["code"] == "HZ_INVALID_INPUT"
-        fetch.assert_not_called()
+        with pytest.raises(NewsRadarMcpError, match="HZ_INVALID_INPUT"):
+            run(ws.api.fetch_items(**ws.paths, hours=hours))
+        ws.collect.assert_not_awaited()
         return
-
-    response = asyncio.run(getattr(service, method)(**arguments))
-    assert response["meta"]["hours"] == expected
-    result = asyncio.run(tool(**arguments))
-    assert result["ok"] is True
-    assert result["data"]["meta"]["hours"] == expected
-    assert fetch.await_count == 2
-    for call in fetch.await_args_list:
-        seconds = (datetime.now(timezone.utc) - call.args[0]).total_seconds()
-        assert abs(seconds - expected * 3600) < 5
+    fetched = run(ws.api.fetch_items(**ws.paths, hours=hours))
+    meta = ws.store.load_meta(fetched["run_id"])
+    assert meta["hours"] == expected
+    since = datetime.fromisoformat(meta["since"])
+    assert since == ws.collect.await_args.args[0]
+    assert abs(datetime.fromisoformat(meta["created_at"]) - since - timedelta(hours=expected)) < timedelta(seconds=5)
 
 
-def test_disabled_github_sources_do_not_trigger_token_warning(tmp_path, pipeline_config, monkeypatch):
+def test_disabled_github_sources_do_not_trigger_token_warning(ws, monkeypatch):
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
-    path = Path(pipeline_config["config_path"])
-    config = json.loads(path.read_text())
-    config["sources"]["github"] = [{"type": "user_events", "username": "alice", "enabled": False}]
-    path.write_text(json.dumps(config))
-
-    service = NewsRadarPipelineService(runs_root=tmp_path / "runs")
-    result = asyncio.run(service.validate_config(**pipeline_config))
-
-    assert "github" not in result["enabled_sources"]
-    assert not any("GITHUB_TOKEN" in warning for warning in result["warnings"])
+    for enabled in (False, True):
+        ws.write(sources={"github": [{"type": "trending", "enabled": enabled}]})
+        report = run(ws.api.validate_config(**ws.paths))
+        assert any("GITHUB_TOKEN" in line for line in report["warnings"]) == enabled
 
 
-@pytest.mark.parametrize("stage,code", [
-    ("unknown", "HZ_INVALID_STAGE"),
-    ("", "HZ_INVALID_STAGE"),
-    ("raw", "HZ_STAGE_NOT_FOUND"),
-])
-def test_stage_errors_match_across_read_and_pipeline_tools(tmp_path, pipeline_config, stage, code):
-    service = NewsRadarPipelineService(runs_root=tmp_path / "runs")
-    run_id = service.run_store.create_run()
-    with pytest.raises(NewsRadarMcpError) as read_error:
-        service.get_run_stage(run_id, stage)
-    assert read_error.value.code == code
-
-    for tool in (service.score_items, service.filter_items, service.enrich_items, service.generate_summary):
-        with pytest.raises(NewsRadarMcpError) as exc:
-            asyncio.run(tool(run_id, source_stage=stage, **pipeline_config))
-        assert exc.value.code == code
-        assert exc.value.details == read_error.value.details
+@pytest.mark.parametrize(("stage", "code"), [("future", "HZ_INVALID_STAGE"), ("raw", "HZ_STAGE_NOT_FOUND")])
+def test_stage_errors_match_across_read_and_pipeline_tools(ws, stage, code):
+    key = ws.save("scored", story("first"))
+    actions = [lambda: ws.api.get_run_stage(key, stage)]
+    for method in [ws.api.score_items, ws.api.filter_items, ws.api.enrich_items, ws.api.generate_summary]:
+        actions.append(lambda method=method: run(method(key, source_stage=stage)))
+    for invoke in actions:
+        with pytest.raises(NewsRadarMcpError) as err:
+            invoke()
+        assert err.value.code == code
+        assert err.value.details["stage"] == stage
 
 
-def test_pipeline_counts_before_merging_but_scores_only_unique_items(
-    tmp_path, monkeypatch, pipeline_config
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    story = make_item("item-1", score=9)
-    duplicate = story.model_copy(update={"id": "item-2", "source_type": SourceType.HACKERNEWS})
-    report = FetchReport([
-        SourceFetchOutcome("RSS Feeds", "success", [story]),
-        SourceFetchOutcome("Hacker News", "success", [duplicate]),
-        SourceFetchOutcome("GitHub", "failure", error="down"),
-    ])
-    monkeypatch.setattr(SourceCollector, "fetch", AsyncMock(return_value=report))
-    monkeypatch.setattr(NewsRadarOrchestrator, "analyze_items", AsyncMock(side_effect=lambda items: items))
-
-    result = asyncio.run(service.run_pipeline(**pipeline_config, enrich=False, languages=["en", "zh"]))
-
-    run_id = result["run_id"]
-    fetch = result["fetch"]
-    assert fetch["fetch_status"] == "partial_failure"
-    assert fetch["raw_before_merge"] == fetch["fetch_report"]["item_count"] == 2
-    assert fetch["fetched"] == result["score"]["scored"] == 1
-    assert Path(fetch["artifact"]) == service.run_store.run_dir(run_id) / "raw_items.json"
-    assert [item["id"] for item in service.run_store.load_items(run_id, "raw")] == ["item-1"]
-    assert [summary["total_fetched"] for summary in result["summaries"]] == [2, 2]
-
-    resumed = asyncio.run(service.generate_summary(run_id, **pipeline_config))
-    assert resumed["total_fetched"] == 2
-
-
-def test_summary_defaults_to_config_then_reads_last_generated_language(tmp_path, monkeypatch, pipeline_config):
-    from src.mcp import server
-
-    service = NewsRadarPipelineService(runs_root=tmp_path / "runs")
-    monkeypatch.setattr(server, "service", service)
-    run_id = service.run_store.create_run()
-    service.run_store.save_items(run_id, "filtered", [])
-    path = Path(pipeline_config["config_path"])
-    config = json.loads(path.read_text())
-    config["ai"]["languages"] = ["ru", "en"]
-    path.write_text(json.dumps(config))
-
-    result = asyncio.run(server.hz_generate_summary(run_id, **pipeline_config))
-    assert result["data"]["language"] == "ru"
-    assert server.hz_get_run_summary(run_id)["data"]["language"] == "ru"
-    asyncio.run(service.generate_summary(run_id, language="en", **pipeline_config))
-    assert service.get_run_summary(run_id)["language"] == "en"
-    assert service.get_run_summary(run_id, "ru")["language"] == "ru"
-
-
-def test_preview_clears_the_published_path_of_the_previous_summary(tmp_path, pipeline_config):
-    service = NewsRadarPipelineService(runs_root=tmp_path / "runs")
-    run_id = service.run_store.create_run()
-    service.run_store.save_items(run_id, "filtered", [])
-
-    published = asyncio.run(
-        service.generate_summary(run_id, language="en", save_to_newsradar_data=True, **pipeline_config)
+def test_pipeline_counts_before_merging_but_scores_only_unique_items(ws):
+    ws.supply(
+        SourceFetchOutcome("rss", "success", [story("same"), story("different", 3)]),
+        SourceFetchOutcome("hackernews", "success", [story("same", source="hackernews")]),
     )
-    assert published["meta"]["summary_published_path"] == published["published_path"]
-    asyncio.run(service.generate_summary(run_id, language="zh", **pipeline_config))
-
-    meta = service.get_run_meta(run_id)["meta"]
-    assert (meta["summary_language"], meta["summary_published_path"]) == ("zh", None)
-    assert Path(published["published_path"]).is_file()
-
-
-def test_stages_reuse_fetch_paths_unless_overridden(tmp_path, monkeypatch, pipeline_config):
-    service = NewsRadarPipelineService(runs_root=tmp_path / "runs")
-    monkeypatch.setattr(SourceCollector, "fetch", AsyncMock(return_value=FetchReport([])))
-    result = asyncio.run(service.fetch_items(**pipeline_config))
-    run_id = result["run_id"]
-    other = tmp_path / "other"
-    (other / "data").mkdir(parents=True)
-    default = other / "data/config.json"
-    default.write_bytes(Path(pipeline_config["config_path"]).read_bytes())
-    monkeypatch.setenv("NEWSRADAR_PATH", str(other))
-
-    def paths(workspace=None, config=None):
-        _, ctx = service._load_stage_items(run_id, "raw", workspace, config)
-        return ctx.newsradar_path, ctx.config_path
-
-    original = Path(pipeline_config["newsradar_path"])
-    custom = Path(pipeline_config["config_path"])
-    assert paths(config=str(default)) == (original, default)
-    assert paths(str(other)) == (other, default)
-    assert paths(str(original)) == paths() == (original, custom)
-    assert asyncio.run(service.generate_summary(run_id))["language"] == "en"
+    report = ws.pipeline(enrich=False, languages=["en"], threshold=5)
+    assert report["fetch"]["raw_before_merge"] == 3
+    assert report["fetch"]["fetched"] == report["score"]["scored"] == 2
+    assert len(ws.analyze.await_args.args[0]) == 2
+    assert report["score"]["score_distribution"]["3-4"] == 1
+    summary, = report["summaries"]
+    assert (summary["total_fetched"], summary["items_used"]) == (3, 1)
+    page = ws.api.get_run_stage(report["run_id"], "raw", max_items=1)
+    assert page["truncated"] and page["count"] == 2 and len(page["items"]) == 1
 
 
-def test_pipeline_reuses_setup_only_within_one_run(tmp_path, monkeypatch, pipeline_config) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    config_path = Path(pipeline_config["config_path"])
-    config = json.loads(config_path.read_text())
-    config["ai"]["languages"] = ["en", "zh"]
-    config_path.write_text(json.dumps(config))
-    load = Mock(wraps=newsradar_adapter.load_config)
-    build = Mock(wraps=NewsRadarOrchestrator)
-    profiles = Mock(wraps=ProfileRegistry.from_config)
-    read_stage = Mock(wraps=service.run_store.load_items)
-    monkeypatch.setattr(service.run_store, "load_items", read_stage)
-    monkeypatch.setattr("src.mcp.service.load_config", load)
-    monkeypatch.setattr("src.mcp.service.NewsRadarOrchestrator", build)
-    monkeypatch.setattr(ProfileRegistry, "from_config", profiles)
-
-    async def fetch(collector, since):
-        # A config edit during collection should only take effect on the next call.
-        config["ai"]["languages"] = ["zh"]
-        config["processing"] = {"profile_settings": {"tech-news": {"threshold": 10}}}
-        config_path.write_text(json.dumps(config))
-        return FetchReport([SourceFetchOutcome("RSS Feeds", "success", [make_item("story", score=9)])])
-
-    monkeypatch.setattr(SourceCollector, "fetch", fetch)
-    monkeypatch.setattr(NewsRadarOrchestrator, "analyze_items", AsyncMock(side_effect=lambda items: items))
-    batch = EnrichmentBatchResult(succeeded_ids=["story"])
-    monkeypatch.setattr(NewsRadarOrchestrator, "enrich_items", AsyncMock(return_value=batch))
-
-    result = asyncio.run(service.run_pipeline(**pipeline_config, save_to_newsradar_data=True))
-
-    assert (load.call_count, build.call_count, profiles.call_count) == (1, 1, 1)
-    read_stage.assert_not_called()
-    assert result["filter"]["kept"] == 1
-    assert [s["language"] for s in result["summaries"]] == ["en", "zh"]
-    assert all(Path(s["published_path"]).is_file() for s in result["summaries"])
-    run_id = result["run_id"]
-    assert service.run_store.latest_stage(run_id) == "enriched"
-
-    rerun = asyncio.run(service.filter_items(run_id, **pipeline_config))
-    read_stage.assert_called_once_with(run_id, "scored")
-    assert rerun["kept"] == 0
-    assert (load.call_count, build.call_count, profiles.call_count) == (2, 2, 2)
-    assert service.run_store.latest_stage(run_id) == "filtered"
+def test_summary_defaults_to_config_then_reads_last_generated_language(ws):
+    key = ws.save("filtered", story("one"))
+    first = run(ws.api.generate_summary(key))
+    assert first["language"] == "zh"
+    second = run(ws.api.generate_summary(key, language="en"))
+    assert ws.api.get_run_summary(key)["language"] == "en"
+    assert ws.api.get_run_summary(key)["summary"] == Path(second["summary_path"]).read_text()
+    assert ws.api.get_run_summary(key, "zh")["summary"] == Path(first["summary_path"]).read_text()
 
 
-@pytest.mark.parametrize("outcomes", [
-    [],
-    [SourceFetchOutcome("RSS Feeds", "empty")],
-    [SourceFetchOutcome("RSS Feeds", "empty"), SourceFetchOutcome("GitHub", "failure", error="down")],
-])
-def test_pipeline_stops_normally_without_new_content(
-    tmp_path, monkeypatch, pipeline_config, outcomes
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    report = FetchReport(outcomes)
-    monkeypatch.setattr(SourceCollector, "fetch", AsyncMock(return_value=report))
-    monkeypatch.setattr(NewsRadarOrchestrator, "analyze_items", AsyncMock(side_effect=AssertionError()))
-
-    result = asyncio.run(service.run_pipeline(**pipeline_config, save_to_newsradar_data=True))
-
-    assert result["fetch"]["fetch_status"] == report.status
-    assert result["fetch"]["fetched"] == 0
-    assert result["score"] is result["filter"] is result["enrich"] is None
-    assert result["summaries"] == []
-    assert service.run_store.latest_stage(result["run_id"]) == "raw"
-    assert not list((tmp_path / "summaries").glob("*.md"))
+def test_preview_clears_the_published_path_of_the_previous_summary(ws):
+    run_id = ws.save("filtered")
+    prior = run(ws.api.generate_summary(run_id, save_to_newsradar_data=True))
+    saved = Path(prior["published_path"])
+    assert saved.parent == ws.root / "summaries"
+    assert ws.store.load_meta(run_id)["summary_published_path"] == str(saved)
+    preview = run(ws.api.generate_summary(run_id, language="en"))
+    assert preview["published_path"] is None
+    assert ws.store.load_meta(run_id).get("summary_published_path") is None
+    assert saved.exists()
 
 
-def test_pipeline_distinguishes_failed_sources_from_an_empty_fetch(
-    tmp_path, monkeypatch, pipeline_config
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "failure", error="unavailable")])
-    monkeypatch.setattr(SourceCollector, "fetch", AsyncMock(return_value=report))
-
-    with pytest.raises(NewsRadarMcpError) as exc:
-        asyncio.run(service.run_pipeline(**pipeline_config))
-
-    assert exc.value.code == "HZ_FETCH_FAILED"
-    run_id = exc.value.details["run_id"]
-    assert exc.value.details["fetch_report"] == report.to_dict()
-    assert service.run_store.load_meta(run_id)["fetch_report"] == report.to_dict()
-    assert service.run_store.latest_stage(run_id) == "raw"
-    fetch = asyncio.run(service.fetch_items(**pipeline_config))
-    assert fetch["fetch_status"] == "failure"
-    assert fetch["fetch_report"] == report.to_dict()
-    with pytest.raises(NewsRadarMcpError, match="HZ_EMPTY_INPUT"):
-        asyncio.run(service.score_items(fetch["run_id"], **pipeline_config))
+def test_stages_reuse_fetch_paths_unless_overridden(ws):
+    key = run(ws.api.fetch_items(**ws.paths))["run_id"]
+    run(ws.api.score_items(key))
+    run(ws.api.filter_items(key, topic_dedup=False))
+    assert run(ws.api.generate_summary(key))["language"] == "zh"
+    alternate = ws.root / "second.json"
+    alternate.write_text(json.dumps({**ws.config, "ai": {**ws.config["ai"], "languages": ["fr"]}}))
+    updated = run(ws.api.generate_summary(key, config_path=str(alternate)))
+    assert updated["language"] == "fr"
 
 
-def test_fetch_items_reports_run_id_collision_without_replacing_existing_run(
-    tmp_path: Path, monkeypatch
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    run_id = service.run_store.create_run("run-existing")
-    service.run_store.save_items(run_id, "raw", [{"id": "original"}])
+def test_pipeline_reuses_setup_only_within_one_run(ws, monkeypatch):
+    read = Mock(wraps=service.load_config)
+    create = Mock(wraps=service.NewsRadarOrchestrator)
+    monkeypatch.setattr(service, "load_config", read)
+    monkeypatch.setattr(service, "NewsRadarOrchestrator", create)
+    first = ws.pipeline(enrich=False, languages=["en", "zh"])
+    assert read.call_count == create.call_count == 1
+    ws.write(collection={"time_window_hours": 33})
+    next_run = ws.pipeline(enrich=False)
+    assert first["run_id"] != next_run["run_id"]
+    assert read.call_count == create.call_count == 2
+    assert next_run["fetch"]["meta"]["hours"] == 33
 
-    monkeypatch.setattr(
-        service,
-        "_build_context",
-        lambda **kwargs: (SimpleNamespace(), ["rss"], []),
-    )
-    monkeypatch.setattr(service, "_orchestrator", lambda ctx: object())
 
+@pytest.mark.parametrize("partial", [False, True])
+def test_pipeline_stops_normally_without_new_content(ws, partial):
+    events = [SourceFetchOutcome("rss", "empty")]
+    if partial:
+        events.append(SourceFetchOutcome("hackernews", "failure", error="timeout"))
+    ws.supply(*events)
+    report = ws.pipeline()
+    assert report["fetch"]["fetched"] == 0
+    assert report["fetch"]["fetch_status"] == ("partial_failure" if partial else "success")
+    assert report["score"] is report["filter"] is report["enrich"] is None
+    assert report["summaries"] == []
+    assert ws.store.latest_stage(report["run_id"]) == "raw"
+    ws.analyze.assert_not_awaited()
+    ws.enrich.assert_not_awaited()
+
+
+def test_pipeline_distinguishes_failed_sources_from_an_empty_fetch(ws):
+    ws.supply(SourceFetchOutcome("rss", "failure", error="offline"))
+    with pytest.raises(NewsRadarMcpError) as failure:
+        ws.pipeline()
+    assert failure.value.code == "HZ_FETCH_FAILED"
+    key = failure.value.details["run_id"]
+    assert key in str(failure.value)
+    assert ws.store.load_meta(key)["fetch_report"]["failed"] == 1
+    ws.analyze.assert_not_awaited()
+
+
+def test_fetch_items_reports_run_id_collision_without_replacing_existing_run(ws):
+    existing = ws.save("raw", story("retained"))
+    original = ws.store.load_meta(existing)
     with pytest.raises(NewsRadarMcpError, match="HZ_RUN_ID_EXISTS"):
-        asyncio.run(service.fetch_items(hours=6, run_id=run_id))
-
-    assert service.run_store.load_items(run_id, "raw") == [{"id": "original"}]
-
-
-def test_fetch_items_includes_fetch_report_in_response_and_metadata(
-    tmp_path: Path, monkeypatch, pipeline_config
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    report = FetchReport([
-        SourceFetchOutcome("RSS Feeds", "success", [make_item("item-1")]),
-        SourceFetchOutcome("GitHub", "failure", error="RuntimeError: down"),
-    ])
-    monkeypatch.setattr(SourceCollector, "fetch", AsyncMock(return_value=report))
-
-    result = asyncio.run(service.fetch_items(hours=6, **pipeline_config))
-
-    assert result["fetch_status"] == "partial_failure"
-    assert result["fetch_report"]["failed"] == 1
-    assert result["fetch_report"]["sources"][1]["source"] == "GitHub"
-    assert result["meta"]["fetch_status"] == "partial_failure"
-    assert service.run_store.load_meta(result["run_id"])["fetch_report"] == result["fetch_report"]
+        run(ws.api.fetch_items(run_id=existing, **ws.paths))
+    assert ws.store.load_meta(existing) == original
+    assert ws.store.load_items(existing, "raw")[0]["id"] == "retained"
+    ws.collect.assert_not_awaited()
 
 
-def test_filter_items_uses_public_filtering_pipeline_api(tmp_path: Path, monkeypatch) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    service.run_store.create_run("run-topic-dedup")
-
-    monkeypatch.setattr(
-        service,
-        "_load_stage_items",
-        lambda **kwargs: (
-            [make_item("item-1", score=9.0), make_item("item-2", score=8.0)],
-            SimpleNamespace(config=SimpleNamespace(ai=SimpleNamespace(provider="openai"))),
-        ),
+def test_fetch_items_includes_fetch_report_in_response_and_metadata(ws):
+    ws.supply(
+        SourceFetchOutcome("rss", "partial_failure", [story("kept")], failures={"second": "404"}),
+        SourceFetchOutcome("hackernews", "empty"),
     )
+    result = run(ws.api.fetch_items(**ws.paths))
+    report = result["fetch_report"]
+    assert report == ws.store.load_meta(result["run_id"])["fetch_report"]
+    assert report["status"] == "partial_failure"
+    assert report["attempted"] == 2 and report["item_count"] == 1
+    assert report["sources"][0]["failures"] == {"second": "404"}
 
-    class FakeOrchestrator:
-        async def select_digest_items(self, items, **kwargs):  # type: ignore[no-untyped-def]
-            assert kwargs == {"threshold": None, "topic_dedup": True, "log": False}
-            kept = items[:1]
-            return FilteringPipelineResult(
-                threshold_count=2,
-                topic_dedup_count=1,
-                eligible_count=1,
-                balanced_digest=BalancedDigestResult(items=kept),
-            )
 
-    monkeypatch.setattr(service, "_orchestrator", lambda ctx: FakeOrchestrator())
-
-    result = asyncio.run(service.filter_items(run_id="run-topic-dedup", topic_dedup=True))
-
-    assert result["kept"] == 1
+def test_filter_items_uses_public_filtering_pipeline_api(ws, monkeypatch):
+    winner, alternate = story("chosen"), story("other")
+    selection = FilteringPipelineResult(2, 1, BalancedDigestResult([winner]))
+    select = AsyncMock(return_value=selection)
+    monkeypatch.setattr(NewsRadarOrchestrator, "select_digest_items", select)
+    key = ws.save("scored", winner, alternate)
+    result = run(ws.api.filter_items(key, threshold=6.5, topic_dedup=True))
+    select.assert_awaited_once()
+    assert select.await_args.kwargs["threshold"] == 6.5
+    assert select.await_args.kwargs["topic_dedup"] is True
     assert result["removed_by_topic_dedup"] == 1
-    assert service.run_store.load_items("run-topic-dedup", "filtered")[0]["id"] == "item-1"
+    assert ws.store.load_items(key, "filtered") == items_to_dicts([winner])
 
 
-def test_filter_items_applies_balanced_digest(tmp_path: Path, monkeypatch) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    service.run_store.create_run("run-balanced")
-    monkeypatch.setattr(
-        service,
-        "_load_stage_items",
-        lambda **kwargs: (
-            [make_item("item-1", score=9.0), make_item("item-2", score=8.0)],
-            SimpleNamespace(),
-        ),
+def test_filter_items_applies_balanced_digest(ws):
+    ws.write(digest={"max_items": 1})
+    key = ws.save("scored", story("less", 5), story("best", 9), story("mid", 7))
+    report = run(ws.api.filter_items(key, topic_dedup=False))
+    assert report["balanced_digest_enabled"]
+    assert report["kept"] == 1 and report["removed_by_balanced_digest"] == 2
+    assert report["group_counts"] == {"other": 1}
+    assert ws.store.load_items(key, "filtered")[0]["id"] == "best"
+
+
+def test_filter_items_matches_native_filtering_pipeline(ws):
+    ws.write(
+        digest={"max_items": 2},
+        processing={"profiles_dir": PROFILES, "profile_settings": {"tech-news": {"threshold": 6}}},
     )
+    items = [story("edge", 6), story("low", 3), story("top", 10), story("paper", 5, profile="science-news")]
+    key = ws.save("scored", *items)
+    report = run(ws.api.filter_items(key, topic_dedup=False))
+    native = NewsRadarOrchestrator(Config(**ws.config), StorageManager(str(ws.root)), base_dir=ws.root)
+    expected = run(native.select_digest_items(items, topic_dedup=False, log=False))
+    assert ws.store.load_items(key, "filtered") == items_to_dicts(expected.items)
+    assert report["removed_by_balanced_digest"] == expected.balanced_digest_removed
+    assert report["kept"] == len(expected.items) == 2
 
-    class FakeOrchestrator:
-        async def select_digest_items(self, items, **kwargs):  # type: ignore[no-untyped-def]
-            assert kwargs == {"threshold": None, "topic_dedup": False, "log": False}
-            kept = items[:1]
-            return FilteringPipelineResult(
-                threshold_count=2,
-                topic_dedup_count=2,
-                eligible_count=2,
-                balanced_digest=BalancedDigestResult(
-                    items=kept,
-                    enabled=True,
-                    group_counts={"other": 1},
-                ),
-            )
 
-    monkeypatch.setattr(service, "_orchestrator", lambda ctx: FakeOrchestrator())
-
-    result = asyncio.run(
-        service.filter_items(run_id="run-balanced", topic_dedup=False)
+def test_filter_items_counts_reanalysis_before_quotas(ws, monkeypatch):
+    candidates = [story(f"story-{i}") for i in range(9)]
+    key = ws.save("scored", *candidates)
+    result = FilteringPipelineResult(
+        threshold_count=8, topic_dedup_count=6, eligible_count=3,
+        balanced_digest=BalancedDigestResult(candidates[:2], enabled=True),
     )
-
-    assert result["kept"] == 1
-    assert result["removed_by_balanced_digest"] == 1
-    assert result["balanced_digest_enabled"] is True
-    assert result["group_counts"] == {"other": 1}
-
-
-def test_filter_items_matches_native_filtering_pipeline(tmp_path: Path, monkeypatch) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    service.run_store.create_run("run-parity")
-    config = Config(
-        ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY"),
-        digest=DigestConfig(max_items=1),
-        processing=ProcessingConfig(
-            profile_settings={
-                "tech-news": ProfileSettingsConfig(threshold=7.0)
-            }
-        ),
-        sources=SourcesConfig(),
-    )
-    items = [
-        make_item("mid", score=8.0),
-        make_item("top", score=10.0),
-        make_item("low", score=6.0),
-        make_item("second", score=9.0),
-    ]
-
-    client = AsyncMock()
-    client.complete.return_value = '{"duplicates": [[0, 1]]}'
-    monkeypatch.setattr("src.orchestrator.create_ai_client", lambda config: client)
-    orchestrator = NewsRadarOrchestrator(config, SimpleNamespace(), profiles=PROFILES)
-    native_result = asyncio.run(
-        orchestrator.select_digest_items(
-            [item.model_copy(deep=True) for item in items], topic_dedup=True, log=False
-        )
-    )
-    monkeypatch.setattr(
-        service,
-        "_load_stage_items",
-        lambda **kwargs: (
-            items,
-            SimpleNamespace(
-                newsradar_path=Path(__file__).resolve().parents[1],
-                config_path=tmp_path / "config.json",
-                config=config,
-            ),
-        ),
-    )
-    monkeypatch.setattr("src.mcp.service.make_storage", lambda config_path: object())
-
-    mcp_result = asyncio.run(service.filter_items(run_id="run-parity"))
-
-    assert [item.id for item in native_result.items] == ["top"]
-    assert native_result.threshold_count == 3
-    assert native_result.topic_dedup_count == 2
-    assert native_result.topic_dedup_removed == 1
-    assert mcp_result["kept"] == len(native_result.items)
-    assert mcp_result["removed_by_topic_dedup"] == native_result.topic_dedup_removed
-    assert mcp_result["removed_by_balanced_digest"] == (
-        native_result.topic_dedup_count - len(native_result.items)
-    )
-    assert mcp_result["balanced_digest_enabled"] == native_result.balanced_digest.enabled
-    assert mcp_result["group_counts"] == native_result.balanced_digest.group_counts
-    assert [
-        item["id"] for item in service.run_store.load_items("run-parity", "filtered")
-    ] == [item.id for item in native_result.items]
+    monkeypatch.setattr(NewsRadarOrchestrator, "select_digest_items", AsyncMock(return_value=result))
+    counts = run(ws.api.filter_items(key))
+    assert counts["removed_by_topic_dedup"] == 2
+    assert counts["removed_after_reanalysis"] == 3
+    assert counts["removed_by_balanced_digest"] == 1
+    assert ws.store.load_meta(key)["reanalysis_filtered_count"] == 3
 
 
-def test_filter_items_counts_reanalysis_before_quotas(tmp_path, monkeypatch) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    run_id = service.run_store.create_run("run-reanalysis")
-    config = Config(
-        ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY"),
-        sources=SourcesConfig(twitter=TwitterConfig(fetch_reply_text=True)),
-        digest=DigestConfig(max_items=1),
-        processing=ProcessingConfig(profile_settings={"tech-news": ProfileSettingsConfig(threshold=7)}),
-    )
-    tweet = make_item("tweet", score=10)
-    tweet.source_type = SourceType.TWITTER
-    items = [tweet, make_item("kept", score=9), make_item("over-quota", score=8)]
-    orchestrator = NewsRadarOrchestrator(config, SimpleNamespace(), profiles=PROFILES)
-    orchestrator.ai_client = AsyncMock()
-    orchestrator.ai_client.complete.return_value = '{"score": 7.5, "reason": "reply", "summary": "updated"}'
-    monkeypatch.setattr(TwitterScraper, "fetch_replies_for_item", AsyncMock(return_value=[Comment(text="reply")]))
-    monkeypatch.setattr(service, "_load_stage_items", lambda **kwargs: (items, config))
-    monkeypatch.setattr(service, "_orchestrator", lambda ctx: orchestrator)
-
-    result = asyncio.run(service.filter_items(run_id=run_id, threshold=8, topic_dedup=False))
-
-    orchestrator.ai_client.complete.assert_awaited_once()
-    assert tweet.processing.analysis.score == 7.5
-    assert result["removed_by_topic_dedup"] == 0
-    assert result["removed_after_reanalysis"] == result["meta"]["reanalysis_filtered_count"] == 1
-    assert result["removed_by_balanced_digest"] == result["meta"]["balanced_digest_removed"] == 1
-    assert [item["id"] for item in service.run_store.load_items(run_id, "filtered")] == ["kept"]
+def test_generate_summary_persists_informative_empty_summary(ws):
+    key = ws.save("filtered", raw_count_before_merge=41)
+    report = run(ws.api.generate_summary(key, language="en"))
+    assert (report["total_fetched"], report["items_used"]) == (41, 0)
+    saved = ws.store.load_summary(key, "en")
+    assert "41" in saved and "threshold" in saved.lower()
+    assert saved == ws.api.get_run_summary(key)["summary"]
 
 
-def test_generate_summary_persists_informative_empty_summary(tmp_path: Path) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    service.run_store.create_run("run-empty")
-    service.run_store.save_items("run-empty", "raw", [make_item("low").model_dump(mode="json")])
-    service.run_store.save_items("run-empty", "filtered", [])
-
-    result = asyncio.run(
-        service.generate_summary(
-            run_id="run-empty", language="en",
-            newsradar_path=str(Path(__file__).resolve().parents[1]),
-            config_path="data/config.example.json",
-        )
-    )
-
-    date_str = datetime.now(timezone.utc).strftime("%Y-%m-%d")
-    expected = asyncio.run(
-        DailySummarizer().generate_summary([], date_str, 1, language="en")
-    )
-    persisted = Path(result["summary_path"]).read_text(encoding="utf-8")
-
-    assert result["source_stage"] == "filtered"
-    assert result["items_used"] == 0
-    assert persisted == expected
-    assert result["preview"] == expected[:1200]
-
-
-@pytest.mark.parametrize("created_at, expected", [
-    ("2026-12-01T23:30:00+00:00", "2026-12-01"),
-    (None, None),
+@pytest.mark.parametrize(("created_at", "expected"), [
+    ("2024-02-29T23:59:00-05:00", "2024-02-29"),
+    ("2025-01-01T00:05:00+09:00", "2025-01-01"),
+    ("2024-07-15T11:32:00Z", "2024-07-15"),
 ])
-def test_summary_is_dated_by_its_run(tmp_path, pipeline_config, created_at, expected) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "runs")
-    run_id = service.run_store.create_run()
-    service.run_store.save_items(run_id, "filtered", [])
-    service.run_store.update_meta(run_id, {"created_at": created_at})
-    today = datetime.now(timezone.utc).date().isoformat()
-
-    result = asyncio.run(service.generate_summary(run_id, save_to_newsradar_data=True, **pipeline_config))
-
-    date = expected or today
-    assert Path(result["published_path"]).name == f"newsradar-{date}-en.md"
-    assert date in result["preview"].splitlines()[0]
+def test_summary_is_dated_by_its_run(ws, created_at, expected):
+    key = ws.save("filtered", created_at=created_at)
+    result = run(ws.api.generate_summary(key, save_to_newsradar_data=True))
+    assert expected in result["preview"].splitlines()[0]
+    assert expected in Path(result["published_path"]).name
 
 
-def test_generate_summary_requires_a_saved_stage(tmp_path: Path) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    run_id = service.run_store.create_run()
-
-    with pytest.raises(NewsRadarMcpError) as exc:
-        asyncio.run(service.generate_summary(run_id))
-
-    assert exc.value.code == "HZ_STAGE_NOT_FOUND"
+def test_generate_summary_requires_a_saved_stage(ws):
+    key = ws.store.create_run()
+    with pytest.raises(NewsRadarMcpError, match="HZ_STAGE_NOT_FOUND"):
+        run(ws.api.generate_summary(key, **ws.paths))
+    assert not list(ws.store.run_dir(key).glob("*.md"))
 
 
-@pytest.mark.parametrize("order,expected", [
-    ([], ["Technology Blog", "Financial News", "Technology News"]),
-    (["tech-news"], ["Technology News", "Financial News", "Technology Blog"]),
+@pytest.mark.parametrize(("order", "expected"), [
+    ([], ("device", "paper")),
+    (["science-news", "tech-news"], ("paper", "device")),
+    (["tech-news", "science-news"], ("device", "paper")),
 ])
-def test_summary_profile_order_matches_publisher(tmp_path, order, expected) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    run_id = service.run_store.create_run()
-    config = Config(
-        ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY"),
-        sources=SourcesConfig(),
-        digest=DigestConfig(profile_order=order),
-    )
-    path = tmp_path / "config.json"
-    path.write_text(config.model_dump_json(), encoding="utf-8")
-    items = [make_item(profile, 8) for profile in ("tech-blog", "finance-news", "tech-news")]
-    for item in items:
-        item.processing.classification.profile = item.id
-    service.run_store.save_items(run_id, "filtered", [item.model_dump(mode="json") for item in items])
-
-    result = asyncio.run(service.generate_summary(
-        run_id, language="en", newsradar_path=str(Path(__file__).resolve().parents[1]), config_path=str(path)
-    ))
-    markdown = Path(result["summary_path"]).read_text(encoding="utf-8")
-    publisher = NewsRadarOrchestrator(config, SimpleNamespace(), profiles=PROFILES).publisher
-    groups = publisher.summarizer.build_view(items, "en").groups
-
-    assert [group.name for group in groups] == expected
-    assert [line[3:] for line in markdown.splitlines() if line.startswith("## ")] == expected
-    assert config.digest.profile_order == order
+def test_summary_profile_order_matches_publisher(ws, order, expected):
+    ws.write(digest={"profile_order": order})
+    key = ws.save("filtered", story("device", 6), story("paper", 9, profile="science-news"))
+    run(ws.api.generate_summary(key, language="en"))
+    text = ws.store.load_summary(key, "en")
+    first, second = expected
+    assert text.index(f"Story {first}") < text.index(f"Story {second}")
 
 
-def test_run_pipeline_skips_enrichment_when_filter_is_empty(
-    tmp_path: Path, monkeypatch, pipeline_config
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "success", [make_item("low", score=1)])])
-    monkeypatch.setattr(SourceCollector, "fetch", AsyncMock(return_value=report))
-    monkeypatch.setattr(NewsRadarOrchestrator, "analyze_items", AsyncMock(side_effect=lambda items: items))
-    monkeypatch.setattr(NewsRadarOrchestrator, "enrich_items", AsyncMock(side_effect=AssertionError()))
-
-    result = asyncio.run(service.run_pipeline(**pipeline_config, threshold=7, languages=["en", "zh"]))
-
-    assert result["filter"]["kept"] == 0
+def test_run_pipeline_skips_enrichment_when_filter_is_empty(ws):
+    result = ws.pipeline(threshold=10, languages=["en"])
+    ws.enrich.assert_not_awaited()
     assert result["enrich"] is None
-    assert [summary["language"] for summary in result["summaries"]] == ["en", "zh"]
-    for summary in result["summaries"]:
-        assert summary["source_stage"] == "filtered"
-        assert summary["items_used"] == 0
-        assert summary["total_fetched"] == 1
-        assert Path(summary["summary_path"]).is_file()
+    summary, = result["summaries"]
+    assert summary["source_stage"] == "filtered" and summary["items_used"] == 0
+    assert ws.store.load_items(result["run_id"], "filtered") == []
 
 
-def test_failed_enrichment_blocks_pipeline_and_staged_publication_until_retry(
-    tmp_path: Path, monkeypatch, pipeline_config
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "success", [make_item("story", score=9)])])
-    monkeypatch.setattr(SourceCollector, "fetch", AsyncMock(return_value=report))
-    monkeypatch.setattr(NewsRadarOrchestrator, "analyze_items", AsyncMock(side_effect=lambda items: items))
-
-    failure = EnrichmentBatchResult(failures={"story": "failed"})
-    monkeypatch.setattr(NewsRadarOrchestrator, "enrich_items", AsyncMock(return_value=failure))
-    with pytest.raises(NewsRadarMcpError) as error:
-        asyncio.run(service.run_pipeline(**pipeline_config, save_to_newsradar_data=True))
-    assert error.value.code == "HZ_ENRICHMENT_FAILED"
-    run_id = error.value.details["run_id"]
-    assert error.value.details["failed_ids"] == ["story"]
-    assert service.run_store.latest_stage(run_id) == "filtered"
-    with pytest.raises(NewsRadarMcpError) as staged:
-        asyncio.run(service.generate_summary(run_id, save_to_newsradar_data=True))
-    assert staged.value.code == "HZ_ENRICHMENT_FAILED"
-    assert not list(tmp_path.rglob("*.md"))
-
-    async def retry(orchestrator, items):
-        items[0].processing.artifacts["en"] = ContentArtifact(
-            language="en", title="Enriched title",
-            blocks=[ContentBlock(id="summary", title="Summary", content="Recovered", primary=True)],
+def test_pipeline_honors_requested_language_for_enrichment_and_publication(ws, monkeypatch):
+    async def enrich_in_requested_language(engine, items):
+        assert engine.config.ai.languages == ["fr"]
+        items[0].processing.artifacts["fr"] = localized("solo").processing.artifacts["en"].model_copy(
+            update={"language": "fr", "title": "Revue de presse"}
         )
-        return EnrichmentBatchResult(succeeded_ids=["story"])
+        return EnrichmentBatchResult(["solo"])
 
-    monkeypatch.setattr(NewsRadarOrchestrator, "enrich_items", retry)
-    asyncio.run(service.enrich_items(run_id))
-    result = asyncio.run(service.generate_summary(run_id))
-    assert result["items_used"] == 1
-    assert "Recovered" in result["preview"]
-
-
-def test_enrich_items_propagates_batch_failure(tmp_path: Path, monkeypatch) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    item = make_item("failed", score=9.0)
-
-    class FailingOrchestrator:
-        async def enrich_items(self, items) -> None:  # type: ignore[no-untyped-def]
-            raise RuntimeError("enrichment failed")
-
-    ctx = SimpleNamespace(
-        config=SimpleNamespace(ai=SimpleNamespace(provider="openai", languages=["en"])),
-    )
-    monkeypatch.setattr(service, "_load_stage_items", lambda **kwargs: ([item], ctx))
-    monkeypatch.setattr(service, "_orchestrator", lambda loaded_ctx: FailingOrchestrator())
-
-    with pytest.raises(RuntimeError, match="enrichment failed"):
-        asyncio.run(service.enrich_items("run-failed"))
+    monkeypatch.setattr(NewsRadarOrchestrator, "enrich_items", enrich_in_requested_language)
+    result = ws.pipeline(languages=["fr"], save_to_newsradar_data=True)
+    summary, = result["summaries"]
+    assert summary["language"] == "fr" and summary["items_used"] == 1
+    assert "Revue de presse" in Path(summary["published_path"]).read_text()
+    with pytest.raises(NewsRadarMcpError, match="HZ_EMPTY_INPUT"):
+        run(ws.api.generate_summary(result["run_id"], language="zh", save_to_newsradar_data=True))
 
 
-def test_enrich_items_reports_partial_failure_truthfully(
-    tmp_path: Path, monkeypatch, pipeline_config
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    service.run_store.create_run("run-partial")
-    successful_item = make_item("successful", score=9.0)
-    failed_item = make_item("failed", score=8.0)
-    successful_item.processing.artifacts["en"] = ContentArtifact(
-        language="en", title="Published story",
-        blocks=[ContentBlock(id="summary", title="Summary", content="Full story", primary=True)],
-    )
-
-    class PartiallyFailingOrchestrator:
-        async def enrich_items(self, items):  # type: ignore[no-untyped-def]
-            return EnrichmentBatchResult(
-                succeeded_ids=[successful_item.id],
-                failures={failed_item.id: "ValueError: empty story"},
-            )
-
-    service.run_store.save_items(
-        "run-partial", "filtered", newsradar_adapter.items_to_dicts([successful_item, failed_item])
-    )
-    monkeypatch.setattr(
-        service,
-        "_orchestrator",
-        lambda loaded_ctx: PartiallyFailingOrchestrator(),
-    )
-
-    result = asyncio.run(service.enrich_items("run-partial", **pipeline_config))
-
-    assert result["status"] == "partial_failure"
-    assert result["enriched"] == 1
-    assert result["failed"] == 1
-    assert result["failed_ids"] == [failed_item.id]
-    assert result["meta"]["enrichment_status"] == "partial_failure"
-    assert result["meta"]["enriched_count"] == 1
-    assert len(service.run_store.load_items("run-partial", "enriched")) == 2
-    summary = asyncio.run(service.generate_summary("run-partial", **pipeline_config))
-    assert summary["items_used"] == 1
-    assert "Published story" in summary["preview"]
-    assert "Item failed" not in summary["preview"]
-    other = asyncio.run(service.generate_summary("run-partial", language="zh", **pipeline_config))
-    assert other["items_used"] == 0
+def test_failed_enrichment_blocks_pipeline_and_staged_publication_until_retry(ws):
+    ws.supply(SourceFetchOutcome("rss", "success", [localized("solo")]))
+    ws.enrich.return_value = EnrichmentBatchResult(failures={"solo": "timeout"})
+    with pytest.raises(NewsRadarMcpError, match="HZ_ENRICHMENT_FAILED") as failed:
+        ws.pipeline(save_to_newsradar_data=True, languages=["en"])
+    key = failed.value.details["run_id"]
+    for stage in [None, "filtered"]:
+        with pytest.raises(NewsRadarMcpError, match="HZ_ENRICHMENT_FAILED"):
+            run(ws.api.generate_summary(key, source_stage=stage, save_to_newsradar_data=True))
+    assert not list(ws.root.rglob("*.md"))
+    ws.enrich.return_value = EnrichmentBatchResult(["solo"])
+    assert run(ws.api.enrich_items(key))["status"] == "success"
+    summary = run(ws.api.generate_summary(key, language="en", save_to_newsradar_data=True))
+    assert summary["source_stage"] == "enriched" and summary["items_used"] == 1
+    assert Path(summary["published_path"]).is_file()
 
 
-def test_enrich_items_does_not_create_stage_when_all_items_fail(
-    tmp_path: Path, monkeypatch
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    service.run_store.create_run("run-all-failed")
-    item = make_item("failed", score=8.0)
-
-    class FailingOrchestrator:
-        async def enrich_items(self, items):  # type: ignore[no-untyped-def]
-            return EnrichmentBatchResult(
-                failures={item.id: "ValueError: empty story"}
-            )
-
-    ctx = SimpleNamespace(config=SimpleNamespace(ai=SimpleNamespace(provider="openai")))
-    monkeypatch.setattr(service, "_load_stage_items", lambda **kwargs: ([item], ctx))
-    monkeypatch.setattr(service, "_orchestrator", lambda loaded_ctx: FailingOrchestrator())
-
-    with pytest.raises(NewsRadarMcpError) as error:
-        asyncio.run(service.enrich_items("run-all-failed"))
-    assert error.value.code == "HZ_ENRICHMENT_FAILED"
-    assert service.run_store.load_meta("run-all-failed")["enrichment_status"] == "failure"
-    assert service.run_store.has_stage("run-all-failed", "enriched") is False
+@pytest.mark.parametrize("failure", [RuntimeError, AIProviderUnavailableError])
+def test_enrich_items_propagates_batch_failure(ws, failure):
+    key = ws.save("filtered", story("one"))
+    ws.enrich.side_effect = failure("batch interrupted")
+    with pytest.raises(failure, match="batch interrupted"):
+        run(ws.api.enrich_items(key))
+    assert ws.store.latest_stage(key) == "filtered"
 
 
-def test_send_webhook_reports_delivery_failure_truthfully(
-    tmp_path: Path, monkeypatch
-) -> None:
-    service = NewsRadarPipelineService(runs_root=tmp_path / "mcp-runs")
-    webhook_config = SimpleNamespace(enabled=True)
-    monkeypatch.setattr(
-        service,
-        "_build_context",
-        lambda **kwargs: (
-            SimpleNamespace(config=SimpleNamespace(webhook=webhook_config, ai=SimpleNamespace(languages=["en"]))),
-            [],
-            [],
-        ),
-    )
+def test_enrich_items_reports_partial_failure_truthfully(ws):
+    key = ws.save("filtered", localized("written"), story("missed"))
+    ws.enrich.return_value = EnrichmentBatchResult(["written"], {"missed": "no result"})
+    report = run(ws.api.enrich_items(key))
+    assert report["status"] == "partial_failure"
+    assert report["failed_ids"] == ["missed"]
+    assert report["failed"] == report["enriched"] == 1
+    assert ws.store.load_meta(key)["enrichment_failed_ids"] == ["missed"]
+    assert len(ws.store.load_items(key, "enriched")) == 2
+    rendered = run(ws.api.generate_summary(key, language="en"))
+    assert rendered["items_used"] == 1
+    assert "missed" not in ws.store.load_summary(key, "en")
+    assert run(ws.api.generate_summary(key, language="zh"))["items_used"] == 0
 
-    class FakeNotifier:
-        def __init__(self, config, console) -> None:  # type: ignore[no-untyped-def]
-            assert config is webhook_config
-            assert console is service.console
 
-        async def notify(self, variables):  # type: ignore[no-untyped-def]
-            return WebhookDeliveryResult(
-                WebhookDeliveryStatus.PLATFORM_FAILURE,
-                status_code=200,
-                detail="platform rejected payload",
-            )
+def test_enrich_items_does_not_create_stage_when_all_items_fail(ws):
+    key = ws.save("filtered", story("a"), story("b"))
+    ws.enrich.return_value = EnrichmentBatchResult(failures={"a": "invalid", "b": "empty"})
+    with pytest.raises(NewsRadarMcpError, match="HZ_ENRICHMENT_FAILED") as failure:
+        run(ws.api.enrich_items(key))
+    assert set(failure.value.details["failed_ids"]) == {"a", "b"}
+    assert ws.store.load_meta(key)["enrichment_status"] == "failure"
+    assert not ws.store.has_stage(key, "enriched")
 
-    monkeypatch.setattr("src.mcp.service.WebhookNotifier", FakeNotifier)
 
-    result = asyncio.run(service.send_webhook(date="2026-04-24", summary="digest"))
-
-    assert result["variables"]["language"] == "en"
-    assert result["sent"] is False
-    assert result["status"] == "platform_failure"
-    assert result["status_code"] == 200
+def test_send_webhook_reports_delivery_failure_truthfully(ws, monkeypatch):
+    ws.write(webhook={"url_env": "NR_NOTIFY_TEST", "enabled": True})
+    monkeypatch.setenv("NR_NOTIFY_TEST", "https://notify.example.org/incoming")
+    failure = WebhookDeliveryResult(WebhookDeliveryStatus.HTTP_FAILURE, status_code=503, detail="busy")
+    send = AsyncMock(return_value=failure)
+    monkeypatch.setattr(WebhookNotifier, "notify", send)
+    report = run(ws.api.send_webhook("2025-08-02", summary="private body", **ws.paths))
+    assert send.await_args.args[0]["summary"] == "private body"
+    assert report["sent"] is False
+    assert (report["status"], report["status_code"]) == ("http_failure", 503)
+    assert "private body" not in json.dumps(report)

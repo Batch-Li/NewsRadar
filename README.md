@@ -1,6 +1,6 @@
 # NewsRadar · 全网热点观察站
 
-[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.3)　·　[中文指南](docs/i18n/README.zh.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.4.0)　·　[中文指南](docs/i18n/README.zh.md)
 
 **简体中文** · [English](docs/i18n/README.en.md) · [日本語](docs/i18n/README.ja.md) · [Français](docs/i18n/README.fr.md)
 
@@ -18,11 +18,11 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 「今日」、热榜和本地速览会显示来源提供的短摘要。关注词默认在本机匹配原题、译文和摘要。
 
-在「关注 → 管理 → 编辑」中，可为每个词分别勾选微博、知乎、B 站、抖音、小红书和央视网。保存和刷新时，桌面版与 Android 版向所选平台检索相关内容。轻点平台名可筛选结果。平台要求登录或验证时，点对应按钮完成操作。静音后暂停检索，网页版在本地匹配。
+在「关注 → 管理 → 编辑」中，可为每个词分别勾选微博、知乎、B 站、抖音和央视网。保存和刷新时，桌面版与 Android 版向所选平台检索相关内容。轻点平台名可筛选结果。平台要求登录或验证时，点对应按钮完成操作。静音后暂停检索，网页版在本地匹配。
 
 ## 公开热榜
 
-[网页版](https://batch-li.github.io/NewsRadar/)通过 GitHub Actions 采集微博、知乎、B 站、抖音和小红书的公开榜单，任务计划每 30 分钟执行一次。首页显示标题、来源摘要、排名和榜单时间，支持跨平台搜索和跳转来源。各平台分别标明采集时间或快照时间，统一使用北京时间。
+[网页版](https://batch-li.github.io/NewsRadar/)默认展示微博、知乎、B 站、抖音、百度热搜和今日头条六张榜单。GitHub Actions 计划每 30 分钟采集一次。首页显示标题、来源摘要、排名和榜单时间，支持跨平台搜索和跳转来源。各平台分别标明采集时间或快照时间，统一使用北京时间。
 
 桌面版启动或刷新时直接采集所选来源。条目详情包含内容摘要、互动数据和评论摘选。独立的[功能演示](https://batch-li.github.io/NewsRadar/demo/)使用示例数据，可体验订阅、简报和推送设置。
 
@@ -47,12 +47,12 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
-| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Android.apk) · [备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.3) | 打开 APK 安装 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
+| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Android.apk) · [备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.4.0) | 打开 APK 安装 |
 
-[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-0.3.3-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
+[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-0.4.0-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
 
 Android 版可在「我的 → 检查更新」下载新版。打开应用时每天自动检查一次。首次更新时，按系统提示允许 NewsRadar 安装应用，再确认安装。原有订阅、密钥和简报保留在手机上。下载中断时自动切换线路，也可从同一面板打开浏览器下载。
 
@@ -62,7 +62,7 @@ Android 版可在「我的 → 检查更新」下载新版。打开应用时每�
 
 「新增」按平台筛选最近一次换榜时新进入榜单的条目。切换到「平台原榜」可查看名次变化。刷新后继续从当前条目阅读。
 
-「来源状态」显示采集时间、快照和缺失来源。Android 版直接刷新微博、知乎、B 站和抖音，小红书优先读取最新热搜，依次以小时归档和日榜作为备用。海外平台支持公开热榜和自定义订阅。
+「来源状态」显示采集时间、快照和缺失来源。Android 版优先从各平台直接获取六张默认榜单。海外平台支持公开热榜和自定义订阅。
 
 [![NewsRadar 在线预览，左侧选择国内外信息源，右侧浏览热点和评论](docs/assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -93,7 +93,7 @@ Android 版可在「我的 → 检查更新」下载新版。打开应用时每�
 
 ## 信息源
 
-桌面版在侧栏切换平台，Android 版在热榜上方横滑选择。桌面版的「信息源」和 Android 版的「订阅」用于管理账号、社区与博客。
+桌面版在侧栏切换平台，Android 版在热榜上方横滑选择。两端默认开启与网页版相同的六张国内榜单。应用升级时只替换旧版默认列表，保留自定义列表。
 
 | 国内平台 | 热榜 | 评论 |
 | --- | --- | --- |
@@ -101,11 +101,12 @@ Android 版可在「我的 → 检查更新」下载新版。打开应用时每�
 | 知乎 | 热榜问题、问题摘录和热度 | 读取默认排序下首个回答的评论 |
 | B 站 | 全站视频排行、UP 主、简介和播放量 | 直接读取上榜视频的公开评论 |
 | 抖音 | 热点话题、排名和热度 | 根据话题匹配视频，读取视频评论 |
-| 小红书 | 热搜话题、排名和热度 | 根据笔记标题匹配话题，读取笔记评论 |
+| 百度热搜 | 热搜词和排名，点击查看百度搜索结果 | 不采集 |
+| 今日头条 | 热点标题和排名，点击打开话题页或原文 | 不采集 |
 
-国内配置默认取 B 站前三个视频的评论，每个视频摘选三条。其余四个平台可在[命令行配置](docs/i18n/README.zh.md#评论采集)中启用 [OpenCLI](https://github.com/jackwener/opencli)。小红书热搜和小时归档来自 [hot-search-crawler](https://github.com/solarhell/hot-search-crawler)，备用日榜及其他平台的备用榜单来自 [China Trends](https://github.com/okdataapi/china-trends)。
+国内配置默认从 B 站排名前三的视频各摘选最多三条评论。微博、知乎和抖音可在[命令行配置](docs/i18n/README.zh.md#评论采集)中启用 [OpenCLI](https://github.com/jackwener/opencli)。[China Trends](https://github.com/okdataapi/china-trends) 提供微博、知乎、B 站和抖音的备用榜单。
 
-桌面版和 Android 版首次启动时，默认开启 X 全球趋势、Reddit 热门帖子、GitHub Trending 和 Hacker News。升级后保留原有订阅。在「信息源」或「订阅」中点击「开启四个热榜」，再保存设置。
+桌面版和 Android 版首次启动时，默认开启 X 全球趋势、Reddit 热门帖子、GitHub Trending 和 Hacker News。如需重新开启这四张海外榜单，在「信息源」中点击「开启四个热榜」并保存。
 
 首次开启自动翻译后，每次刷新都会将海外公开热榜的新标题译为中文。顶部翻译按钮可切回原文。自定义订阅保留手动翻译，单条详情也可打开 Google 翻译。
 
@@ -130,7 +131,7 @@ NewsRadar 按栏目为候选内容评分，过滤低于门槛的条目。同一�
 
 ![热榜、订阅和评论按栏目评分，合并同一话题后生成简报，保存到本地并按设置推送](docs/assets/readme/digest-flow-zh.png)
 
-[国内平台配置](data/config.cn.json)默认从每张榜单读取最多 30 条，按[热点评分规则](profiles/social-trends/analysis.md)保留 5 分及以上的内容。每个平台最多入选 6 条，五个平台合计最多 30 条。命令行支持设置[分组上限和简报总量](docs/i18n/README.zh.md#简报选稿)。
+[国内平台配置](data/config.cn.json)默认从每张榜单读取最多 30 条，按[热点评分规则](profiles/social-trends/analysis.md)保留 5 分及以上的内容。每个平台最多入选 6 条。命令行支持设置[分组上限和简报总量](docs/i18n/README.zh.md#简报选稿)。
 
 <details>
 <summary>简报界面</summary>
@@ -178,7 +179,9 @@ cd NewsRadar
 uv run newsradar-trends
 ```
 
-运行 `uv run newsradar-trends > trends.md` 可将榜单保存为 Markdown 文件。生成 AI 简报时，在项目根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`，加载国内平台配置。
+命令默认按 `data/config.cn.json` 读取六张国内榜单。运行 `uv run newsradar-trends > trends.md` 可将榜单保存为 Markdown 文件。
+
+生成 AI 简报时，在项目根目录的 `.env` 中设置 `DEEPSEEK_API_KEY`，加载国内平台配置。
 
 ```bash
 uv run newsradar -c data/config.cn.json
@@ -199,12 +202,13 @@ uv run newsradar
 
 - [自定义栏目](docs/profiles.md) · [全文提取](docs/extractors.md) · [往期检索](docs/profiles.md#historical-news-search)
 - [Agent Skill](docs/agent-skill.md) 让助手配置订阅和投递。[MCP 服务](src/mcp/README.md) 支持分步采集、筛选和生成简报。
-- [数据与隐私](docs/i18n/README.zh.md#数据与隐私) · [配置手册](docs/configuration.md) · [开发指南](CONTRIBUTING.md) · [第三方许可](third_party/licenses/)
+- [数据与隐私](docs/i18n/README.zh.md#数据与隐私) · [配置手册](docs/configuration.md) · [开发指南](CONTRIBUTING.md)
 
 ## 版本记录
 
 <!-- whats-new:start -->
-- **[v0.3.3 — 小红书热榜刷新](CHANGELOG.md)**
+- **[v0.4.0 — 百度热搜与今日头条](CHANGELOG.md)**
+- **[v0.3.3 — 热榜刷新与采集时间](CHANGELOG.md)**
 - **[v0.3.2 — 多平台关键词检索](CHANGELOG.md)**
 - **[v0.3.1 — 关注检索与来源摘要](CHANGELOG.md)**
 - **[v0.3.0 — 关注与阅读](CHANGELOG.md)**
@@ -212,7 +216,7 @@ uv run newsradar
 - **[v0.2.2 — 海外热榜与中文翻译](CHANGELOG.md)**
 - **[v0.2.1 — 应用内更新、后台分析与来源刷新](CHANGELOG.md)**
 - **[v0.2.0 — 四端安装包与本地速览](CHANGELOG.md)**
-- **[v0.1.0 — 五平台热榜与评论采集](CHANGELOG.md)**
+- **[v0.1.0 — 热榜与评论采集](CHANGELOG.md)**
 <!-- whats-new:end -->
 
 © 2026 [Batch-Li](https://github.com/Batch-Li/NewsRadar)

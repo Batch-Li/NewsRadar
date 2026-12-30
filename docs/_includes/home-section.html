@@ -1,34 +1,61 @@
-{%- comment -%}
-  One language's section of the home page. Its labels come from the language's
-  entry in _data/languages.yml (home.*), its list is that language's posts.
-  A language without an entry still gets a heading and its posts.
-{%- endcomment -%}
-{%- assign meta = include.meta -%}
-{%- assign fallback_name = include.code | upcase -%}
-{%- assign name = meta.name | default: fallback_name -%}
-{%- assign dir = meta.dir | default: "ltr" -%}
-<div id="lang-{{ include.code }}" class="lang-section" lang="{{ include.code }}" dir="{{ dir }}" markdown="1"
-     data-name="{{ name | escape }}" data-switcher="{{ meta.switcher | default: 'Language' | escape }}">
-
-{% if meta -%}
-{{ meta.home.intro }}
-
-## {{ meta.home.docs }}
-
-{% for link in meta.home.links -%}
-- [{{ link.title }}]({{ link.url | relative_url }}) — {{ link.note }}
-{% endfor %}
-
-## {{ meta.home.digest }}{% if meta.feed %} <a class="rss-icon" href="{{ meta.feed | relative_url }}" aria-label="{{ meta.home.subscribe }}">{% include rss-icon.html %}</a>{% endif %}
-{% else -%}
-## {{ name }}
+{% assign language = site.data.languages | where: 'code', include.code | first %}
+{% assign english = site.data.languages | where: 'code', 'en' | first %}
+{% assign words = language.home | default: english.home %}
+{% assign direction = language.dir | default: 'ltr' %}
+{% assign primary = include.code | downcase | replace: '_', '-' | split: '-' | first %}
+{% if primary == 'ar' or primary == 'ur' or primary == 'he' or primary == 'fa' %}
+  {% assign direction = 'rtl' %}
 {% endif %}
-<ul>
-{%- for post in include.posts limit:20 %}
-  <li><a href="{{ post.url | relative_url }}">{{ post.date | date: "%Y-%m-%d" }}</a></li>
-{%- else %}
-  <li><em>{{ meta.home.empty | default: "—" }}</em></li>
-{%- endfor %}
-</ul>
-
-</div>
+{% assign issues = site.posts | where: 'lang', include.code %}
+{% assign newest = issues.first %}
+<section class="edition" id="{{ include.code | escape }}" data-edition="{{ include.code | escape }}"
+         data-jump="{{ words.jump | escape }}" data-top="{{ words.top | escape }}"
+         data-choose="{{ words.choose | escape }}" lang="{{ include.code | escape }}" dir="{{ direction }}" aria-labelledby="title-{{ include.code | escape }}">
+  <div class="intro">
+    <h1 id="title-{{ include.code | escape }}">{{ words.digest | escape }}</h1>
+    <p>{{ words.intro | escape }}</p>
+  </div>
+  <div class="columns">
+    <div>
+      {% if newest %}
+        <a class="latest" href="{{ newest.url | relative_url | escape }}">
+          <span>{{ words.recent | escape }}</span>
+          <time dir="ltr" datetime="{{ newest.date | date: '%F' }}">{{ newest.date | date: '%F' }}</time>
+          <strong>{{ words.read | escape }} <span class="arrow" aria-hidden="true">→</span></strong>
+        </a>
+        {% if issues.size > 1 %}
+          <section class="history" aria-labelledby="past-{{ include.code | escape }}">
+            <h2 id="past-{{ include.code | escape }}">{{ words.archive | escape }}</h2>
+            <label class="finder" hidden>
+              <span>{{ words.filter | escape }}</span>
+              <input type="search" dir="auto" placeholder="YYYY-MM-DD" autocomplete="off">
+            </label>
+            <p class="empty-search" role="status" hidden>{{ words.none | escape }}</p>
+            <ol>
+              {% for issue in issues offset: 1 %}
+                <li><a href="{{ issue.url | relative_url | escape }}">
+                  <time dir="ltr" datetime="{{ issue.date | date: '%F' }}">{{ issue.date | date: '%F' }}</time>
+                  <span dir="auto">{{ issue.title | escape }}</span>
+                </a></li>
+              {% endfor %}
+            </ol>
+          </section>
+        {% endif %}
+      {% else %}
+        <p class="unpublished">{{ words.empty | escape }}</p>
+      {% endif %}
+    </div>
+    <aside class="manual">
+      {% if language.feed %}
+        <a class="subscribe" href="{{ language.feed | relative_url | escape }}">{% include rss-icon.html %} {{ words.subscribe | escape }} · RSS</a>
+      {% endif %}
+      <h2>{{ words.docs | escape }}</h2>
+      {% for guide in words.links %}
+        <a class="chapter" href="{{ guide.url | append: '.html' | relative_url | escape }}">
+          <strong>{{ guide.title | escape }}</strong>
+          <span>{{ guide.note | escape }}</span>
+        </a>
+      {% endfor %}
+    </aside>
+  </div>
+</section>

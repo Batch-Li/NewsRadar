@@ -1,23 +1,19 @@
-theme: jekyll-theme-cayman
-title: NewsRadar · 全网热点观察站
-description: 汇总国内社交平台热榜、社区讨论与订阅资讯
-baseurl: "/NewsRadar"
+title: NewsRadar
+description: 每日新闻简报与往期索引
 url: "https://batch-li.github.io"
-
-# Build settings
+baseurl: "/NewsRadar"
+lang: zh
+future: true
+permalink: /:year/:month/:day/:title.html
 markdown: kramdown
-future: true # Allow future posts to be published
+kramdown:
+  input: GFM
+# A digest may enclose the whole post in a single Liquid raw block.
+excerpt_separator: ""
 plugins:
   - jekyll-feed
+  - jekyll-relative-links
 feed:
   path: feed.xml
 exclude:
-  - ".github"
-  - "node_modules"
-
-defaults:
-  - scope:
-      path: ""
-      type: "posts"
-    values:
-      layout: "default"
+  - i18n

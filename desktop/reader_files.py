@@ -3,14 +3,20 @@
 import hashlib
 import json
 import os
+import re
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
+from desktop.platform_search import SITES
 from desktop.preferences import Notice, Preferences
+from desktop.sources import PLATFORMS
 from src.common.files import atomic_write_text
 
 LIMIT = 32 * 1024 * 1024
 FIELDS = {"take": (1, 50), "limit": (1, 20), "threshold": (0, 10)}
+READING_PLATFORMS = (*PLATFORMS, "cctv")
+SEARCH_SITES = (*SITES, "cctv")
 
 
 def encode(value, limit=LIMIT):
@@ -20,11 +26,38 @@ def encode(value, limit=LIMIT):
     return data
 
 
+def valid_link(url):
+    if not isinstance(url, str) or re.search(r"[\x00-\x20\\]", url):
+        return False
+    try:
+        parts = urlsplit(url)
+        _ = parts.port
+        return parts.scheme in ("http", "https") and bool(parts.hostname) and parts.username is None
+    except ValueError:
+        return False
+
+
 def library(data):
     if (not isinstance(data, dict) or data.get("version") != 1 or
             any(not isinstance(data.get(k), list) for k in ("items", "follows", "rules"))):
         raise Notice("阅读记录格式无效。")
-    return encode({k: data.get(k) for k in ("version", "seq", "items", "follows", "rules")}, 2_000_000)
+    result = {k: data.get(k) for k in ("version", "seq", "rules")}
+    result["items"] = []
+    for item in data["items"]:
+        if not isinstance(item, dict) or not isinstance(item.get("platform"), str):
+            continue
+        if item["platform"] not in READING_PLATFORMS:
+            if item.get("saved") is not True or not valid_link(item.get("url")) or len(item["url"]) > 2048:
+                continue
+            item = {**item, "platform": "archive", "public": False}
+        result["items"].append(item)
+    result["follows"] = []
+    for term in data["follows"]:
+        if isinstance(term, dict) and isinstance(term.get("sites"), list):
+            sites = [site for site in term["sites"] if site in SEARCH_SITES]
+            term = {**term, "sites": sites}
+        result["follows"].append(term)
+    return encode(result, 2_000_000)
 
 
 def load(storage):

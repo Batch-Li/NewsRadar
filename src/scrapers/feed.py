@@ -1,15 +1,15 @@
-"""Validation shared by scrapers that consume RSS or Atom."""
+"""Determine whether feedparser found a feed, even when it has no articles."""
 
 import feedparser
 
 
 def validate_feed(feed: feedparser.FeedParserDict, *, allow_mislabeled: bool = False) -> bool:
-    """Keep recoverable entries, but require a recognizable feed for an empty result."""
-    if feed.entries:
+    if feed.get("entries"):
+        # Feedparser can recover articles from a partially malformed document.
         return True
-    # An empty body can omit version; a well-formed HTML page can have bozo=False.
     if not feed.get("version"):
         return False
-    return not feed.bozo or (
-        allow_mislabeled and isinstance(feed.get("bozo_exception"), feedparser.NonXMLContentType)
-    )
+    if feed.get("bozo"):
+        issue = feed.get("bozo_exception")
+        return allow_mislabeled and isinstance(issue, feedparser.NonXMLContentType)
+    return True

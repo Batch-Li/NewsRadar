@@ -1,46 +1,57 @@
-from src.setup.presets import match_domains, match_sources
+import json
+from unittest.mock import Mock
+
+import pytest
+
+from src.setup import presets
 
 
-def _presets(keyword: str, tag: str) -> dict:
-    return {
-        "domains": [
-            {
-                "id": "sample",
-                "keywords": [keyword],
-                "sources": [
-                    {
-                        "type": "rss",
-                        "description": "",
-                        "tags": [tag],
-                        "config": {"url": "https://example.com/feed"},
-                    }
-                ],
-            }
-        ]
+def catalog(tag="ai"):
+    feed = {
+        "type": "rss", "description": "Workshop", "tags": [tag],
+        "config": {"name": "Workshop", "url": "https://example.org/workshop.xml"},
     }
+    return {"domains": [{"id": "workshop", "name": "Workshop", "keywords": ["ai"], "sources": [feed]}]}
 
 
-def test_short_preset_terms_do_not_match_inside_unrelated_words():
-    presets = _presets("ai", "ai")
-
-    assert match_domains("chain", presets) == []
-    assert match_sources("chain", presets) == []
-
-
-def test_short_preset_terms_match_punctuated_abbreviations():
-    ai_presets = _presets("ai", "ai")
-    c_presets = _presets("c", "c")
-
-    assert match_sources("AI/ML", ai_presets)
-    assert match_sources("I use C++", c_presets)
+@pytest.mark.parametrize(
+    "phrase, expected",
+    [("chair repair", False), ("mailing lists", False), ("(AI), ML", True), ("Data/AI", True)],
+)
+def test_short_latin_tags_respect_word_boundaries(phrase, expected):
+    data = catalog()
+    assert bool(presets.match_domains(phrase, data)) is expected
+    assert bool(presets.match_sources(phrase, data)) is expected
 
 
-def test_multilingual_tag_alias_still_matches_as_a_substring():
-    assert match_sources("关注人工智能应用", _presets("ai", "ai"))
+@pytest.mark.parametrize(
+    "tag, phrase",
+    [("ai", "请关注人工智能应用"), ("人工智能", "AI"), ("人工智能", "artificial-intelligence")],
+)
+def test_aliases_resolve_in_both_directions(tag, phrase):
+    data = catalog(tag)
+    (candidate, score), = presets.match_sources(phrase, data)
+    assert candidate["origin"] == "preset"
+    assert candidate["config"]["name"] == "Workshop"
+    assert 0 < score <= 1
+    assert presets.match_sources(phrase, data, threshold=score + 0.01) == []
 
 
-def test_alias_source_tag_resolves_to_canonical_and_siblings():
-    presets = _presets("other", "JS")
+def test_overlapping_domains_only_propose_a_feed_once():
+    data = catalog()
+    second = catalog()["domains"][0]
+    second["id"] = "tools"
+    second["sources"].append({"type": "github_user", "config": {"username": "coast"}})
+    data["domains"].append(second)
+    selected = presets.collect_sources_from_domains(presets.match_domains("ai", data))
+    assert sorted(entry["type"] for entry in selected) == ["github_user", "rss"]
 
-    assert match_sources("javascript", presets)
-    assert match_sources("ECMAScript", presets)
+
+@pytest.mark.parametrize("prefer_api", [False, True])
+def test_saved_presets_work_offline(tmp_path, monkeypatch, prefer_api):
+    local = tmp_path / "local.json"
+    local.write_text(json.dumps(catalog()), encoding="utf-8")
+    fetch = Mock(return_value=None)
+    monkeypatch.setattr(presets, "fetch_presets", fetch)
+    assert presets.load_presets(str(local), prefer_api=prefer_api) == catalog()
+    assert fetch.call_count == int(prefer_api)

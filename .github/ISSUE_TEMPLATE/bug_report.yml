@@ -1,60 +1,53 @@
 name: Bug report
-description: Something is broken or behaves differently from the docs
+description: Report a problem you can reproduce in NewsRadar.
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        AI-assisted reports are welcome. Verify the problem yourself and explain how it affects real-world use. Please don’t file batches of speculative issues from automated scans.
-
-        **Use one issue** for examples that share a root cause or show the same failure in one module. If an issue already exists, add your example there.
-
-        Redact API keys, tokens, cookies, passwords, webhook URLs, and chat IDs.
+        Issues are public. Use the private reporting channel in SECURITY.md for vulnerabilities.
+        Replace account details and private links with examples before posting.
   - type: textarea
     id: scenario
     attributes:
-      label: Real-world scenario
-      description: What were you trying to do? For simulated inputs, explain how they can occur in supported use.
+      label: What were you trying to do?
+      description: Name the screen or command and the result you expected.
     validations:
       required: true
   - type: textarea
     id: impact
     attributes:
-      label: User impact
-      description: What happened, what did you expect, and how does the difference affect users?
+      label: What went wrong?
+      description: Describe what you saw, how often it happens and which task it affects.
     validations:
       required: true
   - type: input
     id: discovery
     attributes:
-      label: Discovery method
-      description: How did you find and verify this? Examples include daily use, manual review, automated tests, or AI-assisted analysis.
+      label: How did you find the problem?
+      placeholder: e.g. Reading the morning digest on Android or running a local test
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
-      label: Steps to reproduce
-      description: Include exact commands and minimal redacted configuration or input. Identify any mocks.
+      label: How can we reproduce it?
+      description: List the smallest sequence of steps. Use public sample data or made-up inputs.
     validations:
       required: true
   - type: textarea
     id: environment
     attributes:
-      label: Environment
-      placeholder: |
-        NewsRadar commit or image tag:
-        Install method / Python / OS:
-        Affected area:
-        AI provider, model, and output languages (if relevant):
+      label: Where did this happen?
+      description: Include the NewsRadar version, operating system and relevant browser or Python version.
   - type: textarea
     id: logs
     attributes:
-      label: Logs
-      description: Include the first error and any warnings immediately before it.
+      label: Relevant output
+      description: Paste only the lines needed. Remove cookies, tokens, addresses and webhook URLs.
       render: text
   - type: textarea
     id: context
     attributes:
-      label: Additional context
-      description: Workarounds, related issues, or whether this also happens on a clean main.
+      label: Other observations
+      description: A last working version, workaround or redacted screenshot can help narrow the cause.

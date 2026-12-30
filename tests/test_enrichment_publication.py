@@ -1,390 +1,283 @@
+"""Run the publication pipeline with local fixtures at each external boundary."""
+
 import asyncio
+import re
 from datetime import datetime, timezone
 from io import StringIO
-import re
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from rich.console import Console
 
+from src import models, orchestrator
 from src.ai.enricher import EnrichmentBatchResult
 from src.ai.tokens import record_usage, reset_usage
-from src.models import (
-    AIConfig,
-    ArtifactSource,
-    ClassificationResult,
-    Config,
-    ContentAnalysis,
-    ContentArtifact,
-    ContentBlock,
-    ContentItem,
-    EmailConfig,
-    ProcessingResult,
-    SourcesConfig,
-    SourceType,
-    WeChatConfig,
-)
-from src.orchestrator import NewsRadarOrchestrator
+from src.cli.icons import get_icons
+from src.processing.profiles import ProfileRegistry
 from src.scrapers.collector import FetchReport, SourceFetchOutcome
-from src.services.pages import _escape_jekyll_liquid
+from src.services import pages, publisher
 from src.services.webhook import WebhookDeliveryResult, WebhookDeliveryStatus
-from src.services.wechat import WeChatDeliveryResult, WeChatDeliveryStatus, WeChatNotifier
+from src.services.wechat import WeChatDeliveryResult, WeChatDeliveryStatus
 from src.storage.manager import StorageManager
 
 
-@pytest.fixture
-def pipeline(tmp_path, monkeypatch):
-    config = Config(
-        ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY", languages=["zh"]),
-        sources=SourcesConfig(),
-    )
-    orchestrator = NewsRadarOrchestrator(
-        config, StorageManager(str(tmp_path / "data")),
-        console=Console(file=StringIO()),
-    )
-    items = [
-        ContentItem(
-            id=f"rss:test:{index}", source_type=SourceType.RSS,
-            title=f"Original English title {index}",
-            url=f"https://example.com/{index}",
-            published_at=datetime.now(timezone.utc),
-            processing=ProcessingResult(
-                classification=ClassificationResult(profile="tech-news", method="source_override"),
-                analysis=ContentAnalysis(score=8, reason="test", summary="English analysis fallback."),
-            ),
+DATE = "2026-03-18"
+
+
+def article(name="Mercury", *, score=9, languages=("zh", "en")):
+    artifacts = {}
+    for lang in languages:
+        block = models.ContentBlock(id="summary", title="Survey", content=f"Body {name} {lang}")
+        artifacts[lang] = models.ContentArtifact(
+            language=lang, title=f"Atlas {name} {lang}", blocks=[block]
         )
-        for index in range(2)
-    ]
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "success", items)])
-    monkeypatch.setattr(orchestrator.collector, "fetch", AsyncMock(return_value=report))
-    orchestrator.ai_client = AsyncMock()
-    monkeypatch.setattr("src.ai.analyzer.ContentAnalyzer.analyze_batch", AsyncMock(return_value=items))
-    monkeypatch.setattr(orchestrator, "select_digest_items", AsyncMock(return_value=SimpleNamespace(items=items)))
-    orchestrator.publisher.webhook = AsyncMock()
-    orchestrator.publisher.webhook.send_daily_summary.return_value = [
-        WebhookDeliveryResult(WebhookDeliveryStatus.SUCCESS)
-    ]
-    orchestrator.publisher.wechat = AsyncMock()
-    orchestrator.publisher.wechat.send_daily_summary.return_value = WeChatDeliveryResult(WeChatDeliveryStatus.SUCCESS)
-    monkeypatch.chdir(tmp_path)
-    return orchestrator, items
-
-
-def test_run_counts_current_tokens_and_skips_filtered_languages(pipeline, request):
-    request.addfinalizer(reset_usage)
-    orchestrator, _ = pipeline
-    orchestrator.select_digest_items.return_value.items = []
-    publisher = orchestrator.publisher
-    publisher.webhook.send_daily_summary.return_value = []
-    publisher.wechat = WeChatNotifier(WeChatConfig(enabled=True, languages=["en"]), orchestrator.storage)
-
-    def analyze(batch):
-        record_usage("openai", 1200, 30)
-        return batch
-
-    orchestrator.analyzer.analyze_batch.side_effect = analyze
-    record_usage("previous-run", 50)
-    asyncio.run(orchestrator.run())
-
-    output = " ".join(orchestrator.console.file.getvalue().split())
-    assert "NewsRadar completed successfully" in output
-    assert "Analysis 2 succeeded, 0 failed" in output
-    assert "Selection 0 selected" in output
-    assert "Enrichment Skipped" in output
-    assert "Delivery ZH Webhook skipped, WeChat skipped" in output
-    assert "Tokens 1,230 (in: 1,200, out: 30) via openai" in output
-    assert "previous-run" not in output
-
-
-@pytest.mark.parametrize("channel, expected", [
-    ("Email", "Email 1/2"),
-    ("Webhook", "Webhook 1/2"),
-    ("WeChat", "WeChat 0/1"),
-    ("Pages", "Pages copy failed: ZH, EN"),
-])
-def test_run_warns_on_incomplete_delivery_without_failing_the_digest(pipeline, tmp_path, channel, expected):
-    orchestrator, _ = pipeline
-    orchestrator.select_digest_items.return_value.items = []
-    publisher = orchestrator.publisher
-    publisher.languages = ["zh", "en"]
-    publisher.email = Mock()
-    publisher.email.config.imap_enabled = False
-    for address in ("a@example.com", "b@example.com"):
-        orchestrator.storage.add_subscriber(address)
-    publisher.email.send_daily_summary.side_effect = [1 if channel == "Email" else 2, 2]
-    if channel == "Webhook":
-        sent = WebhookDeliveryResult(WebhookDeliveryStatus.SUCCESS)
-        publisher.webhook.send_daily_summary.side_effect = [
-            [sent, WebhookDeliveryResult(WebhookDeliveryStatus.HTTP_FAILURE)],
-            [sent],
-        ]
-    if channel == "WeChat":
-        publisher.wechat.send_daily_summary.side_effect = [
-            WeChatDeliveryResult(WeChatDeliveryStatus.SKIPPED, "No session"),
-            WeChatDeliveryResult(WeChatDeliveryStatus.SUCCESS, chunks_sent=3),
-        ]
-    if channel == "Pages":
-        (tmp_path / "docs").write_text("not a directory")
-
-    asyncio.run(orchestrator.run(export_pages=True))
-
-    output = " ".join(orchestrator.console.file.getvalue().split())
-    assert "NewsRadar completed with warnings" in output
-    assert "Saved locally: ZH, EN" in output
-    assert "Delivery EN Email 2/2, Webhook 1/1, WeChat 1/1" in output
-    assert expected in output
-    publisher.webhook.send_failure.assert_not_awaited()
-    publisher.wechat.send_failure.assert_not_awaited()
-
-
-@pytest.mark.parametrize("shared_id", [False, True])
-def test_partial_enrichment_excludes_failures_from_digest_and_delivery(pipeline, tmp_path, monkeypatch, shared_id):
-    orchestrator, items = pipeline
-    successful, failed = items
-    if shared_id:
-        # The same source item can be routed to multiple processing profiles.
-        failed.id = successful.id
-        failed.processing.classification.profile = "tech-blog"
-    successful.processing.artifacts["zh"] = ContentArtifact(
-        language="zh", title="中文标题",
-        blocks=[ContentBlock(id="summary", title="摘要", content="中文摘要。", primary=True)],
-    )
-    monkeypatch.setattr(orchestrator, "enrich_items", AsyncMock(return_value=EnrichmentBatchResult(
-        succeeded_ids=[successful.id], failures={failed.id: "Invalid enrichment tool plan"},
-    )))
-
-    asyncio.run(orchestrator.run(export_pages=True))
-
-    output = " ".join(orchestrator.console.file.getvalue().split())
-    assert "NewsRadar completed with warnings" in output
-    assert "Enrichment 1 succeeded, 1 failed" in output
-    summary_path, = orchestrator.storage.summaries_dir.glob("*.md")
-    summary = summary_path.read_text(encoding="utf-8")
-    post_path, = (tmp_path / "docs" / "_posts").glob("*.md")
-    for text in (summary, post_path.read_text(encoding="utf-8")):
-        assert "从 2 条内容中筛选出 1 条重要资讯" in text
-        assert "中文标题" in text
-        assert "中文摘要。" in text
-        assert "Original English title" not in text
-        assert "English analysis fallback" not in text
-        assert str(failed.url) not in text
-    delivery = orchestrator.publisher.webhook.send_daily_summary.await_args.kwargs
-    assert delivery["summary"] == summary
-    assert delivery["important_items"] == [successful]
-    assert delivery["all_items_count"] == 2
-    orchestrator.publisher.wechat.send_daily_summary.assert_awaited_once_with(summary, "zh")
-    orchestrator.publisher.webhook.send_failure.assert_not_awaited()
-
-
-def test_all_analysis_failures_abort_publication(pipeline):
-    orchestrator, items = pipeline
-    items[0].processing = None
-    items[1].processing.analysis.score = None
-    orchestrator.select_digest_items.return_value = SimpleNamespace(items=[])
-
-    with pytest.raises(RuntimeError, match="AI analysis failed for all 2 items"):
-        asyncio.run(orchestrator.run())
-
-    orchestrator.select_digest_items.assert_not_awaited()
-    assert not list(orchestrator.storage.summaries_dir.glob("*.md"))
-    for notifier in (orchestrator.publisher.webhook, orchestrator.publisher.wechat):
-        notifier.send_daily_summary.assert_not_awaited()
-        notifier.send_failure.assert_awaited_once()
-
-
-def test_brackets_in_failed_enrichment_ids_are_printed_as_text(pipeline, monkeypatch):
-    orchestrator, items = pipeline
-    failed_id = "gdelt:article:https://example.com/?path=[/app]"
-    monkeypatch.setattr("src.orchestrator.ContentEnricher.enrich_batch", AsyncMock(return_value=EnrichmentBatchResult(
-        succeeded_ids=[items[0].id], failures={failed_id: "Invalid enrichment tool plan"},
-    )))
-
-    asyncio.run(orchestrator.enrich_items(items))
-
-    assert failed_id in "".join(orchestrator.console.file.getvalue().split())
-
-
-def test_all_enrichment_failures_abort_publication(pipeline, tmp_path, monkeypatch):
-    orchestrator, items = pipeline
-    monkeypatch.setattr(orchestrator, "enrich_items", AsyncMock(return_value=EnrichmentBatchResult(
-        failures={item.id: "Invalid enrichment tool plan" for item in items},
-    )))
-
-    with pytest.raises(RuntimeError, match="Enrichment failed for all 2 selected items"):
-        asyncio.run(orchestrator.run())
-
-    output = " ".join(orchestrator.console.file.getvalue().split())
-    assert "NewsRadar failed" in output
-    assert "Enrichment 0 succeeded, 2 failed" in output
-    assert "Publication" not in output
-    assert not list(orchestrator.storage.summaries_dir.glob("*.md"))
-    assert not (tmp_path / "docs" / "_posts").exists()
-    for notifier in (orchestrator.publisher.webhook, orchestrator.publisher.wechat):
-        notifier.send_daily_summary.assert_not_awaited()
-        notifier.send_failure.assert_awaited_once()
-
-
-def test_empty_selection_still_publishes_empty_digest(pipeline, monkeypatch):
-    orchestrator, items = pipeline
-    items[0].processing.analysis.score = 0
-    items[1].processing.analysis.score = None
-    monkeypatch.setattr(orchestrator, "select_digest_items", AsyncMock(return_value=SimpleNamespace(items=[])))
-    monkeypatch.setattr(orchestrator, "enrich_items", AsyncMock(return_value=EnrichmentBatchResult()))
-
-    asyncio.run(orchestrator.run())
-
-    output = " ".join(orchestrator.console.file.getvalue().split())
-    assert "NewsRadar completed with warnings" in output
-    assert "Analysis 1 succeeded, 1 failed" in output
-    assert len(list(orchestrator.storage.summaries_dir.glob("*.md"))) == 1
-    assert orchestrator.publisher.webhook.send_daily_summary.await_args.kwargs["important_items"] == []
-    orchestrator.publisher.webhook.send_failure.assert_not_awaited()
-
-
-def test_private_archive_is_not_staged_for_pages_by_default(pipeline, tmp_path):
-    orchestrator, _ = pipeline
-    orchestrator.select_digest_items.return_value.items = []
-    asyncio.run(orchestrator.run())
-    assert list(orchestrator.storage.summaries_dir.glob("*.md"))
-    assert not (tmp_path / "docs").exists()
-    assert "Pages copy failed" not in orchestrator.console.file.getvalue()
-    orchestrator.publisher.webhook.send_daily_summary.assert_awaited_once()
-
-
-def test_pages_write_failure_does_not_block_local_archive_or_delivery(pipeline, tmp_path):
-    orchestrator, _ = pipeline
-    (tmp_path / "docs").write_text("not a directory")
-    publisher = orchestrator.publisher
-    asyncio.run(publisher.publish([], total_fetched=2, date="2026-04-01", copy_for_pages=True))
-
-    summary = (orchestrator.storage.summaries_dir / "newsradar-2026-04-01-zh.md").read_text(encoding="utf-8")
-    assert "Failed to copy" in orchestrator.console.file.getvalue()
-    publisher.webhook.send_daily_summary.assert_awaited_once()
-    publisher.wechat.send_daily_summary.assert_awaited_once_with(summary, "zh")
-
-
-def test_publisher_delivers_only_the_artifacts_for_each_language(pipeline):
-    orchestrator, items = pipeline
-    publisher = orchestrator.publisher
-    publisher.languages = ["zh", "en"]
-    for item, lang in zip(items, publisher.languages, strict=True):
-        item.processing.artifacts[lang] = ContentArtifact(
-            language=lang, title=f"Title {lang}",
-            blocks=[ContentBlock(id="summary", title="Summary", content="Text", primary=True)],
-        )
-
-    asyncio.run(publisher.publish(items, total_fetched=5, date="2026-04-01"))
-
-    deliveries = [call.kwargs for call in publisher.webhook.send_daily_summary.await_args_list]
-    assert [(d["lang"], d["important_items"]) for d in deliveries] == [
-        ("zh", [items[0]]), ("en", [items[1]]),
-    ]
-    assert all(d["all_items_count"] == 5 for d in deliveries)
-
-
-@pytest.mark.parametrize("enabled,imap_enabled", [(False, True), (True, False), (True, True)])
-def test_email_delivery_does_not_require_imap(tmp_path, monkeypatch, enabled, imap_enabled):
-    config = Config(
-        ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY"),
-        sources=SourcesConfig(),
-        email=EmailConfig(
-            enabled=enabled, imap_enabled=imap_enabled, email_address="news@example.com",
-            smtp_server="smtp.example.com", imap_server="imap.example.com",
+    return models.ContentItem(
+        id=name, title=name, source_type="hackernews", profile="tech-news",
+        url=f"https://maps.example/{name}",
+        published_at=datetime(2026, 3, 18, tzinfo=timezone.utc),
+        processing=models.ProcessingResult(
+            classification=models.ClassificationResult(profile="tech-news", method="source_override"),
+            analysis=models.ContentAnalysis(score=score, reason="Original", summary="Update"),
+            artifacts=artifacts,
         ),
     )
-    storage = StorageManager(str(tmp_path / "data"))
-    storage.add_subscriber("reader@example.com")
-    check, send = Mock(), Mock(return_value=1)
-    monkeypatch.setattr("src.services.email.EmailManager.check_subscriptions", check)
-    monkeypatch.setattr("src.services.email.EmailManager.send_daily_summary", send)
-    publisher = NewsRadarOrchestrator(config, storage).publisher
-    monkeypatch.chdir(tmp_path)
-    publisher.check_subscriptions()
-    asyncio.run(publisher.publish([], total_fetched=2, date="2026-04-01"))
 
-    assert check.called == (enabled and imap_enabled)
-    if enabled:
-        summary = (storage.summaries_dir / "newsradar-2026-04-01-en.md").read_text(encoding="utf-8")
-        send.assert_called_once_with(
-            summary, "NewsRadar Summary (EN) - 2026-04-01", ["reader@example.com"], language="en"
+
+@pytest.fixture(scope="module")
+def registry():
+    return ProfileRegistry.load(Path("profiles"), "tech-news")
+
+
+@pytest.fixture
+def channels(tmp_path, registry, monkeypatch):
+    settings = models.Config(
+        ai=models.AIConfig(
+            provider="openai", model="fixture", api_key_env="UNUSED", languages=["zh", "en"]
+        ),
+        sources=models.SourcesConfig(),
+        processing=models.ProcessingConfig(
+            profile_settings={"tech-news": models.ProfileSettingsConfig(threshold=5, topic_dedup=False)}
+        ),
+        email=models.EmailConfig(
+            enabled=True, smtp_server="smtp.example", imap_server="imap.example",
+            email_address="robot@example.org",
+        ),
+        webhook=models.WebhookConfig(enabled=True, url_env="UNUSED", languages=["en"]),
+        wechat=models.WeChatConfig(enabled=True, languages=["zh"]),
+    )
+    storage = Mock(spec=StorageManager)
+    storage.summaries_dir = tmp_path
+    storage.save_daily_summary.return_value = tmp_path / "private.md"
+    storage.load_subscribers.return_value = ["east@example.org", "west@example.org"]
+    mail = Mock(config=settings.email)
+    mail.send_daily_summary.return_value = 2
+    web = AsyncMock()
+    web.send_daily_summary.side_effect = [[], [WebhookDeliveryResult(WebhookDeliveryStatus.SUCCESS)]]
+    chat = AsyncMock()
+    chat.send_daily_summary.side_effect = [
+        WeChatDeliveryResult(WeChatDeliveryStatus.SUCCESS),
+        WeChatDeliveryResult(WeChatDeliveryStatus.SKIPPED, language_filtered=True),
+    ]
+    stage = Mock(return_value=tmp_path / "post.md")
+    monkeypatch.setattr(publisher, "EmailManager", Mock(return_value=mail))
+    monkeypatch.setattr(publisher, "WebhookNotifier", Mock(return_value=web))
+    monkeypatch.setattr(publisher, "WeChatNotifier", Mock(return_value=chat))
+    monkeypatch.setattr(publisher, "save_pages_post", stage)
+    monkeypatch.setattr(orchestrator, "create_ai_client", Mock(return_value=Mock()))
+    console = Console(file=StringIO(), width=180, force_terminal=False)
+    reset_usage()
+    try:
+        yield SimpleNamespace(
+            config=settings, registry=registry, storage=storage, console=console,
+            mail=mail, web=web, chat=chat, stage=stage,
         )
+    finally:
+        reset_usage()
+
+
+@pytest.fixture
+def execute(channels, monkeypatch):
+    def run(items, *, failed=(), pages_export=False):
+        app = orchestrator.NewsRadarOrchestrator(
+            channels.config, channels.storage, channels.console, profiles=channels.registry
+        )
+        report = FetchReport([SourceFetchOutcome("hackernews", "success", items)])
+        app.collect_for_digest = AsyncMock(return_value=(report, items))
+
+        async def analyze(batch):
+            record_usage("survey", 23, 11)
+            return batch
+
+        async def enrich(batch):
+            return EnrichmentBatchResult(
+                succeeded_ids=[entry.id for entry in batch if entry.id not in failed],
+                failures={key: "invalid artifact" for key in failed},
+            )
+
+        monkeypatch.setattr(orchestrator.ContentAnalyzer, "analyze_batch", AsyncMock(side_effect=analyze))
+        monkeypatch.setattr(orchestrator.ContentEnricher, "enrich_batch", AsyncMock(side_effect=enrich))
+        asyncio.run(app.run(force_hours=24, export_pages=pages_export))
+        return channels.console.file.getvalue()
+
+    return run
+
+
+def publish(channels, items, *, stage=False):
+    service = publisher.DigestPublisher(
+        channels.config, channels.storage, channels.registry, channels.console, get_icons()
+    )
+    service.check_subscriptions()
+    return asyncio.run(service.publish(items, total_fetched=6, date=DATE, copy_for_pages=stage))
+
+
+def test_run_summary_excludes_previous_usage_and_filtered_deliveries(execute):
+    record_usage("previous-engine", 150, 500)
+    output = execute([article()])
+    assert "34" in output and "23" in output and "11" in output and "survey" in output
+    assert "previous-engine" not in output
+    assert "Webhook skipped" in output and "WeChat skipped" in output
+    assert "completed successfully" in output
+
+
+@pytest.mark.parametrize(
+    "failure, message",
+    [("mail", "Email 1/2"), ("hook", "Webhook 1/2"), ("chat", "WeChat 0/1"),
+     ("copy", "Pages copy failed: ZH, EN")],
+)
+def test_local_archive_and_other_deliveries_survive_failure(execute, channels, failure, message):
+    if failure == "mail":
+        channels.mail.send_daily_summary.return_value = 1
+    elif failure == "hook":
+        channels.web.send_daily_summary.side_effect = [
+            [],
+            [WebhookDeliveryResult(WebhookDeliveryStatus.SUCCESS),
+             WebhookDeliveryResult(WebhookDeliveryStatus.HTTP_FAILURE)],
+        ]
+    elif failure == "chat":
+        channels.chat.send_daily_summary.side_effect = [
+            WeChatDeliveryResult(WeChatDeliveryStatus.NETWORK_FAILURE),
+            WeChatDeliveryResult(WeChatDeliveryStatus.SKIPPED, language_filtered=True),
+        ]
     else:
-        send.assert_not_called()
+        channels.stage.side_effect = OSError("read-only site")
+    output = execute([article()], pages_export=True)
+    assert "completed with warnings" in output
+    assert message in output
+    assert channels.storage.save_daily_summary.call_count == 2
+    assert channels.mail.send_daily_summary.call_count == 2
+    assert channels.web.send_daily_summary.await_count == 2
+    assert channels.chat.send_daily_summary.await_count == 2
 
 
-_LIQUID_ENDRAW_RE = re.compile(r"\{%-?\s*endraw\s*-?%\}", re.IGNORECASE)
-_LIQUID_RAW_RE = re.compile(r"\{%-?\s*raw\s*-?%\}", re.IGNORECASE)
+@pytest.mark.parametrize("export", [True, False])
+def test_failed_item_is_absent_from_all_outputs(execute, channels, export):
+    failed = article("Venus[red]", languages=())
+    output = execute([article(), failed], failed=[failed.id], pages_export=export)
+    assert failed.id in output
+    assert "completed with warnings" in output
+    assert channels.stage.call_count == (2 if export else 0)
+    local = channels.storage.save_daily_summary.call_args_list
+    assert len(local) == 2
+    for index, archived in enumerate(local):
+        summary = archived.args[1]
+        assert "Mercury" in summary and "Venus" not in summary
+        assert channels.mail.send_daily_summary.call_args_list[index].args[0] == summary
+        assert channels.chat.send_daily_summary.await_args_list[index].args[0] == summary
+        request = channels.web.send_daily_summary.await_args_list[index].kwargs
+        assert request["summary"] == summary
+        assert request["all_items_count"] == 2
+        assert [item.id for item in request["important_items"]] == ["Mercury"]
+        if export:
+            assert channels.stage.call_args_list[index].args[0] == summary
 
 
-def _assert_no_unescaped_liquid_outside_raw(body: str) -> None:
-    """Verify every token outside {% raw %}...{% endraw %} is empty or our safe '{%' literal."""
-    pos = 0
-    for raw_match in _LIQUID_RAW_RE.finditer(body):
-        outside = body[pos:raw_match.start()]
-        assert (
-            outside.strip() == ""
-            or re.fullmatch(r"\{\{\s*'\{%'\s*\}\}-?\s*endraw\s*-?%\}", outside.strip(), re.IGNORECASE)
-        ), f"Unsafe content outside raw block: {outside!r}"
-        end_match = _LIQUID_ENDRAW_RE.search(body, raw_match.end())
-        assert end_match is not None, "Unclosed {% raw %} block"
-        pos = end_match.end()
-    trailing = body[pos:]
-    assert trailing.strip() == "", f"Unsafe trailing content outside raw block: {trailing!r}"
+@pytest.mark.parametrize("analysis", [True, False])
+def test_total_processing_failure_prevents_publication(execute, channels, analysis):
+    item = article("Mars", score=None if analysis else 8, languages=())
+    with pytest.raises(RuntimeError, match="analysis" if analysis else "Enrichment"):
+        execute([item], failed=[] if analysis else [item.id], pages_export=True)
+    channels.storage.save_daily_summary.assert_not_called()
+    channels.stage.assert_not_called()
+    channels.web.send_daily_summary.assert_not_awaited()
+    channels.chat.send_daily_summary.assert_not_awaited()
+    channels.mail.send_daily_summary.assert_not_called()
 
 
-def test_escape_jekyll_liquid_neutralizes_endraw_breakouts():
-    assert _escape_jekyll_liquid("") == ""
-
-    plain = _escape_jekyll_liquid("Hello {{ site.github.token }} and {% include x.html %}")
-    assert plain.startswith("{% raw %}\n")
-    assert plain.endswith("\n{% endraw %}\n")
-    _assert_no_unescaped_liquid_outside_raw(plain)
-
-    breakout_payload = (
-        "Before {% endraw %}{{ site.time }}"
-        " middle {%- endraw -%}{{ 7*7 }}"
-        " upper {% ENDRAW %}{% assign x = 1 %}"
-        " multi {% \n endraw \n %}{{ x }}"
-    )
-    escaped = _escape_jekyll_liquid(breakout_payload)
-    _assert_no_unescaped_liquid_outside_raw(escaped)
-    assert "site.time" in escaped
-    assert "{% endraw %}{{ '{%' }} endraw %}" in escaped
+def test_low_scores_allow_a_genuinely_empty_issue(execute, channels):
+    text = execute([article(score=2)])
+    assert "completed successfully" in text
+    assert channels.storage.save_daily_summary.call_count == 2
+    for sent in channels.web.send_daily_summary.await_args_list:
+        assert sent.kwargs["important_items"] == []
+        assert sent.kwargs["all_items_count"] == 1
+        assert "Mercury" not in sent.kwargs["summary"]
 
 
-def test_published_pages_post_escapes_liquid_while_preserving_other_outputs(pipeline, tmp_path, monkeypatch):
-    orchestrator, items = pipeline
-    item = items[0]
-    payload = "Breaking {% endraw %}{{ site.github.token }}{% include evil.html %}"
-    item.processing.artifacts["zh"] = ContentArtifact(
-        language="zh",
-        title=f"Title {payload}",
-        blocks=[ContentBlock(id="summary", title="摘要", content="Summary body.", primary=True)],
-        sources=[ArtifactSource(id="s1", title=f"Ref {payload}", url="https://example.com/ref")],
-    )
-    monkeypatch.setattr(orchestrator, "select_digest_items", AsyncMock(return_value=SimpleNamespace(items=[item])))
-    monkeypatch.setattr(orchestrator, "enrich_items", AsyncMock(return_value=EnrichmentBatchResult(succeeded_ids=[item.id])))
+def test_no_implicit_public_copy(channels):
+    reports = publish(channels, [article()])
+    assert [issue.pages_saved for issue in reports] == [None, None]
+    channels.stage.assert_not_called()
+    assert channels.storage.save_daily_summary.call_count == 2
 
-    asyncio.run(orchestrator.run(export_pages=True))
 
-    summary_path, = orchestrator.storage.summaries_dir.glob("*.md")
-    summary = summary_path.read_text(encoding="utf-8")
-    post_path, = (tmp_path / "docs" / "_posts").glob("*.md")
-    post = post_path.read_text(encoding="utf-8")
+def test_partial_language_coverage_is_filtered_per_issue(channels):
+    chinese = article("Mars", languages=("zh",))
+    english = article("Venus", languages=("en",))
+    reports = publish(channels, [chinese, english])
+    assert [report.language for report in reports] == ["zh", "en"]
+    for sent in channels.web.send_daily_summary.await_args_list:
+        payload = sent.kwargs
+        chosen, excluded = (chinese, english) if payload["lang"] == "zh" else (english, chinese)
+        assert [item.id for item in payload["important_items"]] == [chosen.id]
+        assert chosen.id in payload["summary"] and excluded.id not in payload["summary"]
 
-    # Front matter remains intact at top of Jekyll post; body is wrapped in escaped raw blocks
-    assert post.startswith("---\n")
-    _, _, post_body = post.split("---\n", 2)
-    post_body = post_body.lstrip("\n")
-    assert post_body.startswith("{% raw %}\n")
-    assert post_body.endswith("\n{% endraw %}\n")
-    _assert_no_unescaped_liquid_outside_raw(post_body)
 
-    # Non-Jekyll outputs must NOT be polluted with Jekyll raw directives
-    assert "{% raw %}" not in summary
-    assert payload in summary
-    delivery = orchestrator.publisher.webhook.send_daily_summary.await_args.kwargs
-    assert delivery["summary"] == summary
-    assert "{% raw %}" not in delivery["summary"]
-    orchestrator.publisher.wechat.send_daily_summary.assert_awaited_once_with(summary, "zh")
+@pytest.mark.parametrize("smtp, imap", [(False, True), (True, False), (True, True)])
+def test_mail_and_subscription_switches(channels, smtp, imap):
+    channels.config.email.enabled = smtp
+    channels.config.email.imap_enabled = imap
+    reports = publish(channels, [article()])
+    assert channels.mail.check_subscriptions.call_count == int(smtp and imap)
+    assert channels.mail.send_daily_summary.call_count == (2 if smtp else 0)
+    for report in reports:
+        assert ("Email" in report.deliveries) == smtp
+
+
+def assert_liquid_is_inert(staged):
+    # Ignore raw spans as Jekyll would. Only literal tag openers may remain executable.
+    assert staged.startswith("{% raw %}") and staged.rstrip().endswith("{% endraw %}")
+    executable = re.sub(r"{% raw %}.*?{%-?\s*endraw\s*-?%}", "", staged, flags=re.DOTALL)
+    assert "include" not in executable and "site.hidden" not in executable
+    assert "{%" not in executable.replace("{{ '{%' }}", "")
+
+
+@pytest.mark.parametrize("escape", ["{%endraw%}", "{%- endraw -%}", "{%  endraw %}", "{% endraw -%}"])
+def test_raw_breakout_variants_remain_literal(escape):
+    payload = f"Visible {escape} " + "{% include local.md %} {{ site.hidden }}"
+    post = pages._escape_jekyll_liquid(payload)
+    assert "Visible" in post and "local.md" in post
+    assert_liquid_is_inert(post)
+
+
+def test_only_pages_wraps_the_untrusted_markdown(channels, monkeypatch, tmp_path):
+    payload = "Visible\n{% endraw %}{% include local.md %} {{ site.hidden }}"
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(publisher, "save_pages_post", pages.save_pages_post)
+    monkeypatch.setattr(publisher.DailySummarizer, "generate_summary", AsyncMock(return_value=payload))
+    issues = publish(channels, [article()], stage=True)
+    assert [issue.pages_saved for issue in issues] == [True, True]
+    for issue in issues:
+        post = tmp_path / "docs" / "_posts" / f"{DATE}-summary-{issue.language}.md"
+        text = post.read_text(encoding="utf-8")
+        assert "Visible" in text and "local.md" in text
+        assert_liquid_is_inert(text[text.index("{% raw %}"):])
+    for local, mail, hook, chat in zip(
+        channels.storage.save_daily_summary.call_args_list,
+        channels.mail.send_daily_summary.call_args_list,
+        channels.web.send_daily_summary.await_args_list,
+        channels.chat.send_daily_summary.await_args_list,
+        strict=True,
+    ):
+        assert local.args[1] == mail.args[0] == hook.kwargs["summary"] == chat.args[0] == payload

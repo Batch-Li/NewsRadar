@@ -1,0 +1,24 @@
+{%- assign locale = site.data.languages | where: "code", include.code | first -%}
+{%- assign series = site.posts | where: "lang", include.code -%}
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>{{ site.title | xml_escape }} · {{ locale.home.digest | xml_escape }}</title>
+    <link>{{ '/' | absolute_url | xml_escape }}#{{ include.code | xml_escape }}</link>
+    <atom:link href="{{ page.url | absolute_url | xml_escape }}" type="application/rss+xml" rel="self"/>
+    <language>{{ include.code | xml_escape }}</language>
+    <description>{{ locale.home.intro | xml_escape }}</description>
+    {% if series.size > 0 %}<lastBuildDate>{{ series.first.date | date_to_rfc822 }}</lastBuildDate>{% endif %}
+    {% for issue in series limit: 30 %}
+      {% assign location = issue.url | absolute_url | xml_escape %}
+      <item>
+        <title>{{ issue.title | xml_escape }}</title>
+        <link>{{ location }}</link>
+        <guid isPermaLink="true">{{ location }}</guid>
+        <pubDate>{{ issue.date | date_to_rfc822 }}</pubDate>
+        <description>{{ issue.content | strip_html | normalize_whitespace | truncate: 240 | xml_escape }}</description>
+        <content:encoded>{{ issue.content | xml_escape }}</content:encoded>
+      </item>
+    {% endfor %}
+  </channel>
+</rss>

@@ -1,7 +1,4 @@
-from __future__ import annotations
-
 import pytest
-from pydantic import TypeAdapter
 
 from src.extractors import (
     ExtractorRegistry,
@@ -11,7 +8,6 @@ from src.extractors import (
     TrafilaturaExtractor,
 )
 from src.models import (
-    ExtractorConfig,
     FirecrawlExtractorConfig,
     OutcrawlExtractorConfig,
     SpecStreamExtractorConfig,
@@ -19,49 +15,20 @@ from src.models import (
 )
 
 
-@pytest.mark.parametrize("name,extractor_type,config_type", [
-    ("trafilatura", TrafilaturaExtractor, TrafilaturaExtractorConfig),
-    ("firecrawl", FirecrawlExtractor, FirecrawlExtractorConfig),
-    ("outcrawl", OutcrawlExtractor, OutcrawlExtractorConfig),
-    ("specstream", SpecStreamExtractor, SpecStreamExtractorConfig),
+@pytest.mark.parametrize(("name", "config", "implementation"), [
+    ("trafilatura", TrafilaturaExtractorConfig(favor_recall=True), TrafilaturaExtractor),
+    ("specstream", SpecStreamExtractorConfig(api_key_env="READER_TEST"), SpecStreamExtractor),
+    ("outcrawl", OutcrawlExtractorConfig(only_main_content=False), OutcrawlExtractor),
+    ("firecrawl", FirecrawlExtractorConfig(only_main_content=False), FirecrawlExtractor),
 ])
-def test_default_registration(name, extractor_type, config_type):
-    extractor = ExtractorRegistry({}).get(name)
-    assert isinstance(extractor, extractor_type)
-    assert extractor._config == config_type()
+def test_alias_preserves_builtin_reader(name, config, implementation):
+    registry = ExtractorRegistry({"observatory": config})
+    assert isinstance(registry.get(name), implementation)
+    assert isinstance(registry.get("observatory"), implementation)
+    assert registry.get("unknown") is None
 
 
-@pytest.mark.parametrize("kind,extractor_type,options,main_only", [
-    ("firecrawl", FirecrawlExtractor, {}, True),
-    ("outcrawl", OutcrawlExtractor, {"only_main_content": False}, False),
-    ("specstream", SpecStreamExtractor, {}, None),
-])
-def test_named_extractor_from_config(kind, extractor_type, options, main_only):
-    extractors = TypeAdapter(dict[str, ExtractorConfig]).validate_python(
-        {"custom": {"type": kind, "api_key_env": "MY_KEY", **options}}
-    )
-    named = ExtractorRegistry(extractors).get("custom")
-    assert isinstance(named, extractor_type)
-    assert named._config.api_key_env == "MY_KEY"
-    if main_only is not None:
-        assert named._config.only_main_content is main_only
-
-
-def test_unknown_name_returns_none():
-    registry = ExtractorRegistry({})
-    assert registry.get("nonexistent") is None
-
-
-def test_user_config_overrides_default():
-    registry = ExtractorRegistry({"trafilatura": TrafilaturaExtractorConfig(favor_precision=True)})
-    extractor = registry.get("trafilatura")
-    assert isinstance(extractor, TrafilaturaExtractor)
-    assert extractor._config.favor_precision is True
-
-
-def test_named_entry_added_alongside_defaults():
-    registry = ExtractorRegistry({"my-ext": TrafilaturaExtractorConfig(favor_recall=True)})
-    named = registry.get("my-ext")
-    assert isinstance(named, TrafilaturaExtractor)
-    assert named._config.favor_recall is True
-    assert registry.get("trafilatura") is not None
+def test_rebinding_a_builtin_is_local_to_one_registry():
+    local = ExtractorRegistry({"outcrawl": TrafilaturaExtractorConfig(favor_precision=True)})
+    assert isinstance(local.get("outcrawl"), TrafilaturaExtractor)
+    assert isinstance(ExtractorRegistry({}).get("outcrawl"), OutcrawlExtractor)

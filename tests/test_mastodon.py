@@ -1,378 +1,148 @@
-"""Mastodon public API contracts, exercised through the scraper's HTTP boundary."""
+"""Mastodon REST timelines with local and federated identities."""
 
 import asyncio
-from datetime import UTC, datetime
-from io import StringIO
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from pydantic import ValidationError
-from rich.console import Console
 
-from src.cli.icons import get_icons
-from src.models import (
-    Config,
-    MastodonAccountConfig,
-    MastodonConfig,
-    MastodonHashtagConfig,
-    SourceType,
-)
-from src.scrapers.collector import SourceCollector, sub_source_label
+from src.models import MastodonAccountConfig, MastodonConfig
 from src.scrapers.mastodon import MastodonScraper
 
-SINCE = datetime(2026, 12, 25, 12, tzinfo=UTC)
-ACCOUNT = {"acct": " @alice@https://mastodon.social/ "}
-HASHTAG = {"tag": " #fediverse "}
+
+SINCE = datetime(2025, 1, 1, tzinfo=timezone.utc)
+RECENT = "2025-01-08T14:10:00Z"
+PAST = "2023-01-01T01:00:00Z"
 
 
-def status(key, content=None, **fields):
-    body = key if content is None else content
-    html = body if str(body).lstrip().startswith("<") else f"<p>{body}</p>"
+def status(number="42", **fields):
     return {
-        "id": key,
-        "created_at": "2026-12-26T09:00:00Z",
-        "in_reply_to_id": None,
-        "spoiler_text": "",
-        "language": "en",
-        "uri": f"https://mastodon.social/users/alice/statuses/{key}",
-        "url": f"https://mastodon.social/@alice/{key}",
-        "replies_count": 1,
-        "reblogs_count": 2,
-        "favourites_count": 10,
-        "content": html,
-        "reblog": None,
-        "account": {
-            "id": "1",
-            "username": "alice",
-            "acct": "alice",
-            "display_name": "Alice",
-        },
-        **fields,
+        "id": number, "url": f"https://seas.test/@eel/{number}", "created_at": RECENT,
+        "content": "<p>Low &amp; high tide.</p>", "language": "en",
+        "account": {"acct": "eel", "display_name": "Eel D."},
+        "favourites_count": 13, "reblogs_count": 4, "replies_count": 1, **fields,
     }
 
 
-def lookup():
-    return httpx.Response(200, json={"id": "42"})
+def collect(serve, **options):
+    config = MastodonConfig(**{"enabled": True, "default_instance": "bay.test", **options})
 
-
-def fetch(handler, *, enabled=True, **settings):
-    config = MastodonConfig(enabled=enabled, **settings)
-
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+    async def fetch():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(serve)) as client:
             return await MastodonScraper(config, client).fetch(SINCE)
 
-    return asyncio.run(run())
+    return asyncio.run(fetch())
 
 
-def test_account_lookup_and_hashtag_timeline():
-    requests = {}
-
-    def handler(request):
-        path = request.url.path
-        requests[path] = request.url
-        if path.endswith("/accounts/lookup"):
-            assert request.url.params["acct"] == "alice"
-            return lookup()
-        if path.endswith("/statuses"):
-            return httpx.Response(
-                200, json=[status("abc", "<p>First line</p><p>Details</p>")]
-            )
-        if path.endswith("/timelines/tag/fediverse"):
-            return httpx.Response(200, json=[status("hit")])
-        return httpx.Response(404)
-
-    result = fetch(
-        handler,
-        accounts=[dict(ACCOUNT, category="social", profile="tech-news")],
-        hashtags=[dict(HASHTAG, local=True, fetch_limit=12, language="en")],
-    )
-    assert result.status == "success"
-    author, tagged = result.items
-    lookup_url = requests["/api/v1/accounts/lookup"]
-    assert lookup_url.host == "mastodon.social"
-    statuses_url = requests["/api/v1/accounts/42/statuses"]
-    assert dict(statuses_url.params) == {
-        "limit": "40",
-        "exclude_replies": "true",
-        "exclude_reblogs": "true",
-    }
-    assert author.source_type == SourceType.MASTODON
-    assert author.id == "mastodon:status:mastodon.social/abc"
-    assert str(author.url) == "https://mastodon.social/@alice/abc"
-    assert (author.title, author.content, author.author) == (
-        "First line",
-        "First line\n\nDetails",
-        "Alice",
-    )
-    assert author.metadata == {
-        "instance": "mastodon.social",
-        "acct": "alice",
-        "display_name": "Alice",
-        "favourites": 10,
-        "reblogs": 2,
-        "replies": 1,
-        "language": "en",
-        "category": "social",
-    }
-    assert author.profile == "tech-news"
-    assert sub_source_label(author) == "@alice@mastodon.social"
-    tag_url = requests["/api/v1/timelines/tag/fediverse"]
-    assert tag_url.host == "mastodon.social"
-    assert dict(tag_url.params) == {"limit": "12", "local": "true"}
-    assert tagged.metadata["hashtag"] == "fediverse"
-    assert sub_source_label(tagged) == "#fediverse@mastodon.social"
+@pytest.mark.parametrize(("acct", "instance", "resolved"), [
+    ("@Eel@SEA.Test", None, ("Eel", "sea.test")),
+    ("Eel", None, ("Eel", "bay.test")),
+    ("@Eel", "https://PORT.test/", ("Eel", "port.test")),
+    ("Eel@sea.test", "port.test", ("Eel@sea.test", "port.test")),
+])
+def test_federated_handle_is_retained_only_for_remote_lookup(acct, instance, resolved):
+    config = MastodonAccountConfig(acct=acct, instance=instance)
+    assert config.resolve("bay.test") == resolved
 
 
-def test_handle_and_instance_normalization():
-    account = MastodonAccountConfig(acct=" @Alice@https://Fosstodon.org/ ")
-    assert (account.acct, account.instance) == ("Alice", "fosstodon.org")
-    assert account.resolve("mastodon.social") == ("Alice", "fosstodon.org")
+def test_merged_status_identity_includes_instance_and_route():
+    urls = []
 
-    local = MastodonAccountConfig(acct="bob", instance="https://hachyderm.io/")
-    assert local.resolve("mastodon.social") == ("bob", "hachyderm.io")
-
-    same = MastodonAccountConfig(acct="bob@Hachyderm.io", instance="hachyderm.io")
-    assert same.resolve("mastodon.social") == ("bob", "hachyderm.io")
-
-    defaulted = MastodonAccountConfig(acct="@carol")
-    assert defaulted.instance is None
-    assert defaulted.resolve("mastodon.social") == ("carol", "mastodon.social")
-
-    config = MastodonConfig(default_instance="https://mastodon.social/")
-    assert config.default_instance == "mastodon.social"
-
-    tag = MastodonHashtagConfig(tag=" #OpenSource ", instance="https://mastodon.social")
-    assert (tag.tag, tag.instance) == ("OpenSource", "mastodon.social")
-
-    with pytest.raises(ValidationError, match="default_instance"):
-        MastodonConfig(default_instance="")
-    with pytest.raises(ValidationError, match="instance"):
-        MastodonAccountConfig(acct="alice", instance="not a host")
-    with pytest.raises(ValidationError, match="instance"):
-        MastodonHashtagConfig(tag="news", instance="https://mastodon.social/path")
-    with pytest.raises(ValidationError, match="fetch_limit"):
-        MastodonAccountConfig(acct="alice", fetch_limit=0)
-    with pytest.raises(ValidationError, match="fetch_limit"):
-        MastodonHashtagConfig(tag="news", fetch_limit=41)
-
-
-@pytest.mark.parametrize("include", [False, True])
-def test_account_filters_and_limit(include):
-    payload = [
-        status("old", created_at="2026-12-23T00:00:00Z"),
-        status("low", favourites_count=1),
-        status("french", language="fr"),
-        status("reply", in_reply_to_id="99"),
-        status("boost", content="", reblog=status("other", "boost")),
-        status("original"), status("another"), status("over-limit"),
-    ]
-
-    def handler(request):
-        if request.url.path.endswith("/accounts/lookup"):
-            return lookup()
-        assert request.url.params["limit"] == "2"
-        assert request.url.params["exclude_replies"] == ("false" if include else "true")
-        assert request.url.params["exclude_reblogs"] == ("false" if include else "true")
-        return httpx.Response(200, json=payload)
-
-    account = dict(
-        ACCOUNT,
-        exclude_replies=not include,
-        exclude_reblogs=not include,
-        min_favourites=5,
-        fetch_limit=2,
-        language="en",
-    )
-    result = fetch(handler, accounts=[account])
-    assert [item.title for item in result.items] == (
-        ["reply", "boost"] if include else ["original", "another"]
-    )
-
-
-def test_html_cards_polls_spoiler_and_malformed_statuses():
-    payload = [
-        None,
-        {},
-        status("invalid", url="", uri=""),
-        status("bad-date", created_at="invalid"),
-        status(
-            "rich",
-            content="<p>Hello<br>world</p><p>Second</p>",
-            spoiler_text="Sensitive",
-            card={
-                "title": "Headline",
-                "description": "Details",
-                "url": "https://example.com/story",
-            },
-            poll={"options": [{"title": "Yes"}, {"title": "No"}]},
-        ),
-        status(
-            "via-uri",
-            content="<p>Via uri</p>",
-            url="",
-            uri="https://mastodon.social/@alice/via-uri",
-        ),
-        status(
-            "embed",
-            content="",
-            card={"title": "Link title", "description": "", "url": "https://example.com"},
-        ),
-    ]
-
-    result = fetch(lambda _: httpx.Response(200, json=payload), hashtags=[HASHTAG])
-    rich, via_uri, embed = result.items
-    assert rich.title == "Hello"
-    assert rich.content == (
-        "CW: Sensitive\n\nHello\nworld\n\nSecond\n\n"
-        "Headline\nDetails\nhttps://example.com/story\n\nYes\nNo"
-    )
-    assert rich.metadata["card_url"] == "https://example.com/story"
-    assert str(via_uri.url) == "https://mastodon.social/@alice/via-uri"
-    assert embed.title == "Link title"
-    assert embed.content == "Link title\nhttps://example.com"
-
-
-def test_same_status_keeps_distinct_profiles_and_prefers_config_order():
-    shared = status("shared")
-
-    async def handler(request):
-        if request.url.path.endswith("/accounts/lookup"):
-            return lookup()
-        if request.url.path.endswith("/statuses"):
-            await asyncio.sleep(0)
-            return httpx.Response(200, json=[shared])
-        return httpx.Response(200, json=[shared])
-
-    result = fetch(
-        handler,
-        accounts=[ACCOUNT],
-        hashtags=[
-            dict(HASHTAG, profile="auto"),
-            {"tag": "finance", "profile": ["markets", "tech"]},
-            {"tag": "other", "profile": ["markets", "tech"]},
-        ],
-    )
-    assert result.successful == 4
-    assert [item.profile for item in result.items] == [None, ["markets", "tech"]]
-    assert [sub_source_label(item) for item in result.items] == [
-        "@alice@mastodon.social",
-        "#finance@mastodon.social",
-    ]
-
-
-def test_boost_uses_reblogged_status_when_own_content_is_empty():
-    original = status(
-        "orig-99", "Boosted post body", created_at="2026-01-01T00:00:00Z",
-        favourites_count=50, reblogs_count=12, replies_count=4,
-        url="https://fosstodon.org/@bob/orig-99",
-        account={"acct": "bob@fosstodon.org", "display_name": "Bob"},
-        card={"title": "Release notes", "description": "What's new", "url": "https://example.com/notes"},
-    )
-    boost = status("boost-1", content="", language="", favourites_count=0, reblog=original)
-
-    def handler(request):
-        if request.url.path.endswith("/accounts/lookup"):
-            return lookup()
-        return httpx.Response(200, json=[boost])
-
-    result = fetch(
-        handler,
-        accounts=[dict(ACCOUNT, exclude_reblogs=False, min_favourites=5, language="en")],
-    )
-    item, = result.items
-    assert item.title == "Boosted post body"
-    assert item.content == "Boosted post body\n\nRelease notes\nWhat's new\nhttps://example.com/notes"
-    assert item.id == "mastodon:status:mastodon.social/orig-99"
-    assert str(item.url) == "https://fosstodon.org/@bob/orig-99"
-    assert item.author == "Bob"
-    assert item.published_at == datetime(2026, 12, 26, 9, tzinfo=UTC)
-    assert item.metadata["original_published_at"] == "2026-01-01T00:00:00+00:00"
-    assert item.metadata["reposted_at"] == item.published_at.isoformat()
-    assert item.metadata["acct"] == "bob@fosstodon.org"
-    assert sub_source_label(item) == "@bob@fosstodon.org"
-    assert item.metadata["favourites"] == 50
-    assert item.metadata["reblogs"] == 12
-    assert item.metadata["replies"] == 4
-    assert item.metadata["language"] == "en"
-    assert item.metadata["card_url"] == "https://example.com/notes"
-
-
-@pytest.mark.parametrize("header, delay", [("3", 3), ("Wed, 21 Oct 2015 07:28:00 GMT", 0), ("300", None)])
-def test_rate_limit_respects_budget(monkeypatch, header, delay):
-    sleep = AsyncMock()
-    monkeypatch.setattr("src.scrapers.mastodon.asyncio.sleep", sleep)
-    responses = iter([
-        httpx.Response(429, headers={"Retry-After": header}),
-        lookup(),
-        httpx.Response(200, json=[status("recovered")]),
-    ])
-    result = fetch(lambda _: next(responses), accounts=[ACCOUNT])
-    if delay is None:
-        sleep.assert_not_awaited()
-        assert result.status == "failure"
-        assert "429" in result.failures["@alice@mastodon.social"]
-    else:
-        sleep.assert_awaited_once_with(delay)
-        assert [item.title for item in result.items] == ["recovered"]
-
-
-def test_invalid_or_disabled_targets():
-    handler = AsyncMock()
-    assert fetch(handler, enabled=False, accounts=[ACCOUNT]).status == "empty"
-    assert (
-        fetch(
-            handler,
-            accounts=[{"acct": "@"}, dict(ACCOUNT, enabled=False)],
-            hashtags=[{"tag": " # "}, dict(HASHTAG, enabled=False)],
-        ).status
-        == "empty"
-    )
-    handler.assert_not_called()
-
-
-def test_collector_preserves_posts_and_reports_failed_targets():
-    def handler(request):
-        if request.url.path.endswith("/accounts/lookup"):
-            if request.url.params.get("acct") == "alice":
-                return lookup()
-            return httpx.Response(404)
-        if request.url.path.endswith("/statuses"):
-            return httpx.Response(200, json=[status("ok")])
-        return httpx.Response(404)
-
-    config = Config.model_validate({
-        "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-        "sources": {
-            "hackernews": {"enabled": False},
-            "mastodon": {"enabled": True, "accounts": [ACCOUNT, {"acct": "missing"}], "hashtags": [HASHTAG]},
-        },
-    })
-
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            collector = SourceCollector(config, Console(file=StringIO()), get_icons())
-            ((name, scraper),) = collector._scrapers(client)
-            return await collector.fetch_source(name, scraper, SINCE)
-
-    outcome = asyncio.run(run())
-    assert outcome.source_name == "Mastodon"
-    assert outcome.status == "partial_failure"
-    assert [item.title for item in outcome.items] == ["ok"]
-    assert set(outcome.failures) == {"@missing@mastodon.social", "#fediverse@mastodon.social"}
-
-
-def test_remote_account_is_looked_up_by_full_address_on_the_selected_instance():
-    lookups = []
-
-    def handler(request):
+    def serve(request):
+        urls.append(request.url)
         if request.url.path.endswith("/lookup"):
-            lookups.append((request.url.host, request.url.params["acct"]))
-            return httpx.Response(404)
-        raise AssertionError(request.url)
+            return httpx.Response(200, json={"id": "212"})
+        return httpx.Response(200, json=[status()])
 
-    servers = ["fosstodon.org", "mastodon.social"]
-    result = fetch(handler, accounts=[{"acct": "@bob@Remote.example", "instance": server} for server in servers])
-    assert lookups == [(server, "bob@remote.example") for server in servers]
-    assert list(result.failures) == [f"@bob@remote.example via {server}" for server in servers]
+    result = collect(serve, accounts=[{
+        "acct": "@eel@seas.test", "instance": "https://bay.test/", "category": "coast",
+        "profile": "local", "exclude_reblogs": False,
+    }], hashtags=[
+        {"tag": "#sea", "profile": "local", "local": True},
+        {"tag": "sky", "profile": "world"},
+        {"tag": "sea", "profile": "local", "instance": "delta.test"},
+    ])
+    assert result.successful == 4
+    lookup, = [url for url in urls if url.path == "/api/v1/accounts/lookup"]
+    assert lookup.host == "bay.test" and lookup.params["acct"] == "eel@seas.test"
+    timeline, = [url for url in urls if url.path == "/api/v1/accounts/212/statuses"]
+    assert timeline.params["exclude_replies"] == "true"
+    assert timeline.params["exclude_reblogs"] == "false"
+    assert any(u.path == "/api/v1/timelines/tag/sea" and u.params.get("local") == "true" for u in urls)
+    account, other, remote = result.items
+    assert account.id == other.id == "mastodon:status:bay.test/42"
+    assert account.profile == "local" and account.metadata["category"] == "coast"
+    assert "hashtag" not in account.metadata
+    assert other.profile == "world" and other.metadata["hashtag"] == "sky"
+    assert remote.id == "mastodon:status:delta.test/42"
+    assert [account.metadata[k] for k in ("favourites", "reblogs", "replies")] == [13, 4, 1]
+
+
+def test_account_filters_and_limit_accept_only_eligible_rows():
+    rows = [
+        None, {}, status(""), status(url="ftp://server.test/a"), status(created_at="bad"),
+        status(created_at=PAST), status(content=""), status(language="fr"),
+        status(in_reply_to_id="1"), status(reblog=status("6")), status(favourites_count=12),
+        status("33"), status("34"),
+    ]
+
+    def serve(request):
+        return httpx.Response(200, json={"id": 9} if "lookup" in request.url.path else rows)
+
+    result = collect(serve, accounts=[{
+        "acct": "eel", "language": "EN", "min_favourites": 13, "fetch_limit": 1,
+    }])
+    assert [i.id for i in result.items] == ["mastodon:status:bay.test/33"]
+
+
+def test_spoiler_does_not_replace_title_and_poll_follows_link():
+    entry = status(
+        spoiler_text="Flood", card={"url": "https://delta.test/5", "title": "Depth"},
+        poll={"options": [{"title": "High"}, None, {"title": "Low"}]},
+    )
+    result = collect(lambda _: httpx.Response(200, json=[entry]), hashtags=[{"tag": "tidal"}])
+    item, = result.items
+    assert item.author == "Eel D." and item.title == "Low & high tide."
+    assert item.metadata["card_url"] == "https://delta.test/5"
+    assert item.content == "CW: Flood\n\nLow & high tide.\n\nDepth\nhttps://delta.test/5\n\nHigh\nLow"
+
+
+def test_recent_boost_of_old_post_uses_original_link_and_author():
+    boosted = status("55", content="", account={"acct": "crane"}, reblog=status(created_at=PAST))
+    result = collect(lambda _: httpx.Response(200, json=[boosted]), hashtags=[{"tag": "sea"}])
+    item, = result.items
+    assert item.id.endswith("/42") and str(item.url) == "https://seas.test/@eel/42"
+    assert item.author == "Eel D." and item.metadata["acct"] == "eel"
+    assert item.published_at.isoformat() == item.metadata["reposted_at"] == RECENT.replace("Z", "+00:00")
+    assert item.metadata["original_published_at"] == PAST.replace("Z", "+00:00")
+
+
+@pytest.mark.parametrize(("delay", "attempts"), [(4, 2), (61, 1)])
+def test_rate_limit_is_retried_at_most_once(monkeypatch, delay, attempts):
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    calls = []
+
+    def serve(request):
+        calls.append(request.url)
+        return httpx.Response(429, headers={"Retry-After": str(delay)})
+
+    result = collect(serve, hashtags=[{"tag": "sea"}])
+    assert set(result.failures) == {"#sea@bay.test"}
+    assert len(calls) == attempts and sleep.await_count == attempts - 1
+    if attempts == 2:
+        sleep.assert_awaited_once_with(delay)
+
+
+def test_bad_lookup_and_timeline_are_isolated_from_successful_targets():
+    def serve(request):
+        return httpx.Response(200, json=[status()] if request.url.path.endswith("/sea") else {})
+
+    result = collect(
+        serve, accounts=[{"acct": "bad"}, {"acct": "@"}],
+        hashtags=[{"tag": "#"}, {"tag": "sea"}, {"tag": "off", "enabled": False}, {"tag": "broken"}],
+    )
+    assert result.status == "partial_failure" and len(result.items) == result.successful == 1
+    assert set(result.failures) == {"@bad@bay.test", "#broken@bay.test"}
+    assert collect(serve, enabled=False, hashtags=[{"tag": "sea"}]).successful == 0

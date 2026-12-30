@@ -1,193 +1,132 @@
-"""GDELT 2.0 DOC API scraper.
-
-Pulls recent global news articles from the key-less GDELT 2.0 DOC API
-(https://api.gdeltproject.org/api/v2/doc/doc) and maps them into
-ContentItem instances so the rest of the NewsRadar pipeline (deduplication,
-AI scoring, enrichment, summarization) treats them the same way as RSS or
-Hacker News items.
-
-Design notes:
-
-* No API key is required; GDELT is fully open. The DOC API caps results at
-  250 records per request, so `max_records` is kept modest by default.
-* GDELT expresses source-language and source-country filters as query
-  operators (``sourcelang:`` / ``sourcecountry:``) rather than separate
-  parameters, so they are appended to the query string.
-* GDELT can return non-JSON bodies on transient errors; these are reported
-  as failures. An empty/missing ``articles`` key is a successful empty fetch.
-* A single malformed article is skipped, not allowed to abort the batch.
-"""
+"""GDELT DOC searches with a bounded retry for rate limits."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
-from typing import Any, List, Optional
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from typing import Any
 
 import httpx
+from pydantic import ValidationError
 
-from .base import BaseScraper, FetchResult
+from ..common.datetime import ensure_utc
 from ..common.retry import retry_delay_within_budget
 from ..models import ContentItem, GDELTConfig, SourceType
+from .base import BaseScraper, FetchResult
 
 logger = logging.getLogger(__name__)
 
 
-class GDELTScraper(BaseScraper):
-    """Scraper backed by the GDELT 2.0 DOC API."""
+def _read_articles(response: httpx.Response) -> list:
+    """The DOC API can return a plain-text query diagnostic with HTTP 200."""
+    response.raise_for_status()
+    try:
+        payload = response.json()
+    except ValueError as error:
+        text = "".join(c if c.isprintable() else " " for c in response.text)
+        reason = " ".join(text.split())[:200] or "empty response"
+        raise ValueError(f"GDELT returned no JSON: {reason}") from error
 
+    if not isinstance(payload, dict):
+        raise ValueError("GDELT returned an invalid response")
+    rows = payload.get("articles")
+    if rows is None:
+        return []
+    if not isinstance(rows, list):
+        raise ValueError("GDELT returned an invalid article list")
+    return rows
+
+
+class GDELTScraper(BaseScraper):
     SOURCE_TYPE = SourceType.GDELT
     BASE_URL = "https://api.gdeltproject.org/api/v2/doc/doc"
 
     def __init__(self, config: GDELTConfig, http_client: httpx.AsyncClient):
-        """Initialize the scraper.
-
-        Args:
-            config: GDELT source configuration.
-            http_client: Shared async HTTP client.
-        """
-        super().__init__({"gdelt": config}, http_client)
+        super().__init__({self.SOURCE_TYPE.value: config}, http_client)
         self.gdelt_config = config
 
     async def fetch(self, since: datetime) -> FetchResult:
         result = FetchResult()
-        if self.gdelt_config.enabled:
+        if self.gdelt_config.enabled and self.gdelt_config.query.strip():
             await result.collect("articles", self._fetch_articles(since))
         return result
 
-    async def _fetch_articles(self, since: datetime) -> List[ContentItem]:
-        """Fetch articles from the GDELT DOC API.
-
-        Args:
-            since: Only fetch items published after this time (used to derive
-                the GDELT ``startdatetime`` unless ``timespan`` is set).
-
-        Returns:
-            List[ContentItem]: Fetched content items.
-        """
-        query = self.gdelt_config.query.strip()
-        if not query:
-            return []
-
-        # GDELT expresses language/country as query operators.
-        if self.gdelt_config.language:
-            query = f"{query} sourcelang:{self.gdelt_config.language}"
-        if self.gdelt_config.country:
-            query = f"{query} sourcecountry:{self.gdelt_config.country}"
-
-        params: dict[str, Any] = {
-            "query": query,
-            "mode": self.gdelt_config.mode,
+    def _parameters(self, since: datetime) -> dict[str, str | int]:
+        cfg = self.gdelt_config
+        modifiers = {"sourcelang": cfg.language, "sourcecountry": cfg.country}
+        terms = [cfg.query.strip()]
+        terms.extend(f"{key}:{value}" for key, value in modifiers.items() if value)
+        params: dict[str, str | int] = {
+            "query": " ".join(terms),
+            "mode": cfg.mode,
             "format": "json",
-            "maxrecords": self.gdelt_config.max_records,
+            "maxrecords": cfg.max_records,
             "sort": "datedesc",
         }
-
-        # timespan takes precedence over an explicit start/end window.
-        if self.gdelt_config.timespan:
-            params["timespan"] = self.gdelt_config.timespan
+        if cfg.timespan:
+            params["timespan"] = cfg.timespan
         else:
-            since_utc = self._ensure_utc(since)
-            now_utc = datetime.now(timezone.utc)
-            params["startdatetime"] = since_utc.strftime("%Y%m%d%H%M%S")
-            params["enddatetime"] = now_utc.strftime("%Y%m%d%H%M%S")
+            params["startdatetime"] = f"{self._ensure_utc(since):%Y%m%d%H%M%S}"
+            params["enddatetime"] = f"{datetime.now(UTC):%Y%m%d%H%M%S}"
+        return params
 
-        response = await self.client.get(
-            self.BASE_URL, params=params, follow_redirects=True
-        )
+    async def _fetch_articles(self, since: datetime) -> list[ContentItem]:
+        # Freeze the search window across both requests.
+        params = self._parameters(since)
+        response = await self.client.get(self.BASE_URL, params=params, follow_redirects=True)
         if response.status_code == 429:
-            retry_after = retry_delay_within_budget(response.headers.get("Retry-After"))
-            if retry_after is None:
-                logger.warning("GDELT requested more than 60s of backoff; skipping retry")
-            else:
-                logger.warning("GDELT rate limited, retrying after %gs", retry_after)
-                await asyncio.sleep(retry_after)
-                response = await self.client.get(
-                    self.BASE_URL, params=params, follow_redirects=True
-                )
-        response.raise_for_status()
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            # GDELT reports query mistakes as plain text with HTTP 200.
-            text = " ".join(response.text.split())
-            message = "".join(char for char in text if char.isprintable())[:200]
-            raise ValueError(f"GDELT returned no JSON: {message or 'empty response'}") from exc
-        if not isinstance(payload, dict):
-            raise ValueError("GDELT returned an invalid response")
-        articles = payload.get("articles") or []
-        if not isinstance(articles, list):
-            raise ValueError("GDELT returned an invalid article list")
-        items: List[ContentItem] = []
-        for raw in articles:
-            item = self._raw_to_item(raw)
-            if item is not None:
-                items.append(item)
-        return items
+            wait = retry_delay_within_budget(response.headers.get("Retry-After"))
+            if wait is not None:
+                await asyncio.sleep(wait)
+                response = await self.client.get(self.BASE_URL, params=params, follow_redirects=True)
 
-    def _raw_to_item(self, raw: Any) -> Optional[ContentItem]:
-        """Map one GDELT article record into a ContentItem.
+        converted = map(self._raw_to_item, _read_articles(response))
+        return [article for article in converted if article is not None]
 
-        Returns None when the record has no URL/title or an unparseable
-        ``seendate`` (published_at is required), so a single bad article is
-        skipped rather than aborting the batch.
-        """
-        if not isinstance(raw, dict):
+    def _raw_to_item(self, raw: Any) -> ContentItem | None:
+        if not isinstance(raw, Mapping):
             return None
-
-        # Validate before calling string methods so malformed rows stay isolated.
-        if any(not isinstance(raw.get(field), str) for field in ("url", "title", "seendate")):
+        fields = (raw.get("title"), raw.get("url"), raw.get("seendate"))
+        if not all(isinstance(value, str) and value.strip() for value in fields):
             return None
-
-        url = (raw.get("url") or "").strip()
-        title = (raw.get("title") or "").strip()
-        if not url or not title:
-            return None
-
-        seendate = (raw.get("seendate") or "").strip()
-        published = self._parse_seendate(seendate)
+        title, link, timestamp = map(str.strip, fields)
+        published = self._parse_seendate(timestamp)
         if published is None:
             return None
 
-        native_id = f"{seendate}::{url}"
-        meta = {
-            "domain": raw.get("domain"),
-            "sourcecountry": raw.get("sourcecountry"),
-            "language": raw.get("language"),
-            "query": self.gdelt_config.query,
-            "category": self.gdelt_config.category,
+        cfg = self.gdelt_config
+        metadata = {
+            name: raw[name]
+            for name in ("domain", "sourcecountry", "language")
+            if raw.get(name) is not None
         }
-
+        metadata["query"] = cfg.query
+        if cfg.category:
+            metadata["category"] = cfg.category
         try:
             return ContentItem(
-                id=self._generate_id("gdelt", "article", native_id),
+                id=self._generate_id(self.SOURCE_TYPE.value, "article", f"{timestamp}::{link}"),
                 source_type=self.SOURCE_TYPE,
                 title=title,
-                url=url,
-                content=None,
-                author=raw.get("domain"),
+                url=link,
+                author=metadata.get("domain"),
                 published_at=published,
-                profile=self.gdelt_config.profile,
-                metadata={k: v for k, v in meta.items() if v is not None},
+                metadata=metadata,
+                profile=cfg.profile,
             )
-        except Exception as exc:
-            logger.warning("Skipping invalid GDELT article %s: %s", url, exc)
+        except ValidationError:
+            logger.debug("Discarding a malformed GDELT article")
             return None
 
     @staticmethod
-    def _parse_seendate(value: str) -> Optional[datetime]:
-        """Parse a GDELT ``seendate`` ("YYYYMMDDTHHMMSSZ") into aware UTC."""
-        if not value:
-            return None
+    def _parse_seendate(value: str) -> datetime | None:
         try:
-            dt = datetime.strptime(value, "%Y%m%dT%H%M%SZ")
-        except (ValueError, TypeError):
+            return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        except (TypeError, ValueError):
             return None
-        return dt.replace(tzinfo=timezone.utc)
 
     @staticmethod
     def _ensure_utc(moment: datetime) -> datetime:
-        if moment.tzinfo is None:
-            return moment.replace(tzinfo=timezone.utc)
-        return moment.astimezone(timezone.utc)
+        return ensure_utc(moment)

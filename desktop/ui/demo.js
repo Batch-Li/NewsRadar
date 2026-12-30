@@ -89,22 +89,15 @@
       ["下雨天的街头倒影","热度 9.2 万","摄影师把镜头放在接近路面的高度，借积水映出反向驶过的有轨电车。"],
       ["山谷里的露天合唱","热度 7.8 万","两个声部分站在溪流两岸，轮流唱出同一段和声，录音保留了山壁的回声。"]
     ],
-    xiaohongshu: [
-      ["周末去山顶看星星的轻装清单","热度 62.8 万","这份清单按徒步距离分成两套方案。近郊观测带上轻便脚架和红光手电，长线徒步再考虑保温和补给。",["红光手电很实用，调设备时眼睛舒服很多。"]],
-      ["小户型书房的桌面收纳","热度 40.9 万","窄桌面只保留灯和显示器，移动硬盘与电源放在桌下的抽拉托盘里。"],
-      ["沿着江边散步的三条路线","热度 29.7 万","三条路线分别经过旧码头、沿江书店和滨水公园，步行时间从二十分钟到一小时。"],
-      ["在阳台种下一小片香草园","热度 24.2 万","种植记录按光照时长划分位置，薄荷和迷迭香分盆养护。"],
-      ["骑车去看清晨六点的海","热度 18.3 万","沿海岸线从城里出发，在日出前抵达防波堤，返程经过一处清晨开门的面包房。"],
-      ["沿旧铁路散步的半日路线","热度 16.3 万","路线从旧站牌出发，沿改造后的铁轨步道穿过三个社区，终点是周末开放的机车展厅。"],
-      ["一平方米的暗房布置","热度 14.5 万","利用可折叠遮光帘和滑轨，将放大机与冲洗盘分置在柜台两侧。"],
-      ["短途通勤的防雨收纳","热度 12.6 万","骑行包内增加可拆卸干袋，外层网兜只放雨披和鞋套。"],
-      ["记录鸟鸣的周末手账","热度 11.7 万","笔记按照时间、环境和鸣声节奏分栏，保留了每段录音的文件编号。"],
-      ["两人露营的早餐准备","热度 10.4 万","出发前分装燕麦、坚果和咖啡，第二天早上只需煮一壶水。"],
-      ["博物馆里的蓝色器物","热度 9.3 万","从青花瓷到琉璃杯，作者沿展厅顺序标注了六件器物的釉色和年代。"],
-      ["小空间的黑胶唱片架","热度 8.9 万","低矮唱片架靠墙摆放，隔板按唱片尺寸留出翻阅空间。"],
-      ["旅行途中整理照片的习惯","热度 7.7 万","每天按地点创建目录，标记第二天需要补拍的场景，返程后再统一整理色调。"],
-      ["窗边的四季阅读角","热度 6.2 万","同一把椅子在四季换了四次位置。笔记附有不同时段的窗边日照记录。"],
-      ["骑车探访城里的老水塔","热度 5.3 万","五座水塔串起一条十二公里的路线，途中经过旧纺织厂和河畔公园。"]
+    baidu: [
+      ["周末哪里能看到流星雨","热搜指数 523 万","天文馆公布了三个郊外观测点。山顶停车位有限，夜间接驳车从地铁站北口出发。"],
+      ["跨江轮渡如何换乘地铁","热搜指数 402 万","新码头启用后，乘客从西侧连廊步行五分钟即可到达地铁站。"],
+      ["老照片里的公交车站还在吗","热搜指数 321 万","市档案馆邀请居民上传老站牌照片，把手写的站名逐一标注在现行地图上。"]
+    ],
+    toutiao: [
+      ["老码头的早班船又开了","热度 185 万","首班轮渡提前到六点半，船舱后排留出了停放自行车的位置。"],
+      ["社区食堂试行周末晚餐","热度 126 万","居民可以在周五前预约周末的晚餐。每份套餐有两种主食可选。"],
+      ["候鸟迁徙季，湿地步道调整开放时间","热度 96 万","靠近滩涂的栈道改到上午九点开放。游客仍可从西侧观鸟屋观察晨间觅食的鸟群。"]
     ],
     twitter: [
       ["A tiny local model for offline note search","1,204 赞","A weekend build using a small embedding model and a local index. The author shares the memory footprint and a collection of sample queries.",["The offline indexing numbers are especially useful."]],
@@ -166,7 +159,7 @@
   const items = keys.flatMap(platform => stories[platform].map(([title,metric,detail="",comments=[]], index) => ({
     title, metric, platform, position:index+1, rank:index+1, detail, time:"09:30", comments:comments.map((text,n)=>({text,likes:[326,108,92][n]}))
   })));
-  const sizes={weibo:50, zhihu:50, bilibili:50, douyin:50, xiaohongshu:30, github:23, hackernews:50};
+  const sizes={weibo:50, zhihu:50, bilibili:50, douyin:50, baidu:50, toutiao:50, github:23, hackernews:50};
   for(const [i,item] of items.entries()){
     const total=sizes[item.platform], place=item.rank;
     item.timestamp=Date.now()/1000-i*100;
@@ -187,8 +180,7 @@
   }
   const features = [
     ["8 GB 显卡的本地推理实测","B 站 · 知乎 · Reddit","一台家用电脑以 4 位量化模型完成了多轮问答。演示中，部分计算由 CPU 承担。长文本测试显示，上下文长度会明显影响峰值显存。","社区讨论","评论中有人建议把首字延迟和持续生成速度分开记录，以便比较纯显卡和混合推理。"],
-    ["演唱会散场增开夜间专线","微博 · 城市生活","两条接驳线路分别通往火车站和大学城。末班车随演出结束时间调整，散场后可从场馆南门前往乘车点。","出行提示","场馆周边的接驳点将按目的地分区排队。"],
-    ["山间迎来观星季","小红书 · 抖音","山顶观测点迎来晴朗的周末，几位摄影爱好者分享了他们的轻装方案。","随身装备","短途拍摄可带轻便脚架、红光手电和一件防风外套。"]
+    ["演唱会散场增开夜间专线","微博 · 城市生活","两条接驳线路分别通往火车站和大学城。末班车随演出结束时间调整，散场后可从场馆南门前往乘车点。","出行提示","场馆周边的接驳点将按目的地分区排队。"]
   ];
   function pick(platform, label, position) {
     const [title,,body]=stories[platform][position-1];
@@ -196,22 +188,23 @@
   }
   // The preview uses hand-scored examples. Only today's edition follows the controls.
   const candidates = [
-    ["bilibili",1,10,"B 站",0], ["weibo",1,9,"微博",1], ["xiaohongshu",1,9,"小红书",2],
+    ["bilibili",1,10,"B 站",0], ["weibo",1,9,"微博",1],
+    ["baidu",1,9,"百度"], ["toutiao",1,8,"今日头条"],
     ["weibo",3,8,"微博"], ["twitter",3,8,"X"], ["zhihu",4,8,"知乎"], ["bilibili",5,8,"B 站"],
-    ["rss",1,8,"技术周刊"], ["reddit",3,8,"Reddit"], ["douyin",3,7,"抖音"], ["xiaohongshu",6,7,"小红书"],
+    ["rss",1,8,"技术周刊"], ["reddit",3,8,"Reddit"], ["douyin",3,7,"抖音"],
     ["google_news",2,7,"Google News"], ["github",3,7,"GitHub"], ["hackernews",3,7,"Hacker News"],
     ["bilibili",14,6,"B 站"], ["zhihu",15,6,"知乎"], ["bluesky",2,6,"Bluesky"], ["mastodon",2,6,"Mastodon"],
     ["telegram",1,5,"Telegram"], ["gdelt",1,5,"GDELT"],
     ["bilibili",32,6,"B 站"], ["bilibili",33,6,"B 站"], ["bilibili",34,5,"B 站"],
     ["bilibili",31,5,"B 站"], ["bilibili",35,5,"B 站"],
-    ["weibo",9,4,"微博"], ["douyin",11,4,"抖音"], ["xiaohongshu",13,4,"小红书"]
+    ["weibo",9,4,"微博"], ["douyin",11,4,"抖音"]
   ];
   function today() {
     const articles=[], counts={};
     for(const [platform,position,score,label,feature] of candidates){
       if(!visible({platform,position})||score<prefs.threshold||(counts[platform]||0)>=prefs.limit)continue;
       counts[platform]=(counts[platform]||0)+1;
-      const sources=feature===0?["zhihu","reddit"]:feature===2?["douyin"]:[];
+      const sources=feature===0?["zhihu","reddit"]:[];
       if(feature!==undefined&&sources.every(key=>prefs.sources.includes(key))&&(feature!==0||prefs.comments)){
         articles.push(features[feature]);
       }else{
@@ -224,15 +217,15 @@
     today(),
     [
       pick("weibo","微博",10), pick("gdelt","GDELT",2), pick("bilibili","B 站",8),
-      pick("zhihu","知乎",7), pick("xiaohongshu","小红书",9), pick("douyin","抖音",6),
+      pick("zhihu","知乎",7), pick("baidu","百度",2), pick("douyin","抖音",6),
       pick("rss","工程札记",2), pick("weibo","微博",8), pick("bilibili","B 站",7),
-      pick("xiaohongshu","小红书",11), pick("zhihu","知乎",10), pick("douyin","抖音",8)
+      pick("toutiao","今日头条",2), pick("zhihu","知乎",10), pick("douyin","抖音",8)
     ],
     [
       pick("bilibili","B 站",3), pick("rss","自然观察手记",3), pick("weibo","微博",6),
-      pick("xiaohongshu","小红书",7), pick("zhihu","知乎",2), pick("douyin","抖音",5),
+      pick("baidu","百度",3), pick("zhihu","知乎",2), pick("douyin","抖音",5),
       pick("weibo","微博",15), pick("bilibili","B 站",10), pick("zhihu","知乎",12),
-      pick("xiaohongshu","小红书",8), pick("telegram","Telegram",2), pick("douyin","抖音",9)
+      pick("toutiao","今日头条",3), pick("telegram","Telegram",2), pick("douyin","抖音",9)
     ]
   ];
   const history=issues.map((articles,index)=>{
@@ -257,6 +250,7 @@
       case 'read': return read(data.id);
       case 'save':
         Object.assign(prefs,data.prefs);
+        prefs.sources=prefs.sources.filter(id=>keys.includes(id));
         issues[0]=today();
         history[0].title=issues[0][0]?.[0]||'今日简报';
         return {prefs,stored:{},history,digest:null};

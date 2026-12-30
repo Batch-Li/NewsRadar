@@ -1,4 +1,4 @@
-"""Twitter scraper using Apify altimis/scweet actor."""
+"""Timeline, keyword and discussion retrieval using the configured Apify actor."""
 
 import asyncio
 import logging
@@ -7,23 +7,45 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from html import unescape
-from typing import List, Optional
+from urllib.parse import quote
 
 import httpx
-from dateutil.parser import isoparse
 from rich.markup import escape
 
 from ..common.datetime import ensure_utc
 from ..models import Comment, ContentItem, SourceType, TwitterConfig
 from ..processing.content import comment_identity
 from .base import BaseScraper, FetchResult
-from .social import tweet_title
+from .social import count_or_zero, post_timestamp, tweet_title
 
 logger = logging.getLogger(__name__)
-
 _APIFY_BASE = "https://api.apify.com/v2"
 _POLL_INTERVAL = 3.0
 _MAX_WAIT = 180
+
+
+def _authorization(token: str) -> dict[str, str]:
+    # Keeping the token out of the request URL also protects HTTP access logs.
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _account_handle(row: dict) -> str:
+    user = row["user"] if isinstance(row.get("user"), dict) else {}
+    for source in (user, row):
+        for field in ("screen_name", "username", "handle"):
+            value = source.get(field)
+            if isinstance(value, str) and (handle := value.strip().lstrip("@")):
+                return handle
+    return "unknown"
+
+
+def _query(limit: int, *, users: list[str] | None = None, search: str = "") -> dict:
+    request = {"search_sort": "Latest", "max_items": max(100, limit)}
+    if users is not None:
+        request.update(source_mode="profiles", profile_urls=users)
+    else:
+        request.update(source_mode="search", search_query=search)
+    return request
 
 
 async def expand_twitter_discussions(
@@ -33,372 +55,228 @@ async def expand_twitter_discussions(
     icons: dict[str, str],
     log: Callable[[str], None] | None = None,
 ) -> list[ContentItem]:
-    """Fetch replies in rank order and return only tweets with new comments."""
-    if not config or not config.enabled or config.mode == "trends" or not config.fetch_reply_text:
+    """Charge each attempt against the budget, including failures and duplicates."""
+    if not (config and config.enabled and config.mode == "apify" and config.fetch_reply_text):
+        return []
+    eligible = [item for item in items if item.source_type == SourceType.TWITTER]
+    selected = eligible[:max(0, config.max_tweets_to_expand)]
+    if not selected:
         return []
 
-    tweets = [item for item in items if item.source_type == SourceType.TWITTER]
-    tweets = tweets[:config.max_tweets_to_expand]
-    if not tweets:
-        return []
-
+    changed = []
+    icon = icons.get("discussion", "")
     if log:
-        log(f"{icons['discussion']} Fetching reply text for {len(tweets)} Twitter items...")
-    if config.mode == "playwright":
-        if log:
-            log("   [yellow]Reply expansion not yet supported in Playwright mode.[/yellow]")
-        return []
-
-    expanded = []
-    async with httpx.AsyncClient(timeout=30.0) as client:
+        log(f"{icon} Fetching reply text for {len(selected)} Twitter items...")
+    async with httpx.AsyncClient() as client:
         scraper = TwitterScraper(config, client)
-        for item in tweets:
+        for item in selected:
             try:
                 replies = await scraper.fetch_replies_for_item(item)
                 before = len(item.comments)
-                if not scraper.append_discussion_content(item, replies):
-                    continue
-            except Exception as exc:
+                updated = scraper.append_discussion_content(item, replies)
+            except Exception as error:
                 if log:
-                    log(f"   [yellow]{icons['warning']} Reply fetch failed for {escape(item.id)}: {escape(str(exc))}[/yellow]")
+                    reason = str(error)
+                    token = os.getenv(config.apify_token_env)
+                    if token:
+                        reason = reason.replace(token, "[redacted]")
+                    log(escape(f"Reply fetch failed for {item.id}: {reason}"))
                 continue
-
-            expanded.append(item)
-            if log:
-                log(f"   {icons['discussion']} {len(item.comments) - before} replies added to: {escape(item.title[:60])}")
-    return expanded
+            if updated:
+                changed.append(item)
+                if log:
+                    added = len(item.comments) - before
+                    log(f"   {icon} {added} replies added to: {escape(item.title)}")
+    return changed
 
 
 class TwitterScraper(BaseScraper):
-    """Fetch tweets via the Apify altimis/scweet actor."""
-
     def __init__(self, config: TwitterConfig, http_client: httpx.AsyncClient):
         super().__init__(config, http_client)
-        self.config = config
 
     async def fetch(self, since: datetime) -> FetchResult:
+        config = self.config
         result = FetchResult()
-        if not self.config.enabled:
+        if not config.enabled:
             return result
 
-        users = [u.strip().lstrip("@") for u in self.config.users if u.strip()]
-        keywords = [k.strip() for k in self.config.keywords if k.strip()]
-        if not users and not keywords:
-            logger.debug("No Twitter users or keywords configured, skipping.")
-            return result
-
-        token = os.environ.get(self.config.apify_token_env)
-        if not token:
-            result.fail("credentials", ValueError(f"Missing environment variable: {self.config.apify_token_env}"))
-            return result
-
-        max_items = max(100, self.config.fetch_limit)
-
+        users = [name for u in config.users if (name := u.strip().lstrip("@"))]
+        jobs: list[tuple[str, dict]] = []
         if users:
-            logger.info(f"Fetching Twitter (Apify) for users: {users}")
-            await result.collect("profiles", self._collect_from_payload(
-                token,
-                {
-                    "source_mode": "profiles",
-                    "profile_urls": users,
-                    "search_sort": "Latest",
-                    "max_items": max_items,
-                },
-                since,
-            ))
+            jobs.append(("profiles", _query(config.fetch_limit, users=users)))
+        for phrase in config.keywords:
+            term = phrase.strip()
+            if term:
+                jobs.append((f"search:{term}", _query(config.fetch_limit, search=term)))
+        if not jobs:
+            return result
+        token = os.getenv(config.apify_token_env, "").strip()
+        if not token:
+            result.fail("credentials", ValueError(f"Missing environment variable: {config.apify_token_env}"))
+            return result
 
-        for keyword in keywords:
-            logger.info(f"Fetching Twitter (Apify) search for keyword: {keyword}")
-            await result.collect(f"search:{keyword}", self._collect_from_payload(
-                token,
-                {
-                    "source_mode": "search",
-                    "search_query": keyword,
-                    "search_sort": "Latest",
-                    "max_items": max_items,
-                },
-                since,
-            ))
-
-        result.items = list({item.id: item for item in result.items}.values())
-        logger.info("Fetched %d tweets via Apify.", len(result.items))
+        # Keep actor runs sequential so one configuration cannot create a burst of paid work.
+        for label, payload in jobs:
+            await result.collect(label, self._collect_from_payload(token, payload, since))
+        unique = {}
+        for item in result.items:
+            unique.setdefault(item.id, item)
+        result.items = list(unique.values())
         return result
 
-    async def _collect_from_payload(
-        self,
-        token: str,
-        payload: dict,
-        since: datetime,
-    ) -> List[ContentItem]:
-        run_id, dataset_id = await self._start_run_with_payload(token, payload)
-        if not run_id or not dataset_id:
-            raise RuntimeError("Apify did not return a run and dataset ID")
+    async def _collect_from_payload(self, token: str, payload: dict, since: datetime) -> list[ContentItem]:
+        run_id, dataset = await self._start_run_with_payload(token, payload)
+        if not run_id or not dataset:
+            raise RuntimeError("Failed to start Apify run")
         if not await self._wait_for_run(token, run_id):
             raise RuntimeError("Apify run failed or timed out")
-        raw_items = await self._fetch_dataset(token, dataset_id)
-        items = []
-        for raw in raw_items:
-            if isinstance(raw, dict) and raw.get("noResults"):
-                continue
-            parsed = self._parse_item(raw, since)
-            if parsed:
-                items.append(parsed)
-        return items
+        rows = await self._fetch_dataset(token, dataset)
+        return [item for row in rows if (item := self._parse_item(row, since)) is not None]
 
-    async def _start_run_with_payload(
-        self, token: str, payload: dict
-    ) -> tuple[Optional[str], Optional[str]]:
-        url = f"{_APIFY_BASE}/acts/{self.config.actor_id}/runs?token={token}"
+    async def _start_run_with_payload(self, token: str, payload: dict) -> tuple[str | None, str | None]:
+        actor = quote(self.config.actor_id.replace("/", "~"), safe="")
         try:
-            resp = await self.client.post(url, json=payload, timeout=30.0)
-            resp.raise_for_status()
-            data = resp.json()["data"]
-            run_id = data["id"]
-            dataset_id = data["defaultDatasetId"]
-            logger.debug(f"Started Apify run {run_id}, dataset {dataset_id}")
-            return run_id, dataset_id
-        except Exception as exc:
-            raise RuntimeError("Failed to start Apify run") from exc
+            response = await self.client.post(
+                f"{_APIFY_BASE}/acts/{actor}/runs",
+                headers=_authorization(token), json=payload, timeout=30,
+            )
+            response.raise_for_status()
+            data = response.json()["data"]
+            run, dataset = data["id"], data["defaultDatasetId"]
+            if run and dataset:
+                return str(run), str(dataset)
+        except (httpx.HTTPError, KeyError, TypeError, ValueError):
+            raise RuntimeError("Failed to start Apify run") from None
+        return None, None
 
-    async def _start_run(
-        self, token: str, users: List[str]
-    ) -> tuple[Optional[str], Optional[str]]:
-        return await self._start_run_with_payload(
-            token,
-            {
-                "source_mode": "profiles",
-                "profile_urls": users,
-                "search_sort": "Latest",
-                "max_items": max(100, self.config.fetch_limit),
-            },
-        )
+    async def _start_run(self, token: str, users: list[str]) -> tuple[str | None, str | None]:
+        payload = _query(self.config.fetch_limit, users=users)
+        return await self._start_run_with_payload(token, payload)
 
     async def _wait_for_run(self, token: str, run_id: str) -> bool:
-        url = f"{_APIFY_BASE}/actor-runs/{run_id}?token={token}"
+        endpoint = f"{_APIFY_BASE}/actor-runs/{quote(run_id, safe='')}"
         deadline = time.monotonic() + _MAX_WAIT
-        while (remaining := deadline - time.monotonic()) > 0:
-            try:
-                async with asyncio.timeout(remaining):
-                    resp = await self.client.get(url, timeout=min(10.0, remaining))
-                if time.monotonic() >= deadline:
-                    break
-                resp.raise_for_status()
-                status = resp.json()["data"]["status"]
-                if status == "SUCCEEDED":
-                    return True
-                if status in ("FAILED", "ABORTED", "TIMED-OUT"):
-                    logger.error(f"Apify run {run_id} ended with status: {status}")
-                    return False
-            except Exception as exc:
-                # Exception text may include the full request URL and API token.
-                reason = (
-                    f"HTTP {exc.response.status_code}"
-                    if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
-                )
-                logger.warning("Error polling Apify run %s: %s", run_id, reason)
-            remaining = deadline - time.monotonic()
-            if remaining > 0:
-                await asyncio.sleep(min(_POLL_INTERVAL, remaining))
-        logger.warning(f"Apify run {run_id} timed out after {_MAX_WAIT}s.")
+        # The HTTP timeout is per operation. A separate timer caps the whole poll loop.
+        try:
+            async with asyncio.timeout(_MAX_WAIT):
+                while (remaining := deadline - time.monotonic()) > 0:
+                    try:
+                        response = await self.client.get(
+                            endpoint, timeout=min(10.0, remaining), headers=_authorization(token)
+                        )
+                        response.raise_for_status()
+                        state = response.json()["data"]["status"]
+                    except (httpx.HTTPError, KeyError, TypeError, ValueError) as error:
+                        reason = type(error).__name__
+                        if isinstance(error, httpx.HTTPStatusError):
+                            reason = f"HTTP {error.response.status_code}"
+                        logger.warning("Error polling Apify run %s: %s", run_id, reason)
+                    else:
+                        if state == "SUCCEEDED":
+                            return time.monotonic() <= deadline
+                        if state in ("FAILED", "ABORTED", "TIMED-OUT"):
+                            return False
+                    delay = min(_POLL_INTERVAL, deadline - time.monotonic())
+                    if delay > 0:
+                        await asyncio.sleep(delay)
+        except TimeoutError:
+            return False
         return False
 
     async def _fetch_dataset(self, token: str, dataset_id: str) -> list:
-        url = f"{_APIFY_BASE}/datasets/{dataset_id}/items?token={token}"
+        endpoint = f"{_APIFY_BASE}/datasets/{quote(dataset_id, safe='')}/items"
         try:
-            resp = await self.client.get(url, timeout=30.0)
-            resp.raise_for_status()
-            rows = resp.json()
-            if not isinstance(rows, list):
-                raise ValueError("Invalid Apify dataset")
-            return rows
-        except Exception as exc:
-            raise RuntimeError("Failed to fetch Apify dataset") from exc
+            response = await self.client.get(endpoint, headers=_authorization(token), timeout=30)
+            response.raise_for_status()
+            data = response.json()
+            if isinstance(data, list):
+                return data
+        except (httpx.HTTPError, ValueError):
+            raise RuntimeError("Failed to fetch Apify dataset") from None
+        raise RuntimeError("Failed to fetch Apify dataset")
 
-    async def fetch_replies_for_item(self, item: ContentItem) -> List[Comment]:
-        """Fetch reply comments for one tweet using scweet search mode."""
-        if not self.config.fetch_reply_text:
+    async def fetch_replies_for_item(self, item: ContentItem) -> list[Comment]:
+        conversation = item.metadata.get("conversation_id")
+        limit = self.config.max_replies_per_tweet
+        if not self.config.fetch_reply_text or not conversation or limit <= 0:
             return []
-
-        token = os.environ.get(self.config.apify_token_env)
+        token = os.getenv(self.config.apify_token_env, "").strip()
         if not token:
             return []
-
-        conversation_id = str(item.metadata.get("conversation_id") or "")
-        if not conversation_id:
+        payload = _query(5 * limit, search=f"conversation_id:{conversation}")
+        run, dataset = await self._start_run_with_payload(token, payload)
+        if not run or not dataset or not await self._wait_for_run(token, run):
             return []
+        rows = await self._fetch_dataset(token, dataset)
+        return self._extract_reply_comments(item, rows, limit)
 
-        max_replies = max(self.config.max_replies_per_tweet, 0)
-        if max_replies == 0:
-            return []
-
-        max_items = max(100, max_replies * 5)
-        payload = {
-            "source_mode": "search",
-            "search_query": f"conversation_id:{conversation_id}",
-            "search_sort": "Latest",
-            "max_items": max_items,
-        }
-
-        run_id, dataset_id = await self._start_run_with_payload(token, payload)
-        if not run_id or not dataset_id:
-            return []
-
-        if not await self._wait_for_run(token, run_id):
-            return []
-
-        rows = await self._fetch_dataset(token, dataset_id)
-        return self._extract_reply_comments(item, rows, max_replies)
-
-    def _extract_reply_comments(self, item: ContentItem, rows: list, max_replies: int) -> List[Comment]:
-        """Convert scweet rows into ranked, typed reply comments."""
-        min_likes = max(self.config.reply_min_likes, 0)
-        tweet_id = str(item.metadata.get("tweet_id") or "")
-        own_author = (item.metadata.get("screen_name") or item.author or "").lstrip("@")
-        candidates = []
-
+    def _extract_reply_comments(self, item: ContentItem, rows: list, max_replies: int) -> list[Comment]:
+        owner = str(item.metadata.get("screen_name") or item.author or "").lstrip("@").casefold()
+        original = str(item.metadata.get("tweet_id") or "")
+        comments = []
         for row in rows:
-            if not isinstance(row, dict) or row.get("noResults"):
+            if not isinstance(row, dict) or not isinstance(row.get("text"), str):
                 continue
-
-            row_id = str(row.get("id") or "")
-            if row_id.startswith("tweet-"):
-                row_id = row_id[6:]
-            if tweet_id and row_id == tweet_id:
+            text = unescape(row["text"]).strip()
+            raw_id = str(row.get("id") or "").removeprefix("tweet-")
+            if not text or (original and raw_id == original):
                 continue
-
-            user = row.get("user") or {}
-            handle = (
-                user.get("handle")
-                or row.get("handle")
-                or user.get("username")
-                or "unknown"
-            )
-            handle = str(handle).lstrip("@") or "unknown"
-            if handle and own_author and handle.lstrip("@").lower() == own_author.lower():
+            author = _account_handle(row)
+            likes = count_or_zero(row.get("favorite_count"))
+            if author.casefold() == owner or likes < self.config.reply_min_likes:
                 continue
-
-            text = unescape((row.get("text") or "").strip())
-            if not text:
-                continue
-
-            likes = int(row.get("favorite_count") or 0)
-            replies = int(row.get("reply_count") or 0)
-            if likes < min_likes:
-                continue
-
-            rank = likes * 2 + replies
-            comment = Comment(
-                text=text[:280],
-                author=handle,
-                score=likes,
-                replies=replies,
-                source_type=SourceType.TWITTER,
-            )
-            candidates.append((rank, comment))
-
-        candidates.sort(key=lambda x: x[0], reverse=True)
-        return [comment for _, comment in candidates[:max_replies]]
+            comments.append(Comment(
+                author=author, text=text[:280], score=likes,
+                replies=count_or_zero(row.get("reply_count")), source_type=SourceType.TWITTER,
+            ))
+        comments.sort(key=lambda c: 2 * (c.score or 0) + (c.replies or 0), reverse=True)
+        return comments[:max(0, max_replies)]
 
     @staticmethod
-    def append_discussion_content(item: ContentItem, replies: List[Comment]) -> bool:
-        """Append new replies to the item's typed comments."""
-        if not replies:
-            return False
-
-        seen = {comment_identity(comment) for comment in item.comments}
-        added: List[Comment] = []
+    def append_discussion_content(item: ContentItem, replies: list[Comment]) -> bool:
+        known = {comment_identity(entry) for entry in item.comments}
+        start = len(item.comments)
         for reply in replies:
-            identity = comment_identity(reply)
-            if identity in seen:
-                continue
-            seen.add(identity)
-            added.append(reply)
-        if not added:
-            return False
-        item.comments.extend(added)
-        return True
+            key = comment_identity(reply)
+            if key not in known:
+                item.comments.append(reply)
+                known.add(key)
+        return len(item.comments) > start
 
-    def _parse_item(self, item: dict, since: datetime) -> Optional[ContentItem]:
+    def _parse_item(self, item: dict, since: datetime) -> ContentItem | None:
+        if not isinstance(item, dict) or item.get("noResults"):
+            return None
+        raw_id = str(item.get("id") or "")
+        key = raw_id[6:] if raw_id.startswith("tweet-") else str(item.get("id_str") or raw_id)
+        body = item.get("full_text") or item.get("text")
+        moment = post_timestamp(item.get("created_at"))
+        if not key or not isinstance(body, str) or not body or not moment or moment < ensure_utc(since):
+            return None
+
+        user = item["user"] if isinstance(item.get("user"), dict) else {}
+        name = _account_handle(item)
+        text = unescape(body)
+        metadata = {
+            "tweet_id": key,
+            "screen_name": name,
+            "conversation_id": str(item.get("conversation_id") or key),
+            "category": self.config.category,
+            "is_reply": item.get("is_reply", False),
+            "in_reply_to_status_id": item.get("in_reply_to_status_id"),
+            "in_reply_to_screen_name": item.get("in_reply_to_screen_name"),
+            "view_count": item.get("view_count"),
+        }
+        for field in ("favorite_count", "retweet_count", "reply_count"):
+            metadata[field] = item.get(field, 0)
         try:
-            created_at_str = item.get("created_at")
-            if not created_at_str:
-                return None
-
-            try:
-                published_at = datetime.strptime(
-                    created_at_str, "%a %b %d %H:%M:%S %z %Y"
-                )
-            except ValueError:
-                published_at = isoparse(created_at_str)
-
-            published_at = ensure_utc(published_at)
-            if published_at < ensure_utc(since):
-                return None
-
-            tweet_id = str(item.get("id_str") or item.get("id") or "")
-            if not tweet_id:
-                return None
-
-            # Normalize tweet_id: scweet prefixes with "tweet-"
-            raw_id = item.get("id") or ""
-            numeric_id = (
-                str(raw_id).replace("tweet-", "")
-                if str(raw_id).startswith("tweet-")
-                else tweet_id
-            )
-            conversation_id = str(
-                item.get("conversation_id")
-                or item.get("tweet", {}).get("conversation_id")
-                or numeric_id
-            )
-
-            user = item.get("user") or {}
-            screen_name = (
-                user.get("screen_name")
-                or user.get("username")
-                or user.get("handle")
-                or item.get("handle")
-                or item.get("username")
-                or "unknown"
-            )
-            author = user.get("name") or screen_name
-
-            text = item.get("full_text") or item.get("text") or ""
-            if not text:
-                return None
-            text = unescape(text)
-
-            url = item.get("url")
-            if not url:
-                permalink = item.get("permalink")
-                if permalink and screen_name != "unknown":
-                    url = f"https://twitter.com/{screen_name}{permalink}"
-                else:
-                    url = f"https://twitter.com/{screen_name}/status/{numeric_id}"
-
             return ContentItem(
-                id=self._generate_id(SourceType.TWITTER.value, "tweet", numeric_id),
+                id=self._generate_id("twitter", "tweet", key),
                 source_type=SourceType.TWITTER,
-                title=tweet_title(screen_name, text),
-                url=url,
-                content=text,
-                author=author,
-                published_at=published_at,
-                profile=self.config.profile,
-                metadata={
-                    "tweet_id": numeric_id,
-                    "screen_name": screen_name,
-                    "conversation_id": conversation_id,
-                    "favorite_count": item.get("favorite_count", 0),
-                    "retweet_count": item.get("retweet_count", 0),
-                    "reply_count": item.get("reply_count", 0),
-                    "view_count": item.get("view_count"),
-                    "is_reply": item.get("is_reply", False),
-                    "in_reply_to_status_id": item.get("in_reply_to_status_id"),
-                    "in_reply_to_screen_name": item.get("in_reply_to_screen_name"),
-                    "category": self.config.category,
-                },
+                title=tweet_title(name, text),
+                url=item.get("url") or f"https://twitter.com/{name}/status/{key}",
+                author=user.get("name") or name,
+                content=text, published_at=moment,
+                profile=self.config.profile, metadata=metadata,
             )
-        except Exception as exc:
-            logger.debug(f"Failed to parse tweet: {exc}")
+        except ValueError:
             return None

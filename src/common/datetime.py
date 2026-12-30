@@ -1,17 +1,20 @@
-"""Normalize timestamps supplied by external sources."""
+"""Time conventions for timestamps supplied by feeds and provider APIs."""
 
 from datetime import UTC, datetime
 
 
 def ensure_utc(moment: datetime) -> datetime:
-    """Treat timestamps without an explicit timezone as UTC."""
-    return moment.replace(tzinfo=UTC) if moment.tzinfo is None else moment.astimezone(UTC)
+    """Interpret an omitted offset as UTC, independently of the host time zone."""
+    if moment.utcoffset() is None:
+        return moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC)
 
 
 def parse_timestamp(value: object) -> datetime | None:
-    if isinstance(value, str):
-        try:
+    """Accept native datetimes and ISO 8601 strings with optional offsets."""
+    try:
+        if isinstance(value, str):
             value = datetime.fromisoformat(value)
-        except ValueError:
-            return None
-    return ensure_utc(value) if isinstance(value, datetime) else None
+        return ensure_utc(value) if isinstance(value, datetime) else None
+    except (ValueError, OverflowError):
+        return None

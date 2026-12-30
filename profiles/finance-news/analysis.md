@@ -1,17 +1,9 @@
-# Evaluation goal
+Estimate how much the item changes a reader's understanding of a company, market or economy. Identify the reporting period, the relevant comparison and who supplied the numbers. Separate a filing or official release from a forecast, rumor or commentary. A large percentage on a tiny base deserves context.
 
-Evaluate whether a financial news item gives readers timely, credible, and materially useful information about the economy, markets, companies, or policy.
+- 9–10. A documented policy shift, systemic event or major corporate change materially alters financing, exposure or expectations across a market.
+- 7–8. A significant result, deal or data release has a clear baseline and identifiable consequences for an issuer or sector.
+- 5–6. A credible incremental update or narrower indicator adds a useful figure or explanation.
+- 3–4. A routine price recap, recycled prediction or weakly substantiated claim gives little context.
+- 0–2. Promotion, an unsupported trading tip or material with no economic substance.
 
-# Scoring rubric
-
-- **9-10: Systemic.** Major monetary or fiscal policy shifts, severe market disruptions, landmark regulation, or company events with broad economic consequences.
-- **7-8: Important.** Material earnings surprises, major financing or acquisition activity, consequential economic data, or policy changes with a clear effect on an industry or large group of people.
-- **5-6: Useful.** Credible and concrete developments that help readers understand a company, market, or economic trend but have limited breadth or urgency.
-- **3-4: Low value.** Routine price moves, expected results, small transactions, weakly supported forecasts, or reports that lack a meaningful comparison or baseline.
-- **0-2: Noise.** Rumors, promotional investment claims, unexplained numbers, sensational predictions, or content with no reliable financial substance.
-
-# Evaluation guidance
-
-Consider the magnitude and breadth of the event, source quality, timeliness, affected groups, and whether the item provides concrete figures with meaningful baselines. Distinguish reported facts from forecasts and opinions. Do not reward a large percentage move without considering the starting value, and do not treat market popularity as economic importance.
-
-Use three to five specific topic tags.
+Name the central event or metric and preserve the distinction between actual and expected outcomes. Use the issuer, instrument or indicator as a tag when identifiable.

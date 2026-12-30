@@ -24,7 +24,8 @@ from src.common.files import atomic_write_text
 from src.scrapers.collector import SourceCollector
 from src.scrapers.excerpts import story_text
 
-NAMES = dict(weibo="微博", zhihu="知乎", bilibili="B 站", douyin="抖音", xiaohongshu="小红书",
+NAMES = dict(weibo="微博", zhihu="知乎", bilibili="B 站", douyin="抖音",
+             baidu="百度", toutiao="今日头条",
              twitter="X", reddit="Reddit", github="GitHub", hackernews="Hacker News")
 EDITIONS = {"morning": "晨报", "evening": "晚报"}
 ALERT_INTERVAL = 30 * 60
@@ -123,8 +124,8 @@ def _edition(rows, limit: int, label: str, day: str) -> str:
             body.append(f"## {section}")
         title = re.sub(r"([\\\[\]*_<>#\x60])", r"\\\1", row.title)
         path = urlsplit(row.url)
-        search = "search" in path.path or path.hostname == "s.weibo.com"
-        link = "相关搜索" if search else "原文"
+        search = "search" in path.path or path.hostname in {"s.weibo.com", "www.baidu.com"}
+        link = "相关搜索" if search else "话题" if path.path.startswith("/trending/") else "原文"
         source = NAMES[row.platform] + (" · 快照" if row.snapshot else "")
         url = row.url.replace("(", "%28").replace(")", "%29")
         detail = re.sub(r"([\\\[\]*_<>#\x60])", r"\\\1", row.detail)

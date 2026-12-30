@@ -1,184 +1,127 @@
+"""GitHub Trending page recognition, routing and daily repository identity."""
+
 import asyncio
 from datetime import datetime, timezone
 
 import httpx
 import pytest
 
-from src.models import GitHubSourceConfig
+from src.models import GitHubSourceConfig, SourceType
 from src.processing.deduplication import merge_cross_source_duplicates
 from src.scrapers.github import GitHubScraper
 
-TRENDING_HTML = """
-<html><body>
+
+ROW = """
 <article class="Box-row">
-  <h2 class="h3 lh-condensed">
-    <a href="/example-owner/NewsRadar">example-owner /NewsRadar</a>
-  </h2>
-  <p class="col-9 color-fg-muted my-1 pr-4">Your own AI-powered news radar.</p>
-  <div class="f6 color-fg-muted mt-2">
-    <span itemprop="programmingLanguage">Python</span>
-    <a href="/example-owner/NewsRadar/stargazers" class="m-2 Link--muted">17,976</a>
-    <span class="d-inline-block float-sm-right">1,026 stars today</span>
-  </div>
+  <h2 class="h3"><a href="/fir/wood"><span>fir / </span> wood</a></h2>
+  <p>Forest inventory</p>
+  <span itemprop="programmingLanguage">Rust</span>
+  <a href="/fir/wood/stargazers">2,014</a>
+  <span class="d-inline-block float-sm-right">128 stars today</span>
 </article>
-<article class="Box-row">
-  <h2 class="h3 lh-condensed">
-    <a href="/justone">no-slash</a>
-  </h2>
-  <p>Skipped: href without owner/repo.</p>
-</article>
-<article class="Box-row">
-  <p>Skipped: no repository link.</p>
-</article>
-</body></html>
 """
 
-TRENDING_HTML_WEEKLY = TRENDING_HTML.replace("stars today", "stars this week")
+
+def scrape(responses, *charts):
+    urls = []
+
+    def route(request):
+        urls.append(request.url)
+        value = responses[len(urls) - 1]
+        if isinstance(value, int):
+            return httpx.Response(value)
+        return httpx.Response(200, text=value, headers={"Content-Type": "text/html; charset=utf-8"})
+
+    async def fetch():
+        config = [GitHubSourceConfig(type="trending", **c) for c in charts or ({},)]
+        async with httpx.AsyncClient(transport=httpx.MockTransport(route)) as client:
+            return await GitHubScraper(config, client).fetch(datetime(2025, 6, 1, tzinfo=timezone.utc))
+
+    return asyncio.run(fetch()), urls
 
 
-def _fetch_charts(sources, handler):
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            scraper = GitHubScraper(sources, client)
-            return await scraper.fetch(datetime(2026, 12, 25, tzinfo=timezone.utc))
-
-    return asyncio.run(run())
-
-
-def _fetch(source, html=TRENDING_HTML):
-    """Fetch one trending source; returns (result, captured request URLs)."""
-    captured = []
-
-    def handler(request):
-        captured.append(str(request.url))
-        return httpx.Response(200, text=html)
-
-    return _fetch_charts([source], handler), captured
-
-
-def test_trending_reports_each_failed_chart_and_keeps_successful_items():
-    sources = [
-        GitHubSourceConfig(type="trending"),
-        GitHubSourceConfig(type="trending", since="weekly"),
-        GitHubSourceConfig(type="trending", since=" WEEKLY ", language="Python"),
-        GitHubSourceConfig(type="trending", since="weekly", language="python", spoken_language="zh"),
-        GitHubSourceConfig(type="trending", since="monthly"),
-    ]
-
-    def handler(request):
-        if request.url.params["since"] == "monthly":
-            return httpx.Response(200, text=TRENDING_HTML.replace("stars today", "stars this month"))
-        if "spoken_language_code" in request.url.params:
-            return httpx.Response(429)
-        return httpx.Response(503)
-
-    result = _fetch_charts(sources, handler)
-
-    assert result.status == "partial_failure"
-    assert result.successful == 1
-    [item] = result.items
-    assert item.metadata["trending_period"] == "monthly"
-    assert set(result.failures) == {
-        "trending", "trending:weekly", "trending:weekly:lang=python",
-        "trending:weekly:lang=python:spoken=zh",
-    }
-    assert "503" in result.failures["trending"]
-    assert "429" in result.failures["trending:weekly:lang=python:spoken=zh"]
-
-
-def test_trending_item_is_parsed():
-    result, urls = _fetch(
-        GitHubSourceConfig(type="trending", category="github-trending")
-    )
-
-    assert urls == ["https://github.com/trending?since=daily"]
+def test_ranked_repository_snapshot():
+    result, _ = scrape([ROW], {"category": "languages", "profile": "oss"})
     assert result.status == "success"
-    [item] = result.items
-    assert item.title == "example-owner/NewsRadar"
-    assert str(item.url) == "https://github.com/example-owner/NewsRadar"
-    assert item.author == "example-owner"
-    # IDs are date-scoped so a repository trending on consecutive days
-    # re-enters the digest instead of being deduplicated away.
-    assert item.id.startswith("github:trending:")
-    assert item.id.endswith(":example-owner/NewsRadar")
-    assert "Your own AI-powered news radar." in item.content
-    assert "Python" in item.content
-    assert "17,976" in item.content
-    assert "1,026 stars today" in item.content
-    assert item.metadata["language"] == "Python"
-    assert item.metadata["stars_total"] == "17,976"
-    # Period-neutral star count plus the selected chart period.
-    assert item.metadata["stars_period"] == 1026
-    assert item.metadata["trending_period"] == "daily"
-    # Category passes through to metadata like the other GitHub sources.
-    assert item.metadata["category"] == "github-trending"
+    item, = result.items
+    assert item.id == f"github:trending:{item.published_at.date()}:fir/wood"
+    assert item.source_type == SourceType.GITHUB
+    assert item.title == "fir/wood"
+    assert item.author == "fir"
+    assert str(item.url) == "https://github.com/fir/wood"
+    assert "Forest inventory" in item.content and "128 stars today" in item.content
+    assert item.profile == "oss"
+    expected = {
+        "stars_period": 128, "stars_total": "2,014", "language": "Rust",
+        "trending_period": "daily", "chart_rank": 1, "chart_size": 1, "category": "languages",
+    }
+    assert expected.items() <= item.metadata.items()
 
 
-@pytest.mark.parametrize("heading", [
-    "It looks like we don’t\n have  any trending repositories for APL.",
+@pytest.mark.parametrize("message", [
     "No trending repositories",
+    "It looks like we don’t\n  have any trending repositories for Erlang.",
 ])
-def test_trending_empty_chart_is_successful(heading):
-    html = f'<main><h2 class="blankslate-heading">{heading}</h2></main>'
-    result, _ = _fetch(GitHubSourceConfig(type="trending", language="apl"), html)
+def test_an_explicit_empty_state_is_a_valid_chart(message):
+    document = f"""
+      <html><head><title>Trending repositories on GitHub today · GitHub</title></head>
+      <body><main><div class="Box"><section class="blankslate">
+      <h3 class="blankslate-heading">{message}</h3>
+      </section></div></main></body></html>"""
+    result, _ = scrape([document])
     assert result.status == "empty"
     assert result.successful == 1
-    assert not result.failures
+    assert not result.items and not result.failures
 
 
-@pytest.mark.parametrize("html", [
+@pytest.mark.parametrize("page", [
     "",
-    "<html><body>Unavailable</body></html>",
-    '<article class="Box-row"><h2>Missing link</h2></article>',
-    '<article class="Box-row"><h2><a href="/org/repo/issues">Issues</a></h2></article>',
-    '<article class="Box-row"><h2><a href="https://example.com/">Site</a></h2></article>',
-    '<main><h2 class="blankslate-heading">Sign in</h2></main>',
-], ids=["blank", "error", "missing-link", "extra-path", "external", "login"])
-def test_trending_reports_unrecognized_pages(html):
-    result, _ = _fetch(GitHubSourceConfig(type="trending"), html)
+    "<html><body>Upstream server unavailable</body></html>",
+    '<article class="Box-row"><h2>Unknown</h2></article>',
+    ROW.replace('href="/fir/wood"', 'href="/fir/wood/issues"'),
+    ROW.replace('href="/fir/wood"', 'href="https://example.org/fir/wood"'),
+    ROW.replace('href="/fir/wood"', 'href="/login"'),
+], ids=["empty-response", "gateway", "no-anchor", "non-repository", "foreign-host", "sign-in"])
+def test_unrecognized_charts_produce_diagnostics(page):
+    result, _ = scrape([page])
     assert result.status == "failure"
-    assert result.successful == 0
-    assert "Invalid GitHub Trending page" in result.failures["trending"]
+    assert not result.items and result.successful == 0
+    assert "Trending" in result.failures["trending"]
 
 
-def test_trending_filtered_weekly_request():
-    source = GitHubSourceConfig(
-        type="trending", since="weekly", language="python", spoken_language="zh",
+def test_bad_charts_get_distinct_diagnostics_alongside_the_valid_chart():
+    result, _ = scrape(
+        [503, ROW, 404],
+        {"since": "weekly", "language": "rust"},
+        {"since": "monthly"},
+        {"since": "weekly", "language": "go", "spoken_language": "en"},
     )
-    result, urls = _fetch(source, TRENDING_HTML_WEEKLY)
-
-    assert urls == [
-        "https://github.com/trending/python?since=weekly&spoken_language_code=zh"
-    ]
-    [item] = result.items
-    assert "(weekly)" in item.content
-    assert "1,026 stars this week" in item.content
-    assert item.metadata["stars_period"] == 1026
-    assert item.metadata["trending_period"] == "weekly"
+    assert result.status == "partial_failure"
+    assert result.successful == 1
+    assert [repo.title for repo in result.items] == ["fir/wood"]
+    assert len(result.failures) == 2
+    assert "503" in result.failures["trending:weekly:lang=rust"]
+    assert "404" in result.failures["trending:weekly:lang=go:spoken=en"]
 
 
-def test_trending_unknown_since_falls_back_to_daily():
-    result, urls = _fetch(GitHubSourceConfig(type="trending", since="yearly"))
+def test_language_path_is_escaped_and_spoken_language_is_a_query_parameter():
+    result, urls = scrape([ROW], {"language": "C++", "spoken_language": "fr", "since": "weekly"})
+    url, = urls
+    assert url.raw_path.split(b"?")[0] == b"/trending/c%2B%2B"
+    assert dict(url.params) == {"since": "weekly", "spoken_language_code": "fr"}
+    assert result.items[0].metadata["trending_period"] == "weekly"
 
-    assert urls == ["https://github.com/trending?since=daily"]
-    [item] = result.items
-    assert item.metadata["trending_period"] == "daily"
+
+def test_unsupported_period_defaults_to_daily():
+    result, urls = scrape([ROW], {"since": "yearly"})
+    assert urls[0].params["since"] == "daily"
+    assert result.items[0].metadata["trending_period"] == "daily"
 
 
-def test_same_repo_on_two_charts_merges_into_one_item():
-    # A repository appearing on the daily and the weekly chart must show up
-    # only once in the same digest (cross-source merge by URL + profile).
-    daily_result, _ = _fetch(GitHubSourceConfig(type="trending", since="daily"))
-    weekly_result, _ = _fetch(
-        GitHubSourceConfig(type="trending", since="weekly"), TRENDING_HTML_WEEKLY
-    )
-
-    merged = merge_cross_source_duplicates(
-        list(daily_result.items) + list(weekly_result.items)
-    )
-
-    assert len(merged) == 1
-    [item] = merged
-    assert item.title == "example-owner/NewsRadar"
-    assert item.metadata["stars_period"] == 1026
-    assert item.metadata["merged_sources"] == ["github"]
+def test_multiple_periods_share_one_daily_identity_when_combined():
+    result, urls = scrape([ROW, ROW], {"since": "daily"}, {"since": "weekly"})
+    assert len(urls) == 2
+    assert result.successful == 2
+    assert len({item.id for item in result.items}) == 1
+    merged = merge_cross_source_duplicates(result.items)
+    assert [repo.title for repo in merged] == ["fir/wood"]

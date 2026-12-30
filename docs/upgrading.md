@@ -1,125 +1,73 @@
----
-layout: default
-title: Upgrading NewsRadar
----
-
 # Importing a legacy configuration
 
-If your `config.json` contains a top-level `filtering` or `version` key,
-NewsRadar will reject it. Follow the steps below before your next run.
-If you already use `processing`, `collection` and `digest` without those old
-keys, skip to [Check your installation](#check-your-installation).
+Use this guide if the CLI rejects a file containing `version`, `filtering` or an old global score threshold. Current settings separate collection, profile rules and briefing size. A fresh [sample configuration](../data/config.example.json) shows the complete structure.
 
 ## Back up your current setup
 
-Pause scheduled runs. Record your current commit (`git rev-parse HEAD`) or
-image ID and save a private copy of your config, `.env` and data directory
-outside the checkout. Use the actual paths from `--config`, `--data-dir` or
-your Docker mounts. Keep existing Markdown summaries; they need no conversion.
+Pause any scheduled sender. Record the installed version, launch command, optional dependencies and paths used by the job. Make a private copy of the configuration, custom profiles, subscriber list, summaries and saved runs. Protect credentials and session files separately. Work on a new file such as `data/upgrade-preview.json`, leaving the original available for rollback.
 
 ## Move the old settings
 
-Edit a copy of your configuration. Keep `ai`, `sources` and delivery settings
-in place. The examples below show **only the sections to replace**, not a
-complete configuration.
+| Legacy setting | Destination or action |
+| --- | --- |
+| Top-level `version` | Omit it. The application version is available from `newsradar --version`. |
+| `filtering.time_window_hours` | Move the positive hour count to `collection.time_window_hours`. |
+| `ai_score_threshold` | Apply the value to `processing.profile_settings.<id>.threshold` for each affected profile. |
+| Group and total limits under `filtering` | Move the applicable fields to `digest.category_groups`, `digest.default_group_limit` and `digest.max_items`. |
+| Remaining `filtering` wrapper | Omit it once the settings have been migrated. |
+| `sources.ossinsight` | Retire the entry. For repository discovery, consider [GitHub Trending](configuration.md#github). |
+| Legacy model and key settings | Verify the current model name with the chosen provider. Give `api_key_env` the variable name. |
 
-Before, using a legacy configuration:
-
-```json
-{
-  "version": "1.0",
-  "filtering": {
-    "ai_score_threshold": 6.0,
-    "time_window_hours": 24,
-    "max_items": null,
-    "category_groups": {},
-    "default_group": "other",
-    "default_group_limit": null
-  }
-}
-```
-
-After, keeping the same numeric cutoff for all seven built-in profiles:
+For example, this complete configuration uses one profile, a 12-hour collection window and a six-point cutoff. Replace the sample URL with a feed you use.
 
 ```json
 {
-  "collection": {
-    "time_window_hours": 24
+  "ai": {
+    "provider": "ollama",
+    "model": "llama3.1",
+    "api_key_env": "",
+    "base_url": "http://localhost:11434/v1",
+    "languages": ["en"]
   },
+  "sources": {
+    "hackernews": {"enabled": false},
+    "rss": [{"name": "Updates", "url": "https://example.org/feed.xml", "profile": "tech-news"}]
+  },
+  "collection": {"time_window_hours": 12},
   "processing": {
     "default_profile": "tech-news",
-    "profile_settings": {
-      "social-trends":  { "threshold": 6.0 },
-      "tech-news":      { "threshold": 6.0 },
-      "tech-blog":      { "threshold": 6.0 },
-      "finance-news":   { "threshold": 6.0 },
-      "ai-creator":     { "threshold": 6.0 },
-      "flightsim-news": { "threshold": 6.0 },
-      "science-news":   { "threshold": 6.0 }
-    }
+    "profile_settings": {"tech-news": {"threshold": 6, "topic_dedup": true}}
   },
-  "digest": {
-    "max_items": null,
-    "category_groups": {},
-    "default_group": "other",
-    "default_group_limit": null
-  }
+  "digest": {"max_items": 10}
 }
 ```
 
-- Delete `version` and `filtering`.
-- Move your own positive `time_window_hours` to `collection`. Move the four
-  quota settings shown above to `digest`, keeping their values. Quotas still
-  use source categories by default.
-- Use your old `ai_score_threshold` for each profile you use. The old example
-  used `6.0`, but the old default when omitted was `7.0`. A missing
-  or `null` threshold disables score filtering for that profile. Include any
-  custom profiles and remove entries for profiles you don't have installed.
-- A source without `profile` now uses AI routing. `default_profile` is a
-  fallback, not a forced route. To skip the classification call, set
-  `"profile": "tech-news"` directly on each relevant feed or source entry.
-  Different [profile rubrics](profiles.md) may select different stories even
-  at the same cutoff.
+If the previous setup used one rubric for every article, set a fixed `profile` on each target. The default profile is a fallback during classification. A missing or `null` threshold leaves that profile without a numeric cutoff. Review all automatically selected profiles if the old threshold applied globally.
 
 ## Check your installation
 
-- Use Python 3.11.5 or newer. Remove the `trafilatura` extra from `uv sync`,
-  pip requirements or Docker `EXTRAS`; keep any other extras you need.
-- If you copied the old OpenAI example, replace `gpt-4` with a model available
-  to your account. The new OpenAI example uses `gpt-5.6-sol`. Do not rename
-  Azure deployments based on the OpenAI example.
-- Remove `sources.ossinsight` if present. The service has shut down.
-- If you relied on `.github/workflows/daily-summary.yml`, set up a replacement
-  schedule before resuming automatic delivery. The bundled workflow is disabled.
+Use Python 3.11.5 or later. Run `uv sync` and `uv run newsradar --version`. Add the `twitter`, `openbb` or `litellm` extras if required, and install Chromium for Playwright. Local `trafilatura` extraction is included. Check the arguments in any scheduler or workflow, including the paths behind `--data-dir` and `--config`.
 
 ## Validate before sending a briefing
 
-From the NewsRadar checkout, run these checks against the edited config. They do not
-fetch articles, call an AI model or send messages.
+1. Disable `email`, `wechat` and `webhook` in the preview file. Omit `--export-pages`.
+2. From the checkout, run the [skill helper](agent-skill.md) preflight.
 
-```sh
-uv run --locked newsradar --version
-uv run --locked python skills/newsradar/scripts/newsradar_ops.py validate_config \
-  --params '{"config_path":"data/config.json"}'
-```
+   ```sh
+   uv run python skills/newsradar/scripts/newsradar_ops.py validate_config \
+     --params '{"config_path":"data/upgrade-preview.json"}'
+   ```
 
-Substitute your config path if different. Expect the installed version and `"ok": true` for a valid config. Check `data.missing_env`,
-`data.warnings`, the collection window and the digest limits too. This check
-does not test live credentials. Before resuming scheduled delivery, run once
-with email, webhook and WeChat disabled and inspect the generated digest.
-That run can incur normal model costs.
+3. Inspect `data.missing_env` and `data.warnings` even if `ok` is true. Correct invalid profile IDs, missing environment variables and empty source selections.
+4. When ready for network and model calls, run `uv run newsradar -c data/upgrade-preview.json -d data/upgrade-output --hours 2`. The separate data directory keeps the preview away from your main archive. Inspect the fetch report and resulting languages, sections and counts.
+5. Point the scheduled job at the validated file only after checking recipients and enabling the intended channels.
 
 ## If you use MCP or process saved items
 
-Start a new run with a new ID. Use a fresh checkpoint for the current item format.
-Read `score`, `reason`, `summary` and `tags` from `processing.analysis` instead
-of the top-level `ai_*` fields. Check that analysis exists before reading it.
-Localized output is under `processing.artifacts` by language. In MCP results,
-`score_items` reports `selected` instead of `above_threshold`, and `filter_items`
-reports `threshold_override` instead of a single effective `threshold`.
+Use `processing.classification` for the resolved route, `processing.analysis` for `score`, `reason`, `summary` and `tags`, and `processing.artifacts` for language-specific sections. Replace consumers of older flat `ai_*` fields. Older items can omit `comments`. Discussion already embedded in the body remains there.
+
+Pass an optional `threshold` to `hz_filter_items` or `hz_run_pipeline`. Compare `above_threshold` with the final count after merging and quotas. Keep a separate copy of important runs before replaying an upstream stage, which invalidates downstream results. See the [MCP reference](../src/mcp/README.md).
 
 ## Roll back
 
-Stop the scheduler and switch back to the commit or image you recorded. Restore
-the matching config and data backup, then reinstall that version's dependencies
-or restart its container. Do not use the updated config with pre-profile code.
+Pause the new job and return the launcher, dependency set, configuration and profiles to the saved version. Point it at the original data directory. Check that only one scheduled job can send a briefing. Review any messages already delivered before resuming.

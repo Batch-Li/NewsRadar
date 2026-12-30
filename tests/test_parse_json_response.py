@@ -1,71 +1,47 @@
+"""The answer may be embedded in prose or follow private reasoning."""
+
 import json
+
+import pytest
 
 from src.ai.utils import parse_json_response
 
-FENCES = ("```json", "```JSON", "```Json", "``` json", "```")
 
-
-def test_skips_brace_text_before_the_json_object():
-    response = 'Scores use the scale {0-10}. Result:\n{"score": 7, "reason": "solid"}'
-
-    assert parse_json_response(response) == {"score": 7, "reason": "solid"}
-
-
-def test_ignores_braces_inside_json_strings():
-    response = (
-        'Here is the result: {"summary": "closes the } in parse()", "score": 4}\n'
-        "Template used: {title}"
-    )
-
-    assert parse_json_response(response) == {
-        "summary": "closes the } in parse()",
-        "score": 4,
+@pytest.mark.parametrize("prefix", [
+    "",
+    "Result follows.\n",
+    "Template {headline} with {invalid: tokens}\n",
+    "<think>I tried {\"version\":0} first.</think>\n",
+])
+def test_find_answer_without_interpreting_its_text(prefix):
+    answer = {
+        "version": 1,
+        "items": [{"text": '「日报」 }{" and a backslash \\'}],
+        "literal": "<think>quoted</think> ```json\n{}\n```",
     }
+    response = prefix + json.dumps(answer, ensure_ascii=False) + "\nDone."
+    assert parse_json_response(response) == answer
 
 
-def test_extracts_object_after_prose():
-    assert parse_json_response('Sure! {"duplicates": []} Done.') == {"duplicates": []}
+def test_fenced_answer_outranks_the_inline_example():
+    text = 'Example {"value":1}\n```json\n{"value":2}\n```\nDone.'
+    assert parse_json_response(text) == {"value": 2}
 
 
-def test_fenced_object_takes_precedence_over_example_in_prose():
-    answer = {"score": 9, "reason": "final", "summary": "Final"}
-    for fence in FENCES:
-        block = f"{fence}\n{json.dumps(answer)}\n```"
-        assert parse_json_response(block) == answer
-        assert parse_json_response('Example: {"score": 1}\n' + block) == answer
+@pytest.mark.parametrize("tail", ["", '{"final":', '{"final":"incomplete'])
+def test_incomplete_answer_never_recovers_private_draft(tail):
+    response = '<think>{"private":true}</think>\n' + tail
+    assert parse_json_response(response) is None
 
 
-def test_answer_after_reasoning_wins_over_a_draft_in_it():
-    for draft in ('{"score": 5}', '```json\n{"score": 5}\n```'):
-        for answer in ('{"score": 9}', '```json\n{"score": 9}\n```', '```JSON\n{"score": 9}\n```'):
-            for response in (
-                f"\n<think>\nMaybe {draft}?\n</think>\n\n{answer}",
-                f"<think>Maybe {draft}?</think>{answer}",
-                f"Maybe {draft}?\n</think>\n\n{answer}",
-                f"<think>First</think>\n<think>Maybe {draft}?\n</think>\n{answer}",
-            ):
-                assert parse_json_response(response) == {"score": 9}
+@pytest.mark.parametrize("value", [None, 3, "word", True, [{"a": 1}], []])
+@pytest.mark.parametrize("fenced", [False, True])
+def test_only_json_objects_are_answers(value, fenced):
+    payload = json.dumps(value)
+    if fenced:
+        payload = f"```json\n{payload}\n```"
+    assert parse_json_response(payload) is None
 
 
-def test_draft_is_not_used_when_the_answer_is_cut_off():
-    assert parse_json_response('Maybe {"score": 5}?\n</think>\n{"score": 9, "reason": "cut') is None
-    assert parse_json_response('<think>Maybe {"score": 5}? But') is None
-
-
-def test_think_tags_inside_the_answer_are_kept():
-    value = {"summary": "Models put <think>notes</think> first", "details": {"score": 1}}
-    answer = json.dumps(value)
-    for response in (answer, f"```json\n{answer}\n```", f"Result: {answer}", f"<think>x</think>\n{answer}"):
-        assert parse_json_response(response) == value
-
-
-def test_quoted_backticks_inside_a_raw_object_are_kept():
-    value = {"summary": "use ```json here", "score": 4}
-    assert parse_json_response(f"Result: {json.dumps(value)}") == value
-
-
-def test_rejects_non_object_json_even_when_fenced():
-    for value in ('[{"score": 7}]', 'true', '"text"'):
-        assert parse_json_response(value) is None
-        for fence in FENCES:
-            assert parse_json_response(f"{fence}\n{value}\n```") is None
+def test_empty_object_is_a_valid_result():
+    assert parse_json_response(" {} ") == {}

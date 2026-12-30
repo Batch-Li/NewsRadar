@@ -1,52 +1,76 @@
-"""Extract readable text from HTML fragments without decoding plain text."""
+"""Read human-facing text from syndicated HTML and typed Atom fields."""
 
-from bs4 import BeautifulSoup, NavigableString
+from collections.abc import Iterator
+
+from bs4 import BeautifulSoup, NavigableString, Tag
+from bs4.element import CData, PageElement
+
 
 _BLOCKS = ("p", "div", "li", "pre", "blockquote", "tr", "h1", "h2", "h3", "h4", "h5", "h6")
+_HTML_TYPES = {"html", "xhtml", "text/html", "application/xhtml+xml"}
+
+
+def _between_blocks(node: PageElement) -> bool:
+    return (
+        type(node) is NavigableString
+        and node.isspace()
+        and getattr(node.previous_sibling, "name", None) in _BLOCKS
+        and getattr(node.next_sibling, "name", None) in _BLOCKS
+    )
+
+
+def _segments(root: Tag) -> Iterator[str]:
+    # A stack of child iterators keeps deeply nested markup off the Python call stack.
+    stack = [(iter(root.children), "")]
+    while stack:
+        children, suffix = stack[-1]
+        node = next(children, None)
+        if node is None:
+            stack.pop()
+            if suffix:
+                yield suffix
+        elif isinstance(node, Tag):
+            if node.name == "br":
+                yield "\n"
+                continue
+            if node.name in _BLOCKS:
+                previous = node.previous_sibling
+                if previous is not None and previous.name not in _BLOCKS and not _between_blocks(previous):
+                    yield "\n\n"
+                closing = "\n\n"
+            else:
+                closing = " " if node.name in {"td", "th"} else ""
+            stack.append((iter(node.children), closing))
+        elif type(node) in {NavigableString, CData} and not _between_blocks(node):
+            # Comments, scripts and styles have distinct BeautifulSoup string types.
+            yield str(node)
 
 
 def html_to_text(value: str) -> str:
-    """Preserve inline text, paragraph boundaries and indentation in code blocks."""
+    """Keep literal spacing and code indentation while separating readable blocks."""
     if "<" not in value and "&" not in value:
         return value
-
-    soup = BeautifulSoup(value, "lxml")
-    for block in soup.find_all(_BLOCKS):
-        previous = block.previous_sibling
-        # Ignore formatting whitespace between blocks, never inside preformatted text.
-        if (
-            isinstance(previous, NavigableString)
-            and previous.isspace()
-            and getattr(previous.previous_sibling, "name", None) in _BLOCKS
-            and block.find_parent("pre") is None
-        ):
-            previous.extract()
-        elif previous is not None and previous.name not in _BLOCKS:
-            # Hacker News often starts with bare text followed by a <p>.
-            block.insert_before("\n\n")
-        block.append("\n\n")
-    for br in soup.find_all("br"):
-        br.replace_with("\n")
-    for cell in soup.find_all(["td", "th"]):
-        cell.append(" ")
-    return soup.get_text().replace("\xa0", " ").strip("\r\n")
+    tree = BeautifulSoup(value, "lxml")
+    return "".join(_segments(tree)).replace("\xa0", " ").strip("\n")
 
 
 def feed_text(value: object, media_type: object) -> str:
     if not isinstance(value, str):
         return ""
-    media_type = str(media_type).partition(";")[0].strip().lower()
-    if media_type in {"text/html", "html", "xhtml", "application/xhtml+xml"}:
-        return html_to_text(value)
-    return value
+    kind = str(media_type).partition(";")[0].strip().lower()
+    return html_to_text(value) if kind in _HTML_TYPES else value
 
 
 def feed_field(entry: dict, field: str) -> str:
+    """Use the content type of a copied feed field when no detail record exists."""
+    value = entry.get(field)
     detail = entry.get(f"{field}_detail")
-    if detail is None:
-        # feedparser copies content into a missing summary without its type.
-        value, content = entry.get(field), entry.get("content")
-        parts = content if isinstance(content, (list, tuple)) else []
-        detail = next((part for part in parts if isinstance(part, dict) and part.get("value") == value), None)
-    media_type = detail.get("type") if isinstance(detail, dict) else None
-    return feed_text(entry.get(field), media_type)
+    if isinstance(detail, dict):
+        return feed_text(value, detail.get("type"))
+
+    content = entry.get("content")
+    if isinstance(content, (list, tuple)):
+        for part in content:
+            if isinstance(part, dict) and part.get("value") == value:
+                return feed_text(value, part.get("type"))
+    return feed_text(value, None)

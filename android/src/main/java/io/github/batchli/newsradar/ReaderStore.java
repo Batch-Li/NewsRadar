@@ -78,8 +78,23 @@ final class ReaderStore {
         return new String(cipher.doFinal(Base64.decode(value.substring(sep + 1), 0)), StandardCharsets.UTF_8);
     }
 
+    static boolean upgradeSources(JSONObject settings) throws Exception {
+        JSONArray selected=settings.optJSONArray("sources");
+        JSONArray current=LocalEdition.selectedSources(selected);
+        if (selected!=null&&selected.toString().equals(current.toString())) return false;
+        settings.put("sources",current);
+        return true;
+    }
+
     JSONObject settings() throws Exception {
-        return new JSONObject(prefs.getString("configuration", "{}"));
+        synchronized (ReaderStore.class) {
+            JSONObject current=new JSONObject(prefs.getString("configuration", "{}"));
+            if (upgradeSources(current)) {
+                if (!prefs.edit().putString("configuration",current.toString()).commit())
+                    throw new Notice("信息源设置升级失败。");
+            }
+            return current;
+        }
     }
 
     void restorePreferences(JSONObject values) throws Exception {
@@ -106,6 +121,7 @@ final class ReaderStore {
 
     private JSONObject save(JSONObject args) throws Exception {
         JSONObject settings = args.getJSONObject("prefs");
+        upgradeSources(settings);
         endpoint(settings);
         UsageMeter.validate(settings);
         ReaderJobs.validate(settings);
@@ -124,7 +140,8 @@ final class ReaderStore {
             if (type.equals("hook")) Network.secure(supplied);
             storeSecret(edit, scope(settings, type), supplied);
         }
-        if (!edit.putString("configuration", settings.toString()).commit()) throw new Notice("保存设置失败。");
+        if (!edit.putString("configuration", settings.toString()).commit())
+            throw new Notice("保存设置失败。");
         ReaderJobs.schedule(context,settings);
         return state();
     }

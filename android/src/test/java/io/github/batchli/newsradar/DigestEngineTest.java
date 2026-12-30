@@ -36,6 +36,16 @@ public class DigestEngineTest {
         assertTrue(text.contains("平台0") && text.contains("平台1") && text.contains("平台2"));
     }
 
+    @Test public void labelsBaiduSearchAndToutiaoArticleInMergedStory() throws Exception {
+        JSONObject data=input("城市博物馆夜间开放","城市博物馆夜间开放");
+        JSONArray items=data.getJSONArray("items");
+        items.getJSONObject(0).put("source","百度").put("url","https://www.baidu.com/s?wd=museum");
+        items.getJSONObject(1).put("source","今日头条").put("url","https://www.toutiao.com/article/34/");
+        String text=DigestEngine.generate(data,(prompt,batch)->result(new int[]{0},"城市博物馆夜间开放",""),m->{});
+        assertTrue(text.contains("[百度 · 相关搜索 · 8 分](https://www.baidu.com/s?wd=museum)"));
+        assertTrue(text.contains("[今日头条 · 原文](https://www.toutiao.com/article/34/)"));
+    }
+
     @Test public void separatesUnrelatedEventsAndRejectsInventedNumbers() throws Exception {
         String text=DigestEngine.generate(input("ExampleApp出现短暂故障","ExampleApp发布使用量报告"),
                 (prompt,batch)->result(new int[]{0,1},"故障和使用量","两者相关。"),m->{});

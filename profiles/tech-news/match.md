@@ -1,7 +1,3 @@
-# Technology news profile
+Choose this profile when the reader needs to know what just changed in technology. Examples include a release, an outage, a security advisory, an engineering breakthrough, a new service or a decision affecting a platform and its users.
 
-Use this profile for timely developments in software engineering, artificial intelligence, machine learning, computer systems, hardware, open source, and the technology industry.
-
-Typical items include substantial releases, research breakthroughs, security incidents, industry announcements, technical analyses tied to a recent event, and community discussions that add practical insight.
-
-Do not use this profile for content whose primary value is a complete long-form argument, a step-by-step tutorial, a full academic paper, finance-first market coverage, routine updates, or promotional material without substantive information.
+A product announcement fits even on a company blog. A guided reconstruction of the work belongs with engineering articles. Prefer finance when the figures are the story and science when the research design determines the conclusion. Route AI stories here when the central fact is a technology change.

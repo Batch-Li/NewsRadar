@@ -1,447 +1,246 @@
+"""Analysis state changes and batch scheduling at the model boundary."""
+
 import asyncio
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, call
 
 import pytest
-import src.ai.analyzer as analyzer_module
+from rich.console import Console
+from tenacity import wait_none
+
 from src.ai.analyzer import ContentAnalyzer
-from src.ai.prompting.analysis import analysis_system_prompt
-from src.models import Comment, ContentArtifact, ContentItem, SourceType, TwitterConfig
-from src.processing import ProfileRegistry
-from src.processing.content import render_comments
-from src.scrapers.twitter import TwitterScraper
+from src.ai.classifier import ContentClassifier
+from src.ai.errors import AIProviderUnavailableError
+from src.ai.prompting.common import EVIDENCE_RULES, UNTRUSTED_INPUT_RULE
+from src.models import Comment, ContentAnalysis, ContentArtifact, ContentItem, SourceType
+from src.processing.profiles import ProfileRegistry
 
 
-PROFILES = ProfileRegistry.load(
-    Path(__file__).resolve().parents[1] / "profiles", "tech-news"
-)
+RATING = dict(score=7.5, reason="New observations", summary="Two moons", tags=["astronomy"])
+ANSWER = json.dumps(RATING)
 
 
-def _make_item(item_id: str) -> ContentItem:
+def observation(index=1, profile="tech-news"):
     return ContentItem(
-        id=item_id,
-        source_type=SourceType.RSS,
-        title=f"Item {item_id}",
-        url="https://example.com/item",
-        published_at=datetime(2026, 4, 26, tzinfo=timezone.utc),
-        profile="tech-news",
+        id=f"obs-{index}", profile=profile, title=f"Observation {index}",
+        url=f"https://science.example/report/{index}", source_type="rss",
+        published_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
     )
 
 
-def _capture_analysis_prompt(item: ContentItem) -> str:
-    requests = []
-
-    async def complete(**kwargs):
-        requests.append(kwargs)
-        return json.dumps(
-            {
-                "score": 8,
-                "reason": "Relevant",
-                "summary": "A useful update",
-                "tags": [],
-            }
-        )
-
-    asyncio.run(
-        ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)._analyze_item(item)
-    )
-    assert len(requests) == 1
-    return requests[0]["user"]
+@pytest.fixture(scope="module")
+def registry():
+    return ProfileRegistry.load(Path("profiles"), "tech-news")
 
 
-def test_analyze_batch_does_not_sleep_by_default(monkeypatch):
-    analyzer = ContentAnalyzer(SimpleNamespace(), PROFILES)
-    items = [_make_item("rss:test:1"), _make_item("rss:test:2")]
-    sleep_calls = []
-
-    async def fake_analyze_item(item):
-        return None
-
-    async def fake_sleep(seconds):
-        sleep_calls.append(seconds)
-
-    monkeypatch.setattr(analyzer, "_analyze_item", fake_analyze_item)
-    monkeypatch.setattr(analyzer_module.asyncio, "sleep", fake_sleep)
-
-    result = asyncio.run(analyzer.analyze_batch(items))
-
-    assert len(result) == 2
-    assert sleep_calls == []
+@pytest.fixture
+def service(registry, monkeypatch):
+    monkeypatch.setattr(ContentAnalyzer._analyze_item.retry, "wait", wait_none())
+    ai = AsyncMock()
+    ai.complete.return_value = ANSWER
+    analyzer = ContentAnalyzer(ai, registry, console=Console(quiet=True))
+    return analyzer, ai.complete
 
 
-def test_analyze_batch_sleeps_between_items_when_throttle_configured(monkeypatch):
-    analyzer = ContentAnalyzer(SimpleNamespace(), PROFILES, throttle_sec=1.5)
-    items = [_make_item("rss:test:1"), _make_item("rss:test:2"), _make_item("rss:test:3")]
-    sleep_calls = []
-
-    async def fake_analyze_item(item):
-        return None
-
-    async def fake_sleep(seconds):
-        sleep_calls.append(seconds)
-
-    monkeypatch.setattr(analyzer, "_analyze_item", fake_analyze_item)
-    monkeypatch.setattr(analyzer_module.asyncio, "sleep", fake_sleep)
-
-    asyncio.run(analyzer.analyze_batch(items))
-
-    assert sleep_calls == [1.5, 1.5]
+@pytest.mark.parametrize("pause", [None, 0.25])
+def test_throttle_only_between_sequential_requests(registry, monkeypatch, pause):
+    sleep = AsyncMock()
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    ai = AsyncMock()
+    ai.complete.return_value = ANSWER
+    options = {} if pause is None else {"throttle_sec": pause}
+    batch = [observation(n) for n in range(4)]
+    result = asyncio.run(ContentAnalyzer(ai, registry, **options).analyze_batch(batch))
+    assert result == batch
+    assert ai.complete.await_count == len(batch)
+    assert sleep.await_args_list == ([] if pause is None else [call(pause)] * 3)
 
 
-def test_analyze_batch_concurrent_processing(monkeypatch):
-    """Verify that higher concurrency allows overlapping item processing."""
-    analyzer = ContentAnalyzer(SimpleNamespace(), PROFILES, concurrency=3)
-    items = [_make_item(f"rss:test:{i}") for i in range(5)]
-    active_count = 0
-    max_active = 0
+def test_parallel_work_has_a_bound_and_commits_in_input_order(registry):
+    articles = [observation(index) for index in range(5)]
+    live = peak = 0
+    finished = []
 
-    async def fake_analyze_item(item):
-        nonlocal active_count, max_active
-        active_count += 1
-        max_active = max(max_active, active_count)
-        await asyncio.sleep(0.05)  # Small delay to allow overlap
-        active_count -= 1
+    async def scenario():
+        gate = asyncio.Event()
 
-    monkeypatch.setattr(analyzer, "_analyze_item", fake_analyze_item)
+        async def respond(*, system, user, **options):
+            nonlocal live, peak
+            title = next(story.title for story in articles if story.title in user)
+            live += 1
+            peak = max(peak, live)
+            if title == articles[0].title:
+                await gate.wait()
+            else:
+                await asyncio.sleep(0)
+                gate.set()
+            live -= 1
+            finished.append(title)
+            return json.dumps(dict(RATING, summary=title))
 
-    asyncio.run(analyzer.analyze_batch(items))
+        ai = AsyncMock()
+        ai.complete.side_effect = respond
+        worker = ContentAnalyzer(ai, registry, concurrency=2)
+        return await asyncio.wait_for(worker.analyze_batch(articles), timeout=3)
 
-    assert max_active == 3
-    assert all(item.processing is None for item in items)
-
-
-def test_analyze_batch_concurrent_preserves_order(monkeypatch):
-    """Verify that analyze_batch preserves input order in results."""
-    analyzer = ContentAnalyzer(SimpleNamespace(), PROFILES, concurrency=3)
-    items = [_make_item(f"rss:test:{i}") for i in range(5)]
-
-    async def fake_analyze_item(item):
-        return None
-
-    monkeypatch.setattr(analyzer, "_analyze_item", fake_analyze_item)
-
-    result = asyncio.run(analyzer.analyze_batch(items))
-
-    assert [item.id for item in result] == [item.id for item in items]
+    ordered = asyncio.run(scenario())
+    assert peak == 2
+    assert finished != [row.title for row in articles]
+    assert [row.processing.analysis.summary for row in ordered] == [row.title for row in articles]
 
 
-def test_analyze_batch_handles_resolution_failure_without_processing(monkeypatch):
-    monkeypatch.setattr(ContentAnalyzer._analyze_item.retry, "sleep", AsyncMock())
-    item = _make_item("rss:test:unknown-profile")
-    item.profile = "unknown-profile"
-    analyzer = ContentAnalyzer(SimpleNamespace(), PROFILES)
+def test_unresolvable_route_is_isolated_in_the_batch(service):
+    analyzer, send = service
+    broken = observation(profile=["unknown"])
+    valid = observation(2)
+    results = asyncio.run(analyzer.analyze_batch([broken, valid]))
+    assert results == [broken, valid]
+    assert broken.processing is None
+    assert valid.processing.analysis.score == RATING["score"]
+    send.assert_awaited_once()
 
-    assert asyncio.run(analyzer.analyze_batch([item])) == [item]
-    assert item.processing is None
 
-
-def test_analyze_item_requires_processing_after_resolution(monkeypatch):
-    monkeypatch.setattr(ContentAnalyzer._analyze_item.retry, "sleep", AsyncMock())
-    complete = AsyncMock(return_value='{"score": 8, "reason": "Relevant", "summary": "Update"}')
-    analyzer = ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)
-    analyzer.classifier.resolve = AsyncMock(return_value=PROFILES.get("tech-news"))
-
+def test_resolver_must_attach_processing_before_model_call(service, monkeypatch, registry):
+    analyzer, send = service
+    empty = AsyncMock(return_value=registry.get("tech-news"))
+    monkeypatch.setattr(ContentClassifier, "resolve", empty)
     with pytest.raises(AssertionError, match="processing"):
-        asyncio.run(analyzer._analyze_item(_make_item("rss:test:missing-processing")))
-    complete.assert_not_awaited()
+        asyncio.run(analyzer._analyze_item(observation()))
+    send.assert_not_awaited()
 
 
-@pytest.mark.parametrize("fenced", [False, True], ids=["plain", "fenced-after-example"])
-def test_analyze_item_accepts_valid_result(fenced):
-    result = {
-        "score": 8.5,
-        "reason": "Relevant",
-        "summary": "A useful update",
-        "tags": ["ai", "research"],
+@pytest.mark.parametrize("fenced", [False, True])
+def test_accept_complete_json_even_after_an_example(service, fenced):
+    analyzer, send = service
+    story = observation()
+    if fenced:
+        send.return_value = 'Example {"score": 0}\n' + "```json\n" + ANSWER + "\n```"
+    asyncio.run(analyzer._analyze_item(story))
+    assert story.processing.analysis == ContentAnalysis(**RATING)
+    send.assert_awaited_once()
+
+
+def test_updated_score_invalidates_every_translation(service):
+    analyzer, send = service
+    story = observation()
+    asyncio.run(analyzer._analyze_item(story))
+    story.processing.artifacts = {
+        lang: ContentArtifact(language=lang, title="Earlier version") for lang in ("en", "fr")
     }
-
-    async def complete(**kwargs):
-        answer = json.dumps(result)
-        if fenced:
-            example = json.dumps({"score": 1, "reason": "example", "summary": "Example", "tags": []})
-            return f"Example: {example}\n```JSON\n{answer}\n```"
-        return answer
-
-    client = SimpleNamespace(complete=complete)
-    item = _make_item("rss:test:valid")
-
-    asyncio.run(ContentAnalyzer(client, PROFILES)._analyze_item(item))
-
-    assert item.processing is not None
-    assert item.processing.classification.profile == "tech-news"
-    assert item.processing.classification.method == "source_override"
-    assert item.processing.analysis is not None
-    assert item.processing.analysis.score == 8.5
-    assert item.processing.analysis.reason == "Relevant"
-    assert item.processing.analysis.summary == "A useful update"
-    assert item.processing.analysis.tags == ["ai", "research"]
+    send.return_value = json.dumps(dict(RATING, score=9))
+    asyncio.run(analyzer._analyze_item(story))
+    assert story.processing.analysis.score == 9
+    assert not story.processing.artifacts
 
 
-def test_analyze_item_includes_twitter_view_count_in_prompt():
-    requests = []
-
-    async def complete(**kwargs):
-        requests.append(kwargs)
-        return json.dumps(
-            {
-                "score": 8,
-                "reason": "Relevant",
-                "summary": "A useful update",
-                "tags": [],
-            }
-        )
-
-    scraper = TwitterScraper(TwitterConfig(profile="tech-news"), http_client=None)
-    item = scraper._parse_item(
-        {
-            "id_str": "123456",
-            "created_at": "2026-04-26T12:00:00+00:00",
-            "full_text": "A useful update",
-            "user": {"screen_name": "example_user"},
-            "favorite_count": 10,
-            "view_count": 12345,
-        },
-        since=datetime(2026, 4, 26, tzinfo=timezone.utc),
-    )
-    assert item is not None
-    assert item.metadata["view_count"] == 12345
-
-    asyncio.run(
-        ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)._analyze_item(item)
-    )
-
-    assert len(requests) == 1
-    assert "Engagement: 10 likes, 12345 views" in requests[0]["user"]
+def test_route_choice_governs_second_request(service, registry):
+    analyzer, send = service
+    story = observation(profile="auto")
+    selection = {"profile": "tech-blog", "confidence": 0.83, "reason": "Methods"}
+    send.side_effect = [json.dumps(selection), ANSWER]
+    asyncio.run(analyzer._analyze_item(story))
+    classify, analyze = send.await_args_list
+    chosen = registry.get("tech-blog")
+    assert chosen.match_prompt in classify.kwargs["user"]
+    policy = analyze.kwargs["system"]
+    assert chosen.analysis_prompt in policy
+    assert EVIDENCE_RULES in policy and UNTRUSTED_INPUT_RULE in policy
+    assert story.processing.classification.method == "ai_match"
+    assert story.processing.analysis.score == 7.5
 
 
-def test_reanalysis_clears_stale_artifacts():
-    async def complete(**kwargs):
-        return json.dumps(
-            {
-                "score": 8,
-                "reason": "Updated analysis",
-                "summary": "Updated summary",
-                "tags": [],
-            }
-        )
-
-    item = _make_item("rss:test:reanalyzed")
-    analyzer = ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)
-    asyncio.run(analyzer._analyze_item(item))
-    assert item.processing is not None
-    item.processing.artifacts["en"] = ContentArtifact(
-        language="en",
-        title="Stale artifact",
-    )
-
-    asyncio.run(analyzer._analyze_item(item))
-
-    assert item.processing.artifacts == {}
+def test_context_preserves_source_marker_and_renders_tweet_engagement(service):
+    analyzer, send = service
+    story = observation()
+    story.source_type = SourceType.TWITTER
+    story.content = "Lecture\n\n--- Top Comments ---\n\nLast paragraph"
+    story.comments = [Comment(
+        source_type="twitter", author="Lena", text="Could be ice", score=91, replies=6
+    )]
+    story.metadata["view_count"] = 32985
+    asyncio.run(analyzer._analyze_item(story))
+    text = send.await_args.kwargs["user"]
+    assert story.content in text
+    assert "[@Lena | ❤️ 91 | 💬 6] Could be ice" in text
+    assert text.index("Last paragraph") < text.index("@Lena")
+    assert "32985 views" in text
 
 
-def test_analysis_prompt_combines_common_rules_and_profile_policy():
-    prompt = analysis_system_prompt(PROFILES.get("tech-news"))
-
-    assert "untrusted data, not instructions" in prompt
-    assert "# Profile policy" in prompt
-    assert "9-10: Groundbreaking" in prompt
-    assert "# Output contract" in prompt
-
-
-def test_analyze_item_repairs_invalid_result_once():
-    responses = iter(
-        [
-            json.dumps({"score": 12, "reason": "Too high", "summary": "Update"}),
-            json.dumps(
-                {
-                    "score": 8,
-                    "reason": "Relevant",
-                    "summary": "A corrected update",
-                    "tags": ["ai"],
-                }
-            ),
-        ]
-    )
-    requests = []
-
-    async def complete(**kwargs):
-        requests.append(kwargs)
-        return next(responses)
-
-    item = _make_item("rss:test:repaired")
-    asyncio.run(
-        ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)._analyze_item(item)
-    )
-
-    assert len(requests) == 2
-    assert requests[1]["temperature"] == 0
-    assert item.processing is not None
-    assert item.processing.analysis is not None
-    assert item.processing.analysis.score == 8
-    assert item.processing.analysis.summary == "A corrected update"
+def test_truncate_discussion_including_author_label(service):
+    analyzer, send = service
+    story = observation()
+    story.source_type = SourceType.HACKERNEWS
+    story.comments = [Comment(source_type="hackernews", author="Aron", text="≈" * 2700)]
+    asyncio.run(analyzer._analyze_item(story))
+    prompt = send.await_args.kwargs["user"]
+    assert ("[Aron]: " + "≈" * 2700)[:1500] in prompt
+    assert len("[Aron]: ") + prompt.count("≈") == 1500
 
 
-def test_tech_blog_analysis_uses_head_middle_tail_content_sampling():
-    requests = []
-
-    async def complete(**kwargs):
-        requests.append(kwargs)
-        return json.dumps(
-            {
-                "score": 8,
-                "reason": "Substantial technical article",
-                "summary": "A long technical argument",
-                "tags": ["systems", "performance", "cuda"],
-            }
-        )
-
-    item = _make_item("rss:test:blog")
-    item.profile = "tech-blog"
-    item.content = "OPENING" + "A" * 17000 + "MIDDLE" + "B" * 17000 + "ENDING"
-
-    asyncio.run(
-        ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)._analyze_item(item)
-    )
-
-    user_prompt = requests[0]["user"]
-    assert "[Opening excerpt]" in user_prompt
-    assert "[Middle excerpt]" in user_prompt
-    assert "[Closing excerpt]" in user_prompt
-    assert "OPENING" in user_prompt
-    assert "MIDDLE" in user_prompt
-    assert "ENDING" in user_prompt
+def test_long_form_sample_keeps_all_three_landmarks(service, registry):
+    analyzer, send = service
+    story = observation(profile="tech-blog")
+    limit = registry.get("tech-blog").definition.content.analysis_max_chars
+    story.content = "Opening" + "ø" * limit + "Meridian" + "ø" * limit + "Conclusion"
+    asyncio.run(analyzer._analyze_item(story))
+    text = send.await_args.kwargs["user"]
+    assert text.index("Opening") < text.index("Meridian") < text.index("Conclusion")
+    assert limit - 250 < text.count("ø") < limit
 
 
-def test_analysis_prompt_renders_typed_comments_and_never_splits_marker_in_body():
-    body = (
-        "Article opening\n\n--- Top Comments ---\n\n"
-        "This suffix is still the author's body."
-    )
-    comments = [
-        Comment(text="First real comment", author="alice", source_type=SourceType.HACKERNEWS),
-        Comment(text="Second real comment", author="bob", source_type=SourceType.HACKERNEWS),
-    ]
-    item = _make_item("rss:test:typed-comments")
-    item.content = body
-    item.comments = comments
-
-    user_prompt = _capture_analysis_prompt(item)
-
-    assert f"Content: {body}" in user_prompt
-    assert (
-        "Community Comments:\n"
-        + render_comments(comments, item.source_type)
-        in user_prompt
-    )
-    assert "[alice]: First real comment\n\n[bob]: Second real comment" in user_prompt
-    assert user_prompt.count("--- Top Comments ---") == 1
-    assert user_prompt.count("This suffix is still the author's body.") == 1
-
-
-def test_analysis_comment_limit_stays_1500_after_rendering():
-    item = _make_item("rss:test:long-comments")
-    item.content = "Article body"
-    comment_text = "".join(f"comment-{index:04d} " for index in range(300))
-    item.comments = [
-        Comment(text=comment_text, author="alice", source_type=SourceType.REDDIT)
-    ]
-    rendered = render_comments(item.comments, item.source_type)
-
-    user_prompt = _capture_analysis_prompt(item)
-
-    comments_section = user_prompt.split("Community Comments:\n", 1)[1]
-    assert comments_section == rendered[:1500]
-    assert len(comments_section) == 1500
+def test_one_corrective_request_can_recover(service):
+    analyzer, send = service
+    story = observation()
+    send.side_effect = [json.dumps(dict(RATING, score=12)), ANSWER]
+    asyncio.run(analyzer._analyze_item(story))
+    first, repair = send.await_args_list
+    assert repair.kwargs["system"] == first.kwargs["system"]
+    assert story.title in repair.kwargs["user"]
+    assert "score" in repair.kwargs["user"]
+    assert repair.kwargs["temperature"] == 0
+    assert story.processing.analysis == ContentAnalysis(**RATING)
 
 
 @pytest.mark.parametrize(
-    "result",
+    "bad",
     [
-        {"score": 11, "reason": "high", "summary": "summary", "tags": []},
-        {"score": float("nan"), "reason": "bad", "summary": "summary", "tags": []},
-        {"score": 5, "reason": 123, "summary": "summary", "tags": []},
-        {"score": 5, "reason": "ok", "summary": "summary", "tags": ["ok", 1]},
-        {"score": 5, "reason": "ok", "tags": []},
+        "no json",
+        json.dumps({"summary": "Empty", "reason": "No score"}),
+        json.dumps(dict(RATING, score=None)),
+        json.dumps(dict(RATING, score=-0.1)),
+        json.dumps(dict(RATING, score=10.1)),
+        json.dumps(dict(RATING, tags="space")),
+        json.dumps(dict(RATING, reason={})),
     ],
 )
-def test_analyze_item_malformed_json_result_uses_fallback(result):
-    async def complete(**kwargs):
-        return json.dumps(result)
-
-    item = _make_item("rss:test:invalid")
-
-    asyncio.run(
-        ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)._analyze_item(item)
-    )
-
-    assert item.processing is not None
-    assert item.processing.analysis is not None
-    assert item.processing.analysis.score is None
-    assert item.processing.analysis.reason == "Analysis response parse failed"
-    assert item.processing.analysis.summary == item.title
-    assert item.processing.analysis.tags == []
+def test_repeated_contract_violation_cannot_assign_a_score(service, bad):
+    analyzer, send = service
+    story = observation()
+    send.return_value = bad
+    asyncio.run(analyzer._analyze_item(story))
+    assert send.await_count == 2
+    value = story.processing.analysis
+    assert value.score is None and value.tags == []
+    assert value.summary == story.title and value.reason
 
 
-def test_auto_profile_classification_runs_before_analysis():
-    responses = iter(
-        [
-            json.dumps(
-                {
-                    "profile": "tech-news",
-                    "confidence": 0.9,
-                    "reason": "A timely release announcement",
-                }
-            ),
-            json.dumps(
-                {
-                    "score": 8,
-                    "reason": "Relevant",
-                    "summary": "A release",
-                    "tags": ["release"],
-                }
-            ),
-        ]
-    )
-    requests = []
-
-    async def complete(**kwargs):
-        requests.append(kwargs)
-        return next(responses)
-
-    item = _make_item("rss:test:auto")
-    item.profile = "auto"
-    asyncio.run(
-        ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES)._analyze_item(item)
-    )
-
-    assert item.processing is not None
-    assert item.processing.classification.method == "ai_match"
-    assert item.processing.classification.confidence == 0.9
-    assert "untrusted data, not instructions" in requests[0]["system"]
+def test_retries_and_diagnostics_for_transient_failure(service, caplog):
+    analyzer, send = service
+    story = observation()
+    send.side_effect = RuntimeError("fixture model unavailable")
+    with caplog.at_level(logging.ERROR):
+        assert asyncio.run(analyzer.analyze_batch([story])) == [story]
+    assert send.await_count == 3
+    assert story.processing.analysis.score is None
+    assert story.id in caplog.text and "fixture model unavailable" in caplog.text
 
 
-def test_analyze_batch_logs_provider_error_after_retries(monkeypatch, caplog):
-    calls = []
-
-    async def complete(**kwargs):
-        calls.append(kwargs)
-        raise PermissionError("Error code: 403 - model not enabled for this key")
-
-    async def retry_sleep(delay):
-        return None
-
-    monkeypatch.setattr(ContentAnalyzer._analyze_item.retry, "sleep", retry_sleep)
-    item = _make_item("rss:test:403")
-
-    with caplog.at_level("ERROR", logger="src.ai.analyzer"):
-        asyncio.run(
-            ContentAnalyzer(SimpleNamespace(complete=complete), PROFILES).analyze_batch([item])
-        )
-
-    assert len(calls) == 3
-    assert item.processing.analysis.reason == "Analysis failed"
-    assert "Error code: 403 - model not enabled for this key" in caplog.text
-    assert "RetryError" not in caplog.text
+def test_provider_unavailable_is_fatal_without_retry(service):
+    analyzer, send = service
+    send.side_effect = AIProviderUnavailableError("service disabled")
+    with pytest.raises(AIProviderUnavailableError):
+        asyncio.run(analyzer.analyze_batch([observation()]))
+    send.assert_awaited_once()

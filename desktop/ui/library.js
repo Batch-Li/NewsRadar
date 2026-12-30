@@ -2,9 +2,12 @@
 // Local reading history. Only projected public fields and explicit bookmarks leave memory.
 (() => {
   'use strict';
-  const platforms=new Set(['weibo','zhihu','bilibili','douyin','xiaohongshu','twitter','reddit',
+  const domestic=window.newsDomestic=Object.freeze({
+    weibo:'微博',zhihu:'知乎',bilibili:'B 站',douyin:'抖音',baidu:'百度',toutiao:'今日头条'
+  });
+  const platforms=new Set([...Object.keys(domestic),'twitter','reddit',
     'github','hackernews','rss','telegram','bluesky','mastodon','google_news','gdelt','cctv']);
-  const searchSites=Object.freeze(['weibo','zhihu','bilibili','douyin','xiaohongshu','cctv']);
+  const searchSites=Object.freeze(['weibo','zhihu','bilibili','douyin','cctv']);
   window.newsSearchSites=searchSites;
   function permissions(sites){
     // v0.3.1 granted CCTV access only. Never infer consent for a new provider.
@@ -34,23 +37,27 @@
   window.newsExcerpt=excerpt;
   const searchable=row=>fold([row.title,row.translated,row.excerpt].join('\n'));
   function publicChart(platform,prefs){
-    if(['weibo','zhihu','bilibili','douyin','xiaohongshu'].includes(platform))return true;
+    if(Object.hasOwn(domestic,platform))return true;
     const custom={twitter:prefs.xFeed||prefs.xUsers||prefs.xKeywords,reddit:prefs.reddit||prefs.redditUsers,
       github:prefs.github,hackernews:''};
     return Object.prototype.hasOwnProperty.call(custom,platform)&&
       (Array.isArray(prefs.publicFeeds)?prefs.publicFeeds.includes(platform):!custom[platform]);
   }
-  function identity(item,shared){
-    if(!item||!platforms.has(item.platform)||typeof item.url!=='string'||item.url.length>2048)return '';
+  function identity(item,shared,archive=false){
+    if(!item||(!archive&&!platforms.has(item.platform))||typeof item.url!=='string'||item.url.length>2048)return '';
     try{
       const url=new URL(item.url);
       if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!url.hostname)return '';
+      if(item.platform==='baidu'&&(url.origin!=='https://www.baidu.com'||url.pathname!=='/s'||
+        !url.searchParams.get('wd')?.trim()||url.hash))return '';
+      if(item.platform==='toutiao'&&(url.origin!=='https://www.toutiao.com'||url.search||url.hash||
+        !/^\/(?:trending|article)\/\d{1,24}\/?$/.test(url.pathname)))return '';
       // Leave application parameters, keywords and fragment routes intact.
       for(const key of [...url.searchParams.keys()]){
         if(/^(utm_\w+|fbclid|gclid|spm|spm_id_from)$/i.test(key))url.searchParams.delete(key);
       }
       url.searchParams.sort();
-      return (shared?'public:':'feed:')+item.platform+'|'+url.href;
+      return (shared?'public:':'feed:')+(archive?'archive':item.platform)+'|'+url.href;
     }catch{return '';}
   }
   function matches(text,word){
@@ -149,12 +156,14 @@
         if(!v||typeof item.id!=='string'||!/^l[0-9a-z]{1,8}$/.test(item.id)||records.has(item.id))continue;
         const shared=item.public===true&&publicChart(item.platform,{});
         const favorite=item.saved===true;
-        const key=identity(item,shared);
+        // A retired source can only survive as an explicit bookmark.
+        const archive=favorite&&!platforms.has(item.platform)&&typeof item.platform==='string'&&!!item.platform;
+        const key=identity(item,shared,archive);
         if(!key||byKey.has(key)||(!shared&&!favorite)||!validTime(item.firstSeen)||item.firstSeen>v.updatedAt)continue;
         if(favorite&&++bookmarked>MAX_BOOKMARKS)continue;
-        const history=shared&&Array.isArray(item.history)?item.history.slice(0,MAX_VERSIONS)
+        const history=(shared||archive)&&Array.isArray(item.history)?item.history.slice(0,MAX_VERSIONS)
           .map(validVersion).filter(old=>old&&old.updatedAt>=item.firstSeen&&old.updatedAt<=v.updatedAt).sort(descending):[];
-        const row={...v,key,id:item.id,platform:item.platform,url:item.url,firstSeen:item.firstSeen,public:shared,
+        const row={...v,key,id:item.id,platform:archive?'archive':item.platform,url:item.url,firstSeen:item.firstSeen,public:shared,
           remote:!shared&&searchSites.includes(item.platform),analyzed:item.analyzed===true,read:item.read===true,saved:favorite,split:item.split===true,history};
         if(!shared)row.bookmark={...v,url:row.url};
         remember(row);
@@ -196,7 +205,7 @@
         if(size+n>MAX_BYTES)continue;
         data.items.push(item);
         size+=n;
-        if(row.public&&row.history.length)versions.push([item,row.history]);
+        if((row.public||row.platform==='archive')&&row.history.length)versions.push([item,row.history]);
       }
       for(const [item,history] of versions)for(const old of history){
         const n=bytes(old)+(item.history?1:14);
@@ -299,6 +308,7 @@
       const selected=normalWord(keyword),search=fold(clean(query));
       const rows=[];
       for(const row of records.values()){
+        if(row.platform==='archive'&&view!=='saved')continue;
         if((active&&!current.has(row.id))||(source&&row.platform!==source))continue;
         if(row.remote&&view!=='saved'&&(view!=='following'||!current.has(row.id)))continue;
         if(view==='saved'&&!row.saved)continue;
@@ -325,7 +335,7 @@
       const termsByKey=new Map(terms().map(term=>[term.keyword,{...term,count:0,unread:0}]));
       for(const row of records.values()){
         const {keywords,blocked}=flags(row);
-        if(blocked||row.remote&&!current.has(row.id))continue;
+        if(row.platform==='archive'||blocked||row.remote&&!current.has(row.id))continue;
         for(const word of keywords){
           const term=termsByKey.get(word);
           term.count++;

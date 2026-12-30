@@ -1,164 +1,79 @@
-from pathlib import Path
+"""Limits and evidence boundaries in the enrichment prompts."""
+
 from datetime import datetime, timezone
+from pathlib import Path
 
-from src.ai.prompting.enrichment import (
-    artifact_language_suffix,
-    artifact_prompt,
-    item_context,
-    tool_planning_prompt,
-)
-from src.models import (
-    ClassificationResult,
-    ContentAnalysis,
-    ContentItem,
-    Comment,
-    ProcessingResult,
-    SourceType,
-)
-from src.processing import ProfileRegistry
-from src.processing.content import render_comments
+import pytest
+
+from src.ai.prompting import enrichment
+from src.ai.prompting.common import EVIDENCE_RULES, UNTRUSTED_INPUT_RULE
+from src.models import Comment, ContentItem
+from src.processing.profiles import ProfileRegistry
 
 
-PROFILES = ProfileRegistry.load(
-    Path(__file__).resolve().parents[1] / "profiles", "tech-news"
-)
+@pytest.fixture(scope="module")
+def profiles():
+    return ProfileRegistry.load(Path("profiles"), "tech-news")
 
 
-def test_tool_planning_excludes_profile_writing_policy():
-    profile = PROFILES.get("tech-news")
-    blocks = profile.definition.enrichment.blocks
-
-    planning = tool_planning_prompt(blocks)
-    artifact = artifact_prompt(profile)
-
-    assert profile.enrichment_prompt not in planning
-    assert profile.enrichment_prompt in artifact
-    assert all(f"`{configured.id}`" in artifact for configured in blocks)
-    assert "only in its assigned block" in artifact
-    assert all(configured.id in planning for configured in blocks)
-    assert "Block `background` is required" in planning
-    assert "history_search" in planning
-    assert "at most 3 short results" in planning
-    assert "Request at most one history search per item" in planning
-
-
-def test_enrichment_prompts_name_russian_as_the_target_language():
-    assert artifact_language_suffix("ru").endswith(
-        "Write the complete artifact in Russian (language tag `ru`)."
+@pytest.fixture
+def story():
+    return ContentItem(
+        id="board", source_type="hackernews", title="Survey update",
+        url="https://example.org/source", published_at=datetime(2026, 1, 3, tzinfo=timezone.utc),
+        content="Marker\n\n--- Top Comments ---\n\nSurvey ends here.",
+        comments=[Comment(text="Have another look", author="Mira", source_type="hackernews")],
     )
 
 
-def test_enrichment_prompts_name_arabic_as_the_target_language():
-    assert artifact_language_suffix("ar").endswith(
-        "Write the complete artifact in Modern Standard Arabic (language tag `ar`)."
-    )
+def test_separate_tool_scope_from_editorial_instructions(profiles):
+    news = profiles.get("tech-news")
+    plan = enrichment.tool_planning_prompt(news.definition.enrichment.blocks)
+    draft = enrichment.artifact_prompt(news)
+    assert news.enrichment_prompt not in plan
+    assert news.analysis_prompt not in plan
+    assert news.enrichment_prompt in draft
+    assert UNTRUSTED_INPUT_RULE in draft and EVIDENCE_RULES in draft
+    for block in news.definition.enrichment.blocks:
+        assert block.id in plan
+        assert all(tool in plan for tool in block.tools)
+    assert "tool_requests" in plan
+    assert "source_refs" in draft
 
 
-def test_enrichment_context_uses_profile_content_budget():
-    profile = PROFILES.get("tech-blog")
-    item = ContentItem(
-        id="rss:test:blog",
-        source_type=SourceType.RSS,
-        title="Long article",
-        url="https://example.com/blog",
-        published_at=datetime.now(timezone.utc),
-        profile="tech-blog",
-        content="OPENING" + "A" * 25000 + "MIDDLE" + "B" * 25000 + "ENDING",
-        processing=ProcessingResult(
-            classification=ClassificationResult(
-                profile="tech-blog", method="source_override"
-            ),
-            analysis=ContentAnalysis(
-                score=8,
-                reason="Deep article",
-                summary="A long argument",
-            ),
-        ),
-    )
-
-    context = item_context(item, profile, include_content=True)
-
-    assert "[Opening excerpt]" in context
-    assert "[Middle excerpt]" in context
-    assert "[Closing excerpt]" in context
-    assert "OPENING" in context
-    assert "MIDDLE" in context
-    assert "ENDING" in context
+@pytest.mark.parametrize("code, name", [("ru", "Russian"), ("ar", "Arabic")])
+def test_target_is_named_in_addition_to_the_language_tag(code, name):
+    prompt = enrichment.artifact_language_suffix(code)
+    assert name in prompt and code in prompt
 
 
-def test_enrichment_context_renders_typed_comments_in_a_separate_section():
-    item = ContentItem(
-        id="reddit:subreddit:p1",
-        source_type=SourceType.REDDIT,
-        title="A discussion",
-        url="https://example.com/post",
-        published_at=datetime.now(timezone.utc),
-        profile="tech-news",
-        content="Post body that mentions --- Top Comments --- as ordinary text.",
-        comments=[
-            Comment(
-                text="A useful Reddit reply",
-                author="alice",
-                score=10,
-                source_type=SourceType.REDDIT,
-            )
-        ],
-    )
-
-    context = item_context(item, PROFILES.get("tech-news"), include_content=True)
-
-    source_section, comments_section = context.split("\n\n# Community comments\n\n", 1)
-    assert "# Source content\n\n" + item.content in source_section
-    assert "--- Top Comments ---" in source_section
-    assert "A useful Reddit reply" not in source_section
-    assert comments_section == "[alice (10 pts)]: A useful Reddit reply"
+@pytest.mark.parametrize("profile_id", ["tech-blog", "tech-news"])
+def test_profile_selects_sampling_and_character_budget(profiles, story, profile_id):
+    profile = profiles.get(profile_id)
+    limit = profile.definition.content.enrichment_max_chars
+    story.content = "Opening" + "ø" * limit + "Meridian" + "ø" * limit + "Closing"
+    text = enrichment.item_context(story, profile, include_content=True)
+    assert "Opening" in text
+    assert limit - 250 < text.count("ø") < limit
+    for marker in ("Meridian", "Closing"):
+        assert (marker in text) == (profile_id == "tech-blog")
 
 
-def test_enrichment_comment_limit_stays_2000_after_rendering():
-    comment = Comment(
-        text="".join(f"comment-{index:04d} " for index in range(300)),
-        author="alice",
-        source_type=SourceType.REDDIT,
-    )
-    item = ContentItem(
-        id="reddit:subreddit:p2",
-        source_type=SourceType.REDDIT,
-        title="A long discussion",
-        url="https://example.com/post-2",
-        published_at=datetime.now(timezone.utc),
-        profile="tech-news",
-        content="Post body",
-        comments=[comment],
-    )
-    rendered = render_comments(item.comments, item.source_type)
-
-    context = item_context(item, PROFILES.get("tech-news"), include_content=True)
-
-    comments_section = context.split("\n\n# Community comments\n\n", 1)[1]
-    assert comments_section == rendered[:2000]
-    assert len(comments_section) == 2000
+@pytest.mark.parametrize("include", [True, False])
+def test_source_and_discussion_can_be_withheld_together(profiles, story, include):
+    text = enrichment.item_context(story, profiles.get("tech-news"), include_content=include)
+    assert story.title in text
+    if include:
+        body, comments = text.split("# Community comments")
+        assert story.content in body
+        assert "Mira" not in body
+        assert "[Mira]: Have another look" in comments
+    else:
+        assert all(token not in text for token in ("Marker", "Survey ends", "Mira", "Have another"))
 
 
-def test_enrichment_context_omits_body_and_comments_when_content_is_excluded():
-    item = ContentItem(
-        id="reddit:subreddit:p3",
-        source_type=SourceType.REDDIT,
-        title="Not included",
-        url="https://example.com/post-3",
-        published_at=datetime.now(timezone.utc),
-        content="Hidden body",
-        comments=[
-            Comment(
-                text="Hidden comment",
-                author="alice",
-                source_type=SourceType.REDDIT,
-            )
-        ],
-    )
-
-    context = item_context(item, PROFILES.get("tech-news"), include_content=False)
-
-    assert "# Source content\n\nNo source content available." in context
-    assert "# Community comments\n\nNo community comments available." in context
-    assert "Hidden body" not in context
-    assert "Hidden comment" not in context
+def test_discussion_budget_includes_speaker(profiles, story):
+    story.comments[0].text = "※" * 2100
+    text = enrichment.item_context(story, profiles.get("tech-news"), include_content=True)
+    assert "[Mira]: " + "※" * (2000 - len("[Mira]: ")) in text
+    assert text.count("※") + len("[Mira]: ") == 2000

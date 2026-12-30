@@ -5,7 +5,6 @@ import json
 import re
 import subprocess
 import unicodedata
-from urllib.parse import parse_qs, urlsplit
 
 import httpx
 
@@ -108,7 +107,6 @@ def _related_post(item: ContentItem) -> tuple[str, str] | None:
         title = _text(row.get("title") or row.get("desc"))
         if topic not in _normalized(title):
             continue
-        url = _text(row.get("url"))
         if source == SourceType.WEIBO:
             post = str(row.get("id") or "")
             if not re.fullmatch(r"[A-Za-z0-9]+", post):
@@ -119,16 +117,10 @@ def _related_post(item: ContentItem) -> tuple[str, str] | None:
             if _count(post):
                 return post, f"https://weibo.com/detail/{post}"
         elif source == SourceType.DOUYIN:
+            url = _text(row.get("url"))
             video = re.fullmatch(r"https://www\.douyin\.com/video/([0-9]+)", url)
             if video:
                 return video[1], url
-        elif source == SourceType.XIAOHONGSHU:
-            note = urlsplit(url)
-            if (note.scheme == "https" and note.netloc == "www.xiaohongshu.com"
-                    and re.fullmatch(r"/(?:explore|search_result)/[a-fA-F0-9]{24}", note.path)
-                    and parse_qs(note.query).get("xsec_token")):
-                # Only the local adapter receives the temporary signed URL.
-                return url, "https://www.xiaohongshu.com/explore/" + note.path.split("/")[-1]
         elif source == SourceType.BILIBILI:
             bvid = _text(row.get("bvid"))
             if re.fullmatch(r"BV[0-9A-Za-z]+", bvid):
@@ -137,7 +129,7 @@ def _related_post(item: ContentItem) -> tuple[str, str] | None:
 
 
 def _browser_comments(item: ContentItem, limit: int) -> tuple[list, str]:
-    """Resolve a single post, video, note, or answer per chart entry."""
+    """Resolve a single post, video, or answer per chart entry."""
     source = item.source_type
     path = item.url.path or ""
     if source == SourceType.ZHIHU:
@@ -178,7 +170,7 @@ async def collect_trend_comments(
                 raise ValueError("No public comment provider")
             comments = _comments(rows, item.source_type, settings.fetch_comments)
         except Exception as exc:
-            # Exceptions can contain signed search URLs, session data, or adapter output.
+            # Exceptions can contain session data or adapter output.
             message = f"{settings.comment_provider} comment read failed ({type(exc).__name__})"
             result.fail("comments", RuntimeError(message))
             break

@@ -4,7 +4,11 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
 
   const $=q=>document.querySelector(q);
   const title=i=>i.translated||i.title;
-  const name=i=>i.platform==='cctv'?'央视网':brands[i.platform]||i.platform;
+  const name=i=>i.platform==='cctv'?'央视网':brands[i.platform]||'历史收藏';
+  function sourceAction(url,fallback='打开来源'){
+    if(/^https:\/\/www\.toutiao\.com\/trending\//.test(url))return '查看话题';
+    return /^https:\/\/(?:www\.baidu\.com\/s\?|x\.com\/search\?|www\.reddit\.com\/search\/\?|s\.weibo\.com\/weibo\?|search\.bilibili\.com\/|www\.douyin\.com\/search\/|www\.zhihu\.com\/search\?)/.test(url)?'相关搜索':fallback;
+  }
   const time=i=>new Date(i.updatedAt).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false});
   const byId=i=>i.id;
   const btn=(action,label,value='',style='text')=>`<button type="button" class="${style}" data-reader="${action}" data-value="${esc(value)}">${label}</button>`;
@@ -42,7 +46,6 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     zhihu:/^(?:www\.zhihu\.com\/question\/\d+(?:\/answer\/\d+)?|zhuanlan\.zhihu\.com\/p\/\d+)$/,
     bilibili:/^(?:www\.)?bilibili\.com\/video\/BV[a-zA-Z0-9]+$/,
     douyin:/^www\.douyin\.com\/(?:video|note)\/\d+$/,
-    xiaohongshu:/^www\.xiaohongshu\.com\/(?:explore|search_result)\/[a-fA-F0-9]{24}$/,
     cctv:/^[a-zA-Z0-9.-]+\.cctv\.com\/[\w/-]+\.shtml$/
   };
   function articles(site,rows){
@@ -53,8 +56,8 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
       try{link=new URL(row.url);}catch{continue;}
       const path=link.hostname+link.pathname.replace(/\/$/,'');
       if(link.protocol!=='https:'||link.port||link.username||link.password||!paths[site].test(path))continue;
-      // Signed note links and tracking parameters stay in the platform web view.
-      const url='https://'+path.replace('xiaohongshu.com/search_result/','xiaohongshu.com/explore/');
+      // Tracking parameters stay in the platform web view.
+      const url='https://'+path;
       if(result.has(url))continue;
       const timestamp=site==='cctv'?Date.parse((row.published||'').replace(' ','T')+'+08:00')/1000:0;
       result.set(url,{platform:site,remote:true,url,title:row.title.slice(0,500),detail:row.detail,timestamp});
@@ -264,7 +267,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     sheet('事件详情',`<h2>${esc(title(g))}</h2>${g.translated?'<p>'+esc(g.title)+'</p>':''}
       ${detail?'<p>'+esc(detail)+'</p>':''}${controls(id)}
       <h3>进展与来源</h3><div class="timeline">${g.timeline.map(i=>`<div><small>${esc([time(i),name(i),i.historical?'历史记录':healthLabels[i.status]].filter(Boolean).join(' · '))}</small>
-        <p>${esc(title(i))}</p><button class="text" data-link="${esc(i.url)}">${/\/(?:search|weibo)(?:\/|\?|_)/.test(i.url)?'相关搜索':'打开来源'} ${icon('open',15)}</button>
+        <p>${esc(title(i))}</p><button class="text" data-link="${esc(i.url)}">${sourceAction(i.url)} ${icon('open',15)}</button>
         ${!i.historical&&g.items?.length>1?btn('split',i.split?'恢复合并':'拆分此条',i.id):''}</div>`).join('')}</div>`);
   }
   function manage(){
@@ -429,7 +432,7 @@ window.newsReader=({state:s,api,task,mobile,web,esc,brands,badge,icon,draw,navig
     }
     draw();
   }
-  return {init,ingest,search,click,overview,following,me,saved,controls,plan,request,analyzed,preferences,redraw,
+  return {init,ingest,search,click,overview,following,me,saved,controls,plan,request,analyzed,preferences,redraw,sourceAction,
     mark:item=>lib.markRead(lib.meta(item).id),blocked:item=>!!lib?.meta(item).blocked,
     issueTools:()=>`<div class="readerTools">${btn('preview','预览推送')}<span class="spacer"></span>${s.digest.id?btn('remove','删除此份'):''}</div>`};
 };

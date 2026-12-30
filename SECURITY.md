@@ -1,20 +1,15 @@
-# Security Policy
+# 安全问题报告
 
-## Reporting a Vulnerability
+如果 NewsRadar 将私有订阅地址写入公开日报、在日志中输出凭证，或未经授权读取文件、发送消息，请先私下通知维护者。
 
-If you discover a security vulnerability in NewsRadar, please do **not** open a public issue.
-Use the repository's private vulnerability reporting channel when available, or contact a maintainer privately.
+## 提交报告
 
-Please include:
-- A clear description of the issue
-- Steps to reproduce the problem
-- The affected version, commit, or environment
-- Any proof-of-concept, screenshots, or logs that may help
+在 [NewsRadar 安全页面](https://github.com/Batch-Li/NewsRadar/security)查看是否有 **Report a vulnerability** 入口。若入口不可用，可通过[维护者](https://github.com/Batch-Li)公开列出的私密联系方式联系。若没有可用的私密渠道，公开提问时仅请求建立联系，保留问题细节供私下沟通。
 
-## Supported Versions
+请说明受影响的版本、操作系统、运行入口、必要设置、复现步骤和实际影响。只在自己有权操作的环境中验证。用虚构的账号和占位值制作最小样本，检查截图、日志、请求头及链接中的路径和查询参数，避免附带任何真实凭证或他人数据。
 
-Security updates are provided for the latest maintained version of NewsRadar.
+## 已发生泄露时
 
-## Disclosure Policy
+先暂停受影响的推送或自动任务。在服务商处撤销并更换已暴露的密钥、会话或机器人地址，再检查已有的构建产物、日报和访问记录，确认可能受到影响的范围。请私下提供脱敏后的时间线，和维护者协商修复验证及公开时间。
 
-Please avoid public disclosure until the maintainers have had a reasonable opportunity to investigate and release a fix.
+一般采集失败或显示问题可按[贡献指南](CONTRIBUTING.md)提交。

@@ -1,401 +1,294 @@
-from __future__ import annotations
+"""Fetch outcomes from individual HTTP responses through to the command summary."""
 
 import asyncio
 from datetime import datetime, timezone
 from io import StringIO
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
 from rich.console import Console
 
 from src.cli.icons import get_icons
-from src.models import (
-    SOURCE_REGISTRY, Config, ContentItem, SourceType,
-    BlueskyConfig, BlueskyUserConfig, GitHubSourceConfig, HackerNewsConfig,
-    MastodonAccountConfig, MastodonConfig, RSSSourceConfig, RedditConfig,
-    RedditSubredditConfig, TelegramConfig, TelegramChannelConfig, GDELTConfig,
-    GoogleNewsConfig,
-)
+from src.models import SOURCE_REGISTRY, Config, ContentItem, SourceType
 from src.orchestrator import NewsRadarOrchestrator
 from src.scrapers.base import FetchResult
 from src.scrapers.collector import FetchReport, SourceCollector, SourceFetchOutcome
-from src.scrapers.bluesky import BlueskyScraper
-from src.scrapers.china_trends import CHART_NAMES, ChinaTrendsScraper
-from src.scrapers.github import GitHubScraper
-from src.scrapers.mastodon import MastodonScraper
-from src.scrapers.hackernews import HackerNewsScraper
-from src.scrapers.rss import RSSScraper
-from src.scrapers.reddit import RedditScraper
-from src.scrapers.telegram import TelegramScraper
-from src.scrapers.gdelt import GDELTScraper
-from src.scrapers.google_news import GoogleNewsScraper
 from src.scrapers.openbb import OpenBBScraper
-from src.scrapers.twitter import TwitterScraper
-from src.scrapers.twitter_playwright import TwitterPlaywrightScraper
-from src.services.publisher import DigestPublisher
-from src.storage.manager import StorageManager
 
 
-SINCE = datetime(2026, 1, 1, tzinfo=timezone.utc)
+START = datetime(2025, 5, 1, tzinfo=timezone.utc)
+EMPTY_RSS = '<rss version="2.0"><channel><title>Bulletin</title></channel></rss>'
+TARGETS = {
+    "github": [{"type": "user_events", "username": "kai"}],
+    "hackernews": {"enabled": True},
+    "rss": [{"name": "Local", "url": "https://press.example/local"}],
+    "reddit": {"subreddits": [{"subreddit": "trains"}]},
+    "telegram": {"channels": [{"channel": "trains"}]},
+    "bluesky": {"enabled": True, "users": [{"handle": "rail.example"}]},
+    "mastodon": {"enabled": True, "hashtags": [{"tag": "trains"}]},
+    "gdelt": {"enabled": True, "query": "local rail"},
+    "google_news": {"enabled": True, "query": "local rail"},
+}
 
 
-def make_item(item_id: str) -> ContentItem:
-    return ContentItem(
-        id=item_id,
-        source_type=SourceType.RSS,
-        title=item_id,
-        url=f"https://example.com/{item_id}",
-        content="content",
-        author="tester",
-        published_at=SINCE,
+def settings(**sources):
+    return Config(
+        ai={"provider": "openai", "model": "offline", "api_key_env": "UNUSED_TEST_KEY"},
+        sources={"hackernews": {"enabled": False}, **sources},
     )
 
 
-def make_config(**sources) -> Config:
-    return Config.model_validate({
-        "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-        "sources": {
-            "hackernews": {"enabled": False},
-            "reddit": {"enabled": False},
-            "telegram": {"enabled": False},
-            **sources,
-        },
-    })
-
-
-def make_collector(**sources) -> SourceCollector:
-    return SourceCollector(make_config(**sources), Console(file=StringIO()), get_icons())
+def article(key):
+    return ContentItem(
+        source_type=SourceType.RSS, id=key, url="https://press.example/train",
+        title="New rail line", published_at=START,
+    )
 
 
 @pytest.fixture
-def orchestrator(tmp_path) -> NewsRadarOrchestrator:
-    pipeline = NewsRadarOrchestrator(
-        make_config(), StorageManager(str(tmp_path)), console=Console(file=StringIO())
-    )
-    pipeline.publisher = Mock(spec=DigestPublisher)
-    pipeline.publisher.publish.return_value = []
-    return pipeline
+def console():
+    return Console(file=StringIO(), color_system=None, width=180)
 
 
-@pytest.mark.parametrize("mode,twitter", [("apify", TwitterScraper), ("playwright", TwitterPlaywrightScraper)])
-def test_collector_wires_registered_sources(monkeypatch, mode, twitter) -> None:
-    monkeypatch.setattr(OpenBBScraper, "_try_import_obb", staticmethod(lambda: None))
-    collector = make_collector(
-        github=[{"type": "user_events", "username": "test"}],
-        hackernews={"enabled": True},
-        rss=[{"name": "feed", "url": "https://example.com/feed"}],
-        reddit={"subreddits": [{"subreddit": "python"}]},
-        telegram={"channels": [{"channel": "updates"}]},
-        twitter={"mode": mode, "users": ["example"]},
-        bluesky={"enabled": True, "users": [{"handle": "bsky.app"}]},
-        mastodon={"enabled": True, "accounts": [{"acct": "alice"}]},
-        openbb={"watchlists": [{"name": "tech", "symbols": ["NVDA"]}]},
-        gdelt={"enabled": True},
-        google_news={"enabled": True},
-        **{source.value: {"enabled": True} for source in CHART_NAMES},
-    )
-
-    scrapers = dict(collector._scrapers(Mock(spec=httpx.AsyncClient)))
-
-    assert len(scrapers) == len(SOURCE_REGISTRY)
-    assert list(scrapers)[:len(CHART_NAMES)] == list(CHART_NAMES.values())
-    assert [type(scraper) for scraper in scrapers.values()] == [
-        *[ChinaTrendsScraper for _ in CHART_NAMES],
-        GitHubScraper, HackerNewsScraper, RSSScraper, RedditScraper, TelegramScraper,
-        twitter, BlueskyScraper, MastodonScraper, OpenBBScraper, GDELTScraper,
-        GoogleNewsScraper,
-    ]
-    assert scrapers["RSS Feeds"]._extractors.get("trafilatura") is not None
+def collect(console, **sources):
+    return SourceCollector(settings(**sources), console, get_icons("ascii"))
 
 
-def test_unconfigured_sources_do_not_mask_failure_of_only_active_source(monkeypatch) -> None:
-    config = Config.model_validate({
-        "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-        "sources": {
-            "github": [{"type": "user_events", "username": "alice", "enabled": False}],
-            "rss": [{"name": "off", "url": "https://example.com/feed", "enabled": False}],
-        },
-    })
-    # Defaults enable Hacker News, plus Reddit and Telegram without any targets.
-    collector = SourceCollector(config, Console(file=StringIO()), get_icons())
-    monkeypatch.setattr(HackerNewsScraper, "fetch", AsyncMock(side_effect=ValueError("unavailable")))
+def fetch_http(console, respond, **sources):
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            collector = collect(console, **sources)
+            (name, scraper), = list(collector._scrapers(client))
+            return await collector.fetch_source(name, scraper, START)
 
-    report = asyncio.run(collector.fetch(SINCE))
-
-    assert report.status == "failure"
-    assert [outcome.source_name for outcome in report.outcomes] == ["Hacker News"]
+    return asyncio.run(run())
 
 
-def test_no_active_targets_is_not_an_empty_success() -> None:
-    collector = make_collector(
-        reddit={"subreddits": [{"subreddit": "python", "enabled": False}]},
-        telegram={"channels": [{"channel": "news", "enabled": False}]},
-        twitter={"users": ["  "], "keywords": []},
-        mastodon={"enabled": True, "accounts": [{"acct": "alice", "enabled": False}]},
-        openbb={"watchlists": [{"name": "empty", "symbols": []}]},
-        gdelt={"enabled": True, "query": " "},
-        google_news={"enabled": True, "query": ""},
-    )
-
-    assert not list(collector._scrapers(Mock(spec=httpx.AsyncClient)))
-
-
-def test_concurrent_fetch_shares_client_and_preserves_registry_order(monkeypatch) -> None:
-    collector = make_collector(
-        github=[{"type": "user_events", "username": "test"}], hackernews={"enabled": True}
-    )
-    hn_done = asyncio.Event()
-    clients = []
-
-    async def github(self, since):
-        clients.append(self.client)
-        await hn_done.wait()
-        return FetchResult(items=[make_item("github")])
-
-    async def hackernews(self, since):
-        clients.append(self.client)
-        hn_done.set()
-        return FetchResult(items=[make_item("hn")])
-
-    monkeypatch.setattr(GitHubScraper, "fetch", github)
-    monkeypatch.setattr(HackerNewsScraper, "fetch", hackernews)
-    report = asyncio.run(asyncio.wait_for(collector.fetch(SINCE), timeout=2))
-
-    assert [item.id for item in report.items] == ["github", "hn"]
-    assert [outcome.source_name for outcome in report.outcomes] == ["GitHub", "Hacker News"]
-    assert clients[0] is clients[1]
-    assert clients[0].is_closed
-
-
-def test_fetch_all_sources_still_returns_items(orchestrator, monkeypatch) -> None:
-    items = [make_item("story")]
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "success", items)])
-    fetch = AsyncMock(return_value=report)
-    monkeypatch.setattr(orchestrator.collector, "fetch", fetch)
-
-    assert asyncio.run(orchestrator.fetch_all_sources(SINCE)) == items
-    fetch.assert_awaited_once_with(SINCE)
-
-
-def test_all_success_empty_has_normal_success_report(monkeypatch) -> None:
-    collector = make_collector(github=[{"type": "user_events", "username": "test"}])
-    monkeypatch.setattr(GitHubScraper, "fetch", AsyncMock(return_value=FetchResult(successful=1)))
-
-    report = asyncio.run(collector.fetch(SINCE))
-
-    assert report.items == []
-    assert report.status == "success"
-    assert not report.all_failed
-    assert report.to_dict()["empty"] == 1
-
-
-def test_enabled_ossinsight_is_skipped_with_warning() -> None:
-    collector = make_collector(ossinsight={"enabled": True})
-
-    report = asyncio.run(collector.fetch(SINCE))
-
-    assert report.status == "not_attempted"
-    assert report.items == []
-    assert "OSS Insight API was shut down" in collector.console.file.getvalue()
-
-
-def test_partial_failure_keeps_items_and_source_names(monkeypatch) -> None:
-    collector = make_collector(
-        github=[{"type": "user_events", "username": "test"}], hackernews={"enabled": True}
-    )
-    kept = make_item("kept")
-    monkeypatch.setattr(GitHubScraper, "fetch", AsyncMock(return_value=FetchResult(items=[kept])))
-    monkeypatch.setattr(HackerNewsScraper, "fetch", AsyncMock(side_effect=ValueError("unavailable")))
-
-    report = asyncio.run(collector.fetch(SINCE))
-
-    assert report.items == [kept]
-    assert [outcome.source_name for outcome in report.outcomes] == ["GitHub", "Hacker News"]
-    assert report.status == "partial_failure"
-    assert report.failed_count == 1
-    source_reports = report.to_dict()["sources"]
-    assert isinstance(source_reports, list)
-    assert source_reports[1]["error"] == "ValueError: unavailable"
-
-
-def test_brackets_in_source_names_and_errors_are_printed_as_text(orchestrator, monkeypatch) -> None:
-    collector = make_collector(
-        github=[{"type": "user_events", "username": "test"}], hackernews={"enabled": True}
-    )
-    items = [make_item("a"), make_item("b")]
-    items[0].metadata["feed_name"] = "[/a] Blog"
-    items[1].metadata["feed_name"] = "[ml] Blog"
-    fetched = FetchResult(items=items, failures={"[/feed]": "bad [/xml]"})
-    monkeypatch.setattr(GitHubScraper, "fetch", AsyncMock(return_value=fetched))
-    monkeypatch.setattr(HackerNewsScraper, "fetch", AsyncMock(side_effect=ValueError("no [/story]")))
-
-    report = asyncio.run(collector.fetch(SINCE))
-    orchestrator._print_selection(items)
-
-    assert report.items == items
-    output = collector.console.file.getvalue()
-    for text in ("GitHub/[/feed]: bad [/xml]", "ValueError: no [/story]", "[/a] Blog: 1", "[ml] Blog: 1"):
-        assert text in output
-    selection = orchestrator.console.file.getvalue()
-    assert "/[/a] Blog: 1" in selection
-    assert "/[ml] Blog: 1" in selection
-
-
-def test_native_run_raises_when_every_attempted_source_failed(orchestrator, monkeypatch) -> None:
-    report = FetchReport(
-        [
-            SourceFetchOutcome("GitHub", "failure", error="RuntimeError: down"),
-            SourceFetchOutcome("RSS Feeds", "failure", error="TimeoutError: slow"),
-        ]
-    )
-
-    monkeypatch.setattr(orchestrator.collector, "fetch", AsyncMock(return_value=report))
-
-    with pytest.raises(RuntimeError, match="All 2 attempted sources failed.*GitHub.*RSS Feeds") as exc:
-        asyncio.run(orchestrator.run())
-
-    output = orchestrator.console.file.getvalue()
-    assert "NewsRadar failed" in output
-    assert "NewsRadar completed" not in output
-    orchestrator.publisher.notify_failure.assert_awaited_once_with(exc.value)
-    orchestrator.publisher.publish.assert_not_awaited()
-
-
-def test_native_run_treats_all_success_empty_as_no_content(orchestrator, monkeypatch) -> None:
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "empty")])
-    monkeypatch.setattr(orchestrator.collector, "fetch", AsyncMock(return_value=report))
-
-    asyncio.run(orchestrator.run())
-
-    output = orchestrator.console.file.getvalue()
-    assert "NewsRadar completed successfully" in output
-    assert "No new content found" in output
-    assert "Analysis" not in output
-    orchestrator.publisher.notify_failure.assert_not_awaited()
-    orchestrator.publisher.publish.assert_not_awaited()
-
-
-def test_empty_run_with_source_errors_still_reports_warnings(orchestrator, monkeypatch) -> None:
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "partial_failure", failures={"bad": "timeout"})])
-    monkeypatch.setattr(orchestrator.collector, "fetch", AsyncMock(return_value=report))
-
-    asyncio.run(orchestrator.run())
-
-    output = orchestrator.console.file.getvalue()
-    assert "NewsRadar completed with warnings" in output
-    assert "errors: RSS Feeds" in output
-    assert "No new content found" not in output
-    orchestrator.publisher.publish.assert_not_awaited()
-
-
-def test_native_run_reports_source_count_before_deduplication(orchestrator, monkeypatch) -> None:
-    story = make_item("story")
-    duplicate = story.model_copy(update={"id": "duplicate", "source_type": SourceType.HACKERNEWS})
-    report = FetchReport([
-        SourceFetchOutcome("RSS Feeds", "success", [story]),
-        SourceFetchOutcome("Hacker News", "success", [duplicate]),
-    ])
-    monkeypatch.setattr(orchestrator.collector, "fetch", AsyncMock(return_value=report))
-    analyze = AsyncMock(return_value=[])
-    monkeypatch.setattr(orchestrator, "analyze_items", analyze)
-
-    asyncio.run(orchestrator.run())
-
-    assert "2 fetched, 1 after merging" in orchestrator.console.file.getvalue()
-    assert len(analyze.await_args.args[0]) == 1
-    assert orchestrator.publisher.publish.await_args.kwargs["total_fetched"] == 2
-
-
-@pytest.mark.parametrize("scraper_type,config,empty_payload", [
-    (HackerNewsScraper, HackerNewsConfig(), []),
-    (GitHubScraper, [GitHubSourceConfig(type="user_events", username="test")], []),
-    (RSSScraper, [RSSSourceConfig(name="feed", url="https://example.com/feed")], "<rss version='2.0'><channel/></rss>"),
-    (RedditScraper, RedditConfig(subreddits=[RedditSubredditConfig(subreddit="test")]), {"data": {"children": []}}),
-    (TelegramScraper, TelegramConfig(channels=[TelegramChannelConfig(channel="test")]), "<html></html>"),
-    (BlueskyScraper, BlueskyConfig(enabled=True, users=[BlueskyUserConfig(handle="bsky.app")]), {"feed": []}),
-    (MastodonScraper, MastodonConfig(enabled=True, accounts=[MastodonAccountConfig(acct="alice")]), []),
-    (GDELTScraper, GDELTConfig(enabled=True), {"articles": []}),
-    (GoogleNewsScraper, GoogleNewsConfig(enabled=True), "<rss version='2.0'><channel/></rss>"),
+@pytest.mark.parametrize(("mode", "twitter"), [
+    ("apify", "TwitterScraper"), ("playwright", "TwitterPlaywrightScraper"),
 ])
-@pytest.mark.parametrize("status_code", [200, 503])
-def test_real_scrapers_distinguish_empty_responses_from_http_failure(scraper_type, config, empty_payload, status_code):
-    def handle(request):
-        if request.url.path.endswith("/accounts/lookup"):
-            if status_code != 200:
-                return httpx.Response(status_code, json={"error": "unavailable"})
-            return httpx.Response(200, json={"id": "1", "username": "alice", "acct": "alice"})
-        if isinstance(empty_payload, str):
-            return httpx.Response(status_code, text=empty_payload)
-        return httpx.Response(status_code, json=empty_payload)
+def test_registry_creates_one_scraper_for_each_configured_family(console, mode, twitter):
+    charts = ["weibo", "zhihu", "bilibili", "douyin", "baidu", "toutiao"]
+    sources = {
+        **TARGETS,
+        **{key: {"enabled": True} for key in charts},
+        "twitter": {"mode": mode, "users": ["rail"]},
+        "openbb": {"watchlists": [{"name": "Transport", "symbols": ["RAIL"]}]},
+    }
+    assert set(sources) == set(SOURCE_REGISTRY)
+    with patch.object(OpenBBScraper, "_try_import_obb", return_value=Mock()):
+        registered = list(collect(console, **sources)._scrapers(Mock(spec=httpx.AsyncClient)))
+    assert len({label for label, _ in registered}) == len(sources)
+    assert [type(scraper).__name__ for _, scraper in registered] == [
+        *(["ChinaTrendsScraper"] * len(charts)),
+        "GitHubScraper", "HackerNewsScraper", "RSSScraper", "RedditScraper", "TelegramScraper",
+        twitter, "BlueskyScraper", "MastodonScraper", "OpenBBScraper", "GDELTScraper",
+        "GoogleNewsScraper",
+    ]
 
-    async def fetch():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            return await make_collector().fetch_source(
-                scraper_type.__name__, scraper_type(config, client), SINCE
-            )
 
-    outcome = asyncio.run(fetch())
-    report = FetchReport([outcome])
-    assert outcome.items == []
-    if status_code == 503:
-        assert outcome.status == "failure"
-        assert outcome.failures
-        assert report.status == "failure"
-        assert report.all_failed
+def test_sole_enabled_target_can_fail_without_inactive_sources_in_the_totals(console):
+    collector = collect(
+        console,
+        rss=TARGETS["rss"],
+        github=[{"type": "trending", "enabled": False}],
+        bluesky={"enabled": True, "users": []},
+        openbb={"enabled": True, "watchlists": []},
+    )
+    with patch.object(httpx.AsyncClient, "send", side_effect=httpx.ConnectError("offline")):
+        report = asyncio.run(collector.fetch(START))
+    assert report.all_failed and report.status == "failure"
+    assert report.to_dict()["attempted"] == report.failed_count == 1
+    assert report.sources_with_errors == ["RSS Feeds"]
+    assert "offline" in report.failure_message()
+
+
+@pytest.mark.parametrize("obsolete", [False, True])
+def test_no_active_targets_is_distinct_from_no_matches(console, obsolete):
+    collector = collect(console, ossinsight={"enabled": obsolete})
+    report = asyncio.run(collector.fetch(START))
+    assert report.status == "not_attempted" and not report.all_failed
+    assert not report.outcomes and report.to_dict()["attempted"] == 0
+    assert ("sources.ossinsight" in console.file.getvalue()) is obsolete
+
+
+def test_requests_overlap_on_one_client_but_report_uses_registration_order(console, monkeypatch):
+    collector = collect(console, rss=TARGETS["rss"], hackernews=TARGETS["hackernews"])
+    clients = []
+    completed = []
+
+    async def run():
+        ready = asyncio.Event()
+
+        async def respond(client, request, **kwargs):
+            clients.append(client)
+            if request.url.host == "hacker-news.firebaseio.com":
+                await ready.wait()
+                completed.append("HN")
+                return httpx.Response(200, request=request, json=[])
+            ready.set()
+            completed.append("RSS")
+            return httpx.Response(200, request=request, text=EMPTY_RSS)
+
+        monkeypatch.setattr(httpx.AsyncClient, "send", respond)
+        return await asyncio.wait_for(collector.fetch(START), timeout=3)
+
+    report = asyncio.run(run())
+    assert completed == ["RSS", "HN"]
+    assert clients[0] is clients[1] and clients[0].is_closed
+    assert [entry.source_name for entry in report.outcomes] == ["Hacker News", "RSS Feeds"]
+    assert report.status == "success"
+
+
+def test_successful_empty_fetches_have_separate_counters(console):
+    collector = collect(console)
+    empty = Mock(fetch=AsyncMock(return_value=FetchResult(successful=1)))
+    with patch.object(collector, "_scrapers", return_value=[("A", empty), ("B", empty)]):
+        report = asyncio.run(collector.fetch(START))
+    summary = report.to_dict()
+    assert report.status == "success" and not report.all_failed
+    assert summary["attempted"] == summary["successful"] == summary["empty"] == 2
+    assert summary["failed"] == summary["item_count"] == 0
+    assert not report.sources_with_errors
+
+
+def test_partial_results_report_both_provider_and_endpoint_errors(console):
+    collector = collect(console)
+    item = article("one")
+    partial = FetchResult(items=[item], successful=1, failures={"timings": "503"})
+    sources = [
+        ("East", Mock(fetch=AsyncMock(return_value=partial))),
+        ("West", Mock(fetch=AsyncMock(side_effect=RuntimeError("busy")))),
+    ]
+    with patch.object(collector, "_scrapers", return_value=sources):
+        report = asyncio.run(collector.fetch(START))
+    assert report.items == [item] and report.total_fetched == 1
+    assert report.status == "partial_failure" and not report.all_failed
+    assert report.sources_with_errors == ["East", "West"]
+    data = report.to_dict()
+    assert data["partial_failure"] == 1
+    assert data["sources"][0]["failures"] == {"timings": "503"}
+    assert "busy" in data["sources"][1]["error"]
+
+
+def test_console_does_not_interpret_provider_text_as_markup(console):
+    source = Mock(fetch=AsyncMock(side_effect=RuntimeError("missing [bold]value[/bold]")))
+    result = asyncio.run(collect(console).fetch_source("[red]station[/red]", source, START))
+    output = console.file.getvalue()
+    assert result.status == "failure"
+    assert "[red]station[/red]" in output and "[bold]value[/bold]" in output
+
+
+def test_legacy_fetch_interface_returns_unmerged_items(console):
+    items = [article("first"), article("second")]
+    report = FetchReport([SourceFetchOutcome("Local", "success", items=items)])
+    runner = NewsRadarOrchestrator(settings(), Mock(), console)
+    with patch.object(SourceCollector, "fetch", return_value=report) as request:
+        assert asyncio.run(runner.fetch_all_sources(START)) == items
+    request.assert_awaited_once_with(START)
+
+
+@pytest.mark.parametrize(("outcomes", "summary"), [
+    ([], "No active sources"),
+    ([SourceFetchOutcome("A", "empty")], "No new content found"),
+    ([SourceFetchOutcome("A", "empty"), SourceFetchOutcome("B", "failure", error="busy")],
+     "errors: B"),
+])
+def test_empty_run_distinguishes_configuration_success_and_source_warnings(console, outcomes, summary):
+    runner = NewsRadarOrchestrator(settings(), Mock(), console)
+    with patch.object(SourceCollector, "fetch", return_value=FetchReport(outcomes)), \
+            patch.object(runner, "analyze_items") as analyze:
+        asyncio.run(runner.run(force_hours=1))
+    analyze.assert_not_awaited()
+    text = console.file.getvalue()
+    assert summary in text
+    assert ("completed with warnings" in text) is (len(outcomes) != 1)
+
+
+def test_native_run_propagates_complete_failure_with_source_context(console):
+    errors = [SourceFetchOutcome(name, "failure", error="offline") for name in ("North", "West")]
+    runner = NewsRadarOrchestrator(settings(), Mock(), console)
+    with patch.object(SourceCollector, "fetch", return_value=FetchReport(errors)), \
+            pytest.raises(RuntimeError) as exc:
+        asyncio.run(runner.run(force_hours=1))
+    assert all(part in str(exc.value) for part in ("North", "West", "offline"))
+    assert "NewsRadar failed" in console.file.getvalue()
+
+
+def test_collection_summary_preserves_the_count_before_merging(console):
+    outcomes = [SourceFetchOutcome(k, "success", items=[article(k)]) for k in ("North", "West")]
+    runner = NewsRadarOrchestrator(settings(), Mock(), console)
+    with patch.object(SourceCollector, "fetch", return_value=FetchReport(outcomes)), \
+            patch.object(runner, "analyze_items", return_value=[]) as analyze:
+        asyncio.run(runner.run(force_hours=1))
+    assert len(analyze.await_args.args[0]) == 1
+    assert "2 fetched, 1 after merging" in console.file.getvalue()
+
+
+@pytest.mark.parametrize(("family", "empty"), [
+    ("github", []),
+    ("hackernews", []),
+    ("rss", EMPTY_RSS),
+    ("reddit", {"data": {"children": []}}),
+    ("telegram", "<html><body></body></html>"),
+    ("bluesky", {"feed": []}),
+    ("mastodon", []),
+    ("gdelt", {"articles": []}),
+    ("google_news", EMPTY_RSS),
+])
+@pytest.mark.parametrize("code", [200, 503])
+def test_http_status_distinguishes_empty_feed_from_outage(console, family, empty, code):
+    requests = []
+
+    def endpoint(request):
+        requests.append(request.url.host)
+        body = {"text": empty} if isinstance(empty, str) else {"json": empty}
+        return httpx.Response(code, **body)
+
+    outcome = fetch_http(console, endpoint, **{family: TARGETS[family]})
+    assert requests and outcome.items == []
+    if code == 200:
+        assert outcome.status == "empty" and not outcome.error and not outcome.failures
     else:
-        assert outcome.status == "empty"
-        assert not outcome.failures
-        assert report.status == "success"
-        assert not report.all_failed
+        assert outcome.status == "failure" and outcome.failures
+        assert "503" in outcome.error
 
 
-@pytest.mark.parametrize("has_items", [False, True])
-def test_rss_partial_failure_keeps_successful_feed_and_diagnostics(has_items):
-    entry = """
-    <item><title>Story</title><link>https://example.com/story</link>
-    <pubDate>Thu, 01 Jan 2026 12:00:00 GMT</pubDate></item>
-    """ if has_items else ""
+@pytest.mark.parametrize("failed_first", [True, False])
+def test_feed_failure_preserves_unrelated_stories_regardless_of_order(console, failed_first):
+    feeds = TARGETS["rss"] + [{"name": "National", "url": "https://press.example/national"}]
+    if failed_first:
+        feeds.reverse()
 
-    def handle(request):
-        if request.url.path == "/bad":
-            return httpx.Response(503)
-        return httpx.Response(200, text=f"<rss version='2.0'><channel>{entry}</channel></rss>")
+    def respond(request):
+        if request.url.path == "/national":
+            return httpx.Response(502)
+        return httpx.Response(200, text="""
+          <rss version="2.0"><channel><item>
+            <title>Rail service</title><link>https://press.example/service</link>
+            <pubDate>Thu, 01 May 2025 11:30:00 GMT</pubDate>
+          </item></channel></rss>""")
 
-    async def fetch():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            scraper = RSSScraper([
-                RSSSourceConfig(name="bad", url="https://example.com/bad"),
-                RSSSourceConfig(name="good", url="https://example.com/good"),
-            ], client)
-            return await make_collector().fetch_source("RSS", scraper, SINCE)
-
-    outcome = asyncio.run(fetch())
-    report = FetchReport([outcome])
-    assert outcome.status == "partial_failure"
-    assert len(outcome.items) == int(has_items)
-    assert set(outcome.failures) == {"bad"}
-    assert report.status == "partial_failure"
-    assert not report.all_failed
-    assert report.to_dict()["partial_failure"] == 1
+    result = fetch_http(console, respond, rss=feeds)
+    assert result.status == "partial_failure"
+    assert [item.title for item in result.items] == ["Rail service"]
+    assert "502" in result.failures["National"]
+    assert "National" in result.error
 
 
-def test_hackernews_reports_failed_story_requests_without_dropping_other_stories():
-    def handle(request):
+def test_hacker_news_isolates_an_individual_story_http_error(console):
+    def respond(request):
         if request.url.path.endswith("topstories.json"):
-            return httpx.Response(200, json=[1, 2])
-        if request.url.path.endswith("1.json"):
-            return httpx.Response(503)
+            return httpx.Response(200, json=[51, 52])
+        if request.url.path.endswith("51.json"):
+            return httpx.Response(502)
         return httpx.Response(200, json={
-            "id": 2, "title": "Story", "score": 200, "time": SINCE.timestamp(),
-            "url": "https://example.com/story",
+            "type": "story", "id": 52, "title": "Cargo", "by": "lee",
+            "score": 143, "time": int(START.timestamp()) + 120,
         })
 
-    async def fetch():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
-            return await HackerNewsScraper(HackerNewsConfig(), client).fetch(SINCE)
-
-    result = asyncio.run(fetch())
-    assert result.status == "partial_failure"
-    assert [item.id for item in result.items] == ["hackernews:story:2"]
-    assert set(result.failures) == {"story:1"}
+    outcome = fetch_http(console, respond, hackernews=TARGETS["hackernews"])
+    assert outcome.status == "partial_failure"
+    assert "502" in outcome.failures["story:51"]
+    assert [item.id for item in outcome.items] == ["hackernews:story:52"]

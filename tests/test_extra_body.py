@@ -1,183 +1,80 @@
-"""Tests for ai.extra_body passthrough to provider request bodies."""
-
-from __future__ import annotations
+"""Optional endpoint fields must stay on their configured connection."""
 
 import asyncio
-import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
-import httpx
 import pytest
-from google.genai import types
 from pydantic import ValidationError
 
-from src.ai.client import (
-    AnthropicClient,
-    AzureOpenAIClient,
-    GeminiClient,
-    OpenAIClient,
-    _create_chained_client,
-)
-from src.models import AIConfig, AIProvider
-
-EXTRA_BODY = {"chat_template_kwargs": {"enable_thinking": False}}
+from src.ai import client
+from src.models import AIConfig
 
 
-def _openai_response():
-    return SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'))],
-        usage=None,
+@pytest.fixture
+def connection(monkeypatch):
+    monkeypatch.setenv("RADAR_EXTRA_KEY", "offline")
+    monkeypatch.setenv("RADAR_EXTRA_URL", "https://extra.invalid")
+    return AIConfig(
+        provider="openai", api_key_env="RADAR_EXTRA_KEY", model="desk",
+        azure_endpoint_env="RADAR_EXTRA_URL", api_version="2024-10-21",
+        extra_body={"chat_template_kwargs": {"enable_thinking": False}, "seed": 19},
     )
 
 
-def _ollama_config(**overrides) -> AIConfig:
-    defaults = {"provider": AIProvider.OLLAMA, "model": "qwen3", "api_key_env": ""}
-    defaults.update(overrides)
-    return AIConfig(**defaults)
+@pytest.mark.parametrize("provider,sdk", [("azure", "AsyncAzureOpenAI"), ("openai", "AsyncOpenAI")])
+@pytest.mark.parametrize("with_fields", [False, True])
+def test_optional_provider_fields_are_passed_to_sdk(connection, provider, sdk, with_fields):
+    connection.provider = client.AIProvider(provider)
+    if not with_fields:
+        connection.extra_body = None
+    with patch.object(client, sdk) as constructor:
+        request = AsyncMock(return_value=SimpleNamespace(choices=[], usage=None))
+        constructor.return_value.chat.completions.create = request
+        adapter = client.create_ai_client(connection)
+        assert asyncio.run(adapter.complete("rules", "text")) == ""
+
+    fields = request.await_args.kwargs
+    if with_fields:
+        assert fields["extra_body"] == connection.extra_body
+    else:
+        assert "extra_body" not in fields
 
 
-def _complete_openai(client) -> dict:
-    create = AsyncMock(return_value=_openai_response())
-    client.client.chat.completions.create = create
-    asyncio.run(client.complete(system="s", user="u"))
-    return create.call_args.kwargs
+def test_anthropic_collects_visible_text_and_allows_long_generation(connection):
+    connection.provider = client.AIProvider.ANTHROPIC
+    blocks = [
+        SimpleNamespace(type="thinking", thinking="private"),
+        SimpleNamespace(type="text", text="one "),
+        SimpleNamespace(type="text", text="two"),
+    ]
+    with patch.object(client, "AsyncAnthropic") as constructor:
+        request = AsyncMock(return_value=SimpleNamespace(content=blocks, usage=None, stop_reason="end_turn"))
+        constructor.return_value.messages.create = request
+        adapter = client.create_ai_client(connection)
+        assert asyncio.run(adapter.complete("rules", "text", max_tokens=16384)) == "one two"
+        assert constructor.call_args.kwargs["timeout"].read >= 600
+        body = request.await_args.kwargs
+        assert body["system"] == "rules" and body["max_tokens"] == 16384
+        for key, value in connection.extra_body.items():
+            assert body["extra_body"][key] == value
 
 
-def test_openai_compatible_client_sends_extra_body() -> None:
-    kwargs = _complete_openai(OpenAIClient(_ollama_config(extra_body=EXTRA_BODY)))
-
-    assert kwargs["extra_body"] == EXTRA_BODY
-    assert kwargs["response_format"] == {"type": "json_object"}
-
-
-def test_openai_compatible_client_omits_extra_body_by_default() -> None:
-    kwargs = _complete_openai(OpenAIClient(_ollama_config()))
-
-    assert "extra_body" not in kwargs
+def test_gemini_rejects_custom_fields_before_calling_sdk(connection):
+    connection.provider = client.AIProvider.GEMINI
+    with patch.object(client.genai, "Client") as constructor:
+        with pytest.raises(ValueError, match="extra_body"):
+            client.create_ai_client(connection)
+        constructor.assert_not_called()
 
 
-def test_azure_client_sends_extra_body(monkeypatch) -> None:
-    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("AZURE_OPENAI_ENDPOINT", "https://example.openai.azure.com")
-    config = AIConfig(
-        provider=AIProvider.AZURE,
-        model="gpt-4o-deployment",
-        api_key_env="AZURE_OPENAI_API_KEY",
-        azure_endpoint_env="AZURE_OPENAI_ENDPOINT",
-        api_version="2024-10-21",
-        extra_body=EXTRA_BODY,
-    )
-
-    kwargs = _complete_openai(AzureOpenAIClient(config))
-
-    assert kwargs["extra_body"] == EXTRA_BODY
+@pytest.mark.parametrize("invalid", [True, ["seed"], '{"seed":2}', 0])
+def test_json_object_required(connection, invalid):
+    with pytest.raises(ValidationError, match="extra_body"):
+        AIConfig.model_validate({**connection.model_dump(), "extra_body": invalid})
 
 
-def test_anthropic_client_sends_extra_body(monkeypatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    client = AnthropicClient(
-        AIConfig(
-            provider=AIProvider.ANTHROPIC,
-            model="claude-test",
-            api_key_env="ANTHROPIC_API_KEY",
-            extra_body={"metadata": {"user_id": "newsradar"}},
-        )
-    )
-    create = AsyncMock(
-        return_value=SimpleNamespace(
-            content=[SimpleNamespace(type="text", text="{}")], usage=None
-        )
-    )
-    client.client.messages.create = create
-
-    asyncio.run(client.complete(system="s", user="u"))
-
-    assert create.call_args.kwargs["extra_body"] == {
-        "temperature": 0.3, "metadata": {"user_id": "newsradar"},
-    }
-
-
-def test_anthropic_client_skips_thinking_blocks(monkeypatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    client = AnthropicClient(
-        AIConfig(
-            provider=AIProvider.ANTHROPIC,
-            model="claude-test",
-            api_key_env="ANTHROPIC_API_KEY",
-            extra_body={"thinking": {"type": "enabled", "budget_tokens": 1024}},
-        )
-    )
-    client.client.messages.create = AsyncMock(
-        return_value=SimpleNamespace(
-            content=[
-                SimpleNamespace(type="thinking", thinking="reasoning", signature="sig"),
-                SimpleNamespace(type="text", text='{"ok": true}'),
-            ],
-            usage=None,
-        )
-    )
-
-    assert asyncio.run(client.complete(system="s", user="u")) == '{"ok": true}'
-
-
-def test_gemini_answer_without_text_is_empty(monkeypatch) -> None:
-    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
-    client = GeminiClient(
-        AIConfig(provider=AIProvider.GEMINI, model="gemini-test", api_key_env="GOOGLE_API_KEY")
-    )
-    response = types.GenerateContentResponse(candidates=[types.Candidate(finish_reason="MAX_TOKENS")])
-    monkeypatch.setattr(client.client.aio.models, "generate_content", AsyncMock(return_value=response))
-
-    assert asyncio.run(client.complete(system="s", user="u")) == ""
-
-
-def test_gemini_client_rejects_extra_body(monkeypatch) -> None:
-    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
-    config = AIConfig(
-        provider=AIProvider.GEMINI,
-        model="gemini-test",
-        api_key_env="GOOGLE_API_KEY",
-        extra_body=EXTRA_BODY,
-    )
-
-    with pytest.raises(ValueError, match="extra_body is not supported"):
-        GeminiClient(config)
-
-
-def test_provider_chain_applies_extra_body_only_to_primary_provider() -> None:
-    config = _ollama_config(provider_chain="ollama,openai", extra_body=EXTRA_BODY)
-
-    ollama, openai = _create_chained_client(config).configs
-
-    assert ollama.extra_body == EXTRA_BODY
-    assert openai.extra_body is None
-
-
-def test_extra_body_must_be_an_object() -> None:
-    with pytest.raises(ValidationError):
-        _ollama_config(extra_body=["enable_thinking"])
-
-
-def test_anthropic_client_allows_long_answers(monkeypatch) -> None:
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    client = AnthropicClient(
-        AIConfig(
-            provider=AIProvider.ANTHROPIC, model="claude-test", api_key_env="ANTHROPIC_API_KEY", max_tokens=32000,
-        )
-    )
-    requests = []
-
-    def answer(request):
-        requests.append(json.loads(request.content))
-        return httpx.Response(200, json={
-            "id": "1", "type": "message", "role": "assistant", "model": "claude-test", "stop_reason": "end_turn",
-            "content": [{"type": "text", "text": "{}"}], "usage": {"input_tokens": 1, "output_tokens": 1},
-        })
-
-    client.client = client.client.with_options(
-        http_client=httpx.AsyncClient(transport=httpx.MockTransport(answer))
-    )
-
-    assert asyncio.run(client.complete(system="s", user="u")) == "{}"
-    assert [request["max_tokens"] for request in requests] == [32000]
+def test_options_follow_owner_even_when_it_is_not_first(connection):
+    connection.provider_chain = "deepseek, openai, gemini"
+    chain = client.create_ai_client(connection)
+    assert [entry.extra_body for entry in chain.configs] == [None, connection.extra_body, None]

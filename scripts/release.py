@@ -1,143 +1,144 @@
-"""Remind the maintainer, prepare a version bump, draft a release or verify its assets."""
+"""Commands for the release workflow. Publishing stops at a draft for manual review."""
+
+from __future__ import annotations
 
 import argparse
+from datetime import date, datetime, timezone
 import hashlib
 import json
 import os
+from pathlib import Path
 import re
 import subprocess
 import tomllib
-from datetime import date, datetime, timezone
-from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
-
-CHANGELOG = Path("CHANGELOG.md")
 README = Path("README.md")
+CHANGELOG = Path("CHANGELOG.md")
 WHATS_NEW_START = "<!-- whats-new:start -->"
 WHATS_NEW_END = "<!-- whats-new:end -->"
 MAX_WHATS_NEW = 5
 VERSION = r"\d+\.\d+\.\d+"
+_CHECKLIST = "<!-- release-checklist -->"
+_BOT = "github-actions[bot]"
+_REMINDER = "<!-- newsradar-release-reminder -->"
+_GENERIC = "New Features and Improvements"
+_SUBJECT = re.compile(r"(?P<kind>[a-z]+)(?:\([^()\n]+\))?(?P<break>!)?:\s+(?P<what>.+)")
+_GROUPS = ("Breaking Changes", "Added", "Fixed", "Performance", "Other")
+_BUMPS = ("patch", "minor", "major")
 
 
 def output(*args: str) -> str:
-    return subprocess.check_output(args, text=True).strip()
+    return subprocess.check_output(args, text=True, encoding="utf-8").strip()
+
+
+def _run(*args: str) -> None:
+    subprocess.run(list(args), check=True)
 
 
 def project_version() -> str:
-    version = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-    if not re.fullmatch(VERSION, version):
-        raise SystemExit(f"Expected a stable X.Y.Z version, got {version}")
-    return version
+    metadata = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    current = metadata["project"]["version"]
+    if not re.fullmatch(VERSION, current):
+        raise SystemExit("Use a three-part project version.")
+    return current
+
+
+def _section(message: str) -> str | None:
+    parsed = _SUBJECT.fullmatch(message.splitlines()[0])
+    if (parsed and parsed["break"]) or re.search(r"^BREAKING[ -]CHANGE:", message, re.M):
+        return "Breaking Changes"
+    kind = parsed["kind"] if parsed else ""
+    if kind in {"build", "chore", "ci", "docs", "refactor", "style", "test"}:
+        return None
+    return {"feat": "Added", "fix": "Fixed", "perf": "Performance"}.get(kind, "Other")
 
 
 def changes(history: str, bump: str | None = None) -> str:
-    groups = {name: [] for name in ("Breaking Changes", "Added", "Fixed", "Performance", "Other")}
-    for commit in history.split("\0"):
-        title, _, body = commit.strip().partition("\n")
-        match = re.match(r"^(\w+)(?:\([^)]+\))?(!)?:\s+", title)
-        kind = match[1] if match else None
-        if (match and match[2]) or re.search(r"^BREAKING[ -]CHANGE:", body, re.M):
-            group = "Breaking Changes"
-        elif kind in {"docs", "ci", "test", "refactor", "style", "build", "chore"} or not title:
-            continue
-        else:
-            group = {"feat": "Added", "fix": "Fixed", "perf": "Performance"}.get(kind, "Other")
-        groups[group].append(f"- {title}")
+    sections = {key: [] for key in _GROUPS}
+    for message in map(str.strip, history.split("\x00")):
+        if message and (key := _section(message)):
+            sections[key].append("- " + message.splitlines()[0].strip())
 
-    if groups["Breaking Changes"] and bump not in (None, "major"):
-        raise SystemExit("Breaking changes require a major release.")
-    if groups["Added"] and bump == "patch":
-        raise SystemExit("Features require at least a minor release.")
-    if bump and not any(groups.values()):
-        raise SystemExit("No releasable changes since the last tag.")
+    if bump is not None:
+        if bump not in _BUMPS:
+            raise SystemExit("Unknown release increment.")
+        if sections["Breaking Changes"] and bump != "major":
+            raise SystemExit("Select a major increment for breaking changes.")
+        if sections["Added"] and bump == "patch":
+            raise SystemExit("Select minor or major to include new features.")
+        if not any(sections.values()):
+            raise SystemExit("No release notes to generate.")
+
     return "\n\n".join(
-        f"### {group}\n\n" + "\n".join(items) for group, items in groups.items() if items
+        f"### {name}\n\n" + "\n".join(lines)
+        for name, lines in sections.items() if lines
     )
 
 
 def pending_changes(bump: str | None = None) -> str | None:
-    base = f"v{project_version()}"
-    if not output("git", "tag", "--merged", "HEAD", "--list", base):
+    last = "v" + project_version()
+    if not output("git", "tag", "--merged", "HEAD", "--list", last):
         return None
-    history = output("git", "log", "--no-merges", "--format=%B%x00", f"{base}..HEAD")
+    history = output("git", "log", "--no-merges", "--format=%B%x00", last + "..HEAD")
     return changes(history, bump)
 
 
 def remind(today: date) -> None:
-    # Count weeks from a Monday, not ISO week numbers (some years have 53 weeks).
+    # The weekly workflow can run late. Count full weeks across ISO year boundaries.
     if (today - date(2026, 12, 28)).days // 7 % 2:
         return
-    repo = os.environ["GITHUB_REPOSITORY"]
-    owner = repo.split("/")[0]
-    url = f"https://github.com/{repo}"
-    tag = f"v{project_version()}"
     notes = pending_changes()
     if notes == "":
         return
+    repo = os.environ["GITHUB_REPOSITORY"]
+    owner = repo.split("/")[0]
+    tag = "v" + project_version()
+    link = f"https://github.com/{repo}"
     if notes is None:
-        summary = (
-            f"No tag for {tag} on main. [Review the changelog]({url}/blob/main/CHANGELOG.md) "
-            "and finish the current release before preparing another one."
-        )
+        summary = f"No tag for {tag} in the current history. Review the first release manually."
     else:
         summary = (
-            f"[Compare changes since {tag}]({url}/compare/{tag}...main) · "
-            f"[Prepare a release]({url}/actions/workflows/release.yml)\n\n"
-            + "\n".join(notes.splitlines()[:30])
+            f"[Compare {tag} with main]({link}/compare/{tag}...main) · "
+            f"[Prepare a release]({link}/actions/workflows/release.yml)\n\n{notes}"
         )
-    marker = "<!-- newsradar-release-reminder -->"
-    body = f"{marker}\n@{owner} — release check-in for {today}. Close this issue to dismiss.\n\n{summary}"
-    issues = f"repos/{repo}/issues"
-    number = output(
-        "gh", "api", "--paginate", f"{issues}?state=open&per_page=100", "--jq",
-        f'.[] | select(.user.login == "github-actions[bot]" and (.pull_request == null) '
-        f'and ((.body // "") | startswith("{marker}"))) | .number',
+    body = f"{_REMINDER}\n@{owner} Please review the release status for {today}.\n\n{summary}"
+    issues = output(
+        "gh", "api", "--paginate", f"repos/{repo}/issues?state=open&per_page=100",
+        "--jq", f'.[] | select(.user.login == "{_BOT}" and (.pull_request == null) '
+        f'and ((.body // "") | startswith("{_REMINDER}"))) | .number',
     )
-    if number:
-        output("gh", "issue", "comment", number.splitlines()[0], "--body", body)
+    if issues:
+        output("gh", "issue", "comment", issues.split()[0], "--body", body)
     else:
-        output("gh", "issue", "create", "--title", "NewsRadar release check-in",
+        output("gh", "issue", "create", "--title", "NewsRadar release review",
                "--assignee", owner, "--body", body)
 
 
 def clean_headline(title: str) -> str:
-    text = " ".join(title.split())
-    if re.fullmatch(r"(?:NewsRadar\s+)?v?\d+\.\d+(?:\.\d+)?", text, flags=re.I):
-        return ""
-    headline = re.sub(
-        r"^(?:NewsRadar\s+)?v?\d+\.\d+(?:\.\d+)?\s*[—–:-]\s*", "", text, flags=re.I
-    )
-    if "[" in headline or "]" in headline:
-        raise SystemExit("Release title cannot contain '[' or ']'.")
-    return headline
+    normalized = " ".join(title.split())
+    text = re.sub(rf"^(?:NewsRadar )?v?{VERSION}(?:\s*[:–—-]\s*|$)", "", normalized, flags=re.I)
+    if "[" in text or "]" in text:
+        raise SystemExit("Remove square brackets from the release headline.")
+    return text
 
 
 def default_headline(notes: str) -> str:
-    subjects = []
-    for line in notes.splitlines():
-        match = re.match(r"^- (?:feat|(?:\w+)(?:\([^)]+\))?!)(?:\([^)]+\))?!?:\s+(.+)", line)
-        if match:
-            subject = re.sub(r"\s*\(#\d+\)\s*$", "", match.group(1)).strip().rstrip(".")
-            if subject:
-                subjects.append(subject[0].upper() + subject[1:])
-    if not subjects:
-        return "New Features and Improvements"
-    return subjects[0] if len(subjects) == 1 else f"{subjects[0]} and More"
+    features = []
+    for row in notes.splitlines():
+        if row.startswith("- ") and (entry := _SUBJECT.fullmatch(row[2:])):
+            if entry["kind"] == "feat" or entry["break"]:
+                features.append(entry["what"])
+    if not features:
+        return _GENERIC
+    first = re.sub(r"\s*\(#\d+\)$", "", features[0]).strip().rstrip(".")
+    if not first:
+        return _GENERIC
+    return first[0].upper() + first[1:] + (" and More" if len(features) > 1 else "")
 
 
 def release_label(tag: str, headline: str) -> str:
     return f"{tag}: {headline}"
-
-
-def release_title(tag: str) -> str:
-    """Reuse the What's New headline for major/minor releases; patches use the tag."""
-    if not tag.endswith(".0") or not README.exists():
-        return tag
-    _, _, rest = README.read_text(encoding="utf-8").partition(WHATS_NEW_START)
-    middle, _, _ = rest.partition(WHATS_NEW_END)
-    match = re.search(rf"^- \*\*\[{re.escape(tag)}\s*[:—]\s+([^\]]+)\]\(", middle, re.M)
-    return release_label(tag, match.group(1)) if match else tag
 
 
 def readmes() -> list[Path]:
@@ -145,196 +146,228 @@ def readmes() -> list[Path]:
 
 
 def whats_new_sections() -> dict[Path, tuple[str, str, str]]:
-    """Validate every README before updating any release files."""
-    sections = {}
-    for readme in readmes():
-        before, start, rest = readme.read_text(encoding="utf-8").partition(WHATS_NEW_START)
-        middle, end, after = rest.partition(WHATS_NEW_END)
-        if not start or not end:
-            raise SystemExit(f"Missing What's New markers in {readme}.")
-        sections[readme] = (before + start, middle, end + after)
-    return sections
+    regions = {}
+    for path in readmes():
+        content = path.read_text(encoding="utf-8")
+        prefix, start, rest = content.partition(WHATS_NEW_START)
+        body, end, suffix = rest.partition(WHATS_NEW_END)
+        if not start or not end or content.count(start) != 1 or content.count(end) != 1:
+            raise SystemExit(f"Check the What's New markers in {path}.")
+        regions[path] = (prefix + start, body, end + suffix)
+    return regions
+
+
+def release_title(tag: str) -> str:
+    if not tag.endswith(".0"):
+        return tag
+    body = whats_new_sections()[README][1]
+    match = re.search(rf"\[{re.escape(tag)}\s*[:—–-]\s*([^\]\n]+)\]", body)
+    return release_label(tag, match[1].strip()) if match else tag
 
 
 def write_whats_new(tag: str, headline: str) -> bool:
-    repo = os.environ.get("GITHUB_REPOSITORY")
-    entry = f"- **[{release_label(tag, headline)}](https://github.com/{repo}/releases/tag/{tag})**" if repo else f"- **{release_label(tag, headline)}**"
+    text = release_label(tag, clean_headline(headline))
+    repo = os.environ["GITHUB_REPOSITORY"]
+    line = f"- **[{text}](https://github.com/{repo}/releases/tag/{tag})**"
     changed = False
-    for readme, (before, middle, after) in whats_new_sections().items():
-        if re.search(rf"\[{re.escape(tag)}(?:\s|:|—|\])", middle):
+    for path, (prefix, section, suffix) in whats_new_sections().items():
+        if re.search(rf"\[{re.escape(tag)}(?=\s|:|\]|—|–|-)", section):
             continue
-        existing = [line for line in middle.strip().splitlines() if line.strip()]
-        items = [entry, *existing][:MAX_WHATS_NEW]
-        readme.write_text(f"{before}\n" + "\n".join(items) + f"\n{after}", encoding="utf-8")
+        rows = [line, *filter(str.strip, section.splitlines())]
+        block = "\n".join(rows[:MAX_WHATS_NEW])
+        path.write_text(f"{prefix}\n{block}\n{suffix}", encoding="utf-8")
         changed = True
     return changed
 
 
 def prepare(bump: str, title: str = "") -> None:
-    headline = clean_headline(title)
     notes = pending_changes(bump)
     if notes is None:
-        raise SystemExit(f"Publish v{project_version()} manually first. No matching tag on this branch.")
-    if bump in ("minor", "major") and not headline:
-        headline = default_headline(notes)
-    previous = CHANGELOG.read_text(encoding="utf-8")
-    intro, heading, rest = previous.partition("\n## ")
-    if not heading or not rest or "(Unreleased)" in rest.splitlines()[0]:
-        raise SystemExit("Finalize the previous changelog entry first.")
-
-    target = output("uv", "version", "--bump", bump, "--dry-run", "--short", "--no-sync")
-    if output("git", "tag", "--list", f"v{target}"):
-        raise SystemExit(f"Tag v{target} already exists.")
-    if bump in ("minor", "major"):
-        whats_new_sections()
-    subprocess.run(["uv", "lock", "--check"], check=True)
-    subprocess.run(["uv", "version", "--no-sync", target], check=True)
-    subprocess.run(["uv", "lock", "--check"], check=True)
+        raise SystemExit(f"Publish v{project_version()} manually before preparing an increment.")
+    next_version = output("uv", "version", "--bump", bump, "--dry-run", "--short", "--no-sync")
+    if not re.fullmatch(VERSION, next_version):
+        raise SystemExit("uv returned an invalid release version.")
+    tag = f"v{next_version}"
+    if output("git", "tag", "--list", tag):
+        raise SystemExit(f"{tag} already exists.")
+    history = CHANGELOG.read_text(encoding="utf-8")
+    heading = re.search(r"(?m)^## ", history)
+    if not heading or re.search(rf"(?m)^## {re.escape(next_version)}\b", history):
+        raise SystemExit("Check the changelog headings before updating the release.")
     today = datetime.now(timezone.utc).date()
-    CHANGELOG.write_text(
-        f"{intro}\n## {target} - {today}\n\n{notes}\n{heading}{rest}", encoding="utf-8"
+    entry = f"## {next_version} - {today}\n\n{notes}\n\n"
+    new_history = history[:heading.start()] + entry + history[heading.start():]
+    if bump != "patch":
+        whats_new_sections()
+        headline = clean_headline(title) or clean_headline(default_headline(notes))
+
+    _run("uv", "lock", "--check")
+    _run("uv", "version", "--no-sync", next_version)
+    _run("uv", "lock", "--check")
+    CHANGELOG.write_text(new_history, encoding="utf-8")
+    if bump != "patch":
+        write_whats_new(tag, headline)
+
+
+def _reviewed_branch(pr: dict, sha: str, repo: str, tag: str) -> bool:
+    head = pr.get("head") or {}
+    return bool(
+        pr.get("merged_at")
+        and pr.get("merge_commit_sha") == sha
+        and (pr.get("user") or {}).get("login") == _BOT
+        and (pr.get("base") or {}).get("ref") == "main"
+        and (head.get("repo") or {}).get("full_name") == repo
+        and re.fullmatch(rf"release/{re.escape(tag)}-[0-9a-f]{{12}}", head.get("ref", ""))
     )
-    if bump in ("minor", "major"):
-        write_whats_new(f"v{target}", headline)
+
+
+def _draft_notes(version: str, body: str) -> str:
+    intro, marker, _ = body.partition(_CHECKLIST)
+    if not marker:
+        raise SystemExit("Release checklist marker missing from the merged pull request.")
+    history = CHANGELOG.read_text(encoding="utf-8")
+    first = re.split(r"(?m)^## ", history, maxsplit=2)
+    if len(first) < 2 or not re.match(rf"{re.escape(version)}(?:\s|$)", first[1]):
+        raise SystemExit("Latest changelog heading does not match the project version.")
+    content = first[1].partition("\n")[2].strip()
+    if not content:
+        raise SystemExit("No changelog entries found for this release.")
+    return "\n\n".join(filter(None, (intro.strip(), content)))
 
 
 def publish() -> None:
     repo = os.environ["GITHUB_REPOSITORY"]
-    sha = output("git", "rev-parse", "HEAD")
-    pulls = json.loads(output("gh", "api", f"repos/{repo}/commits/{sha}/pulls"))
-    for pr in pulls:
-        if (
-            pr["merged_at"]
-            and pr["merge_commit_sha"] == sha
-            and pr["base"]["ref"] == "main"
-            and pr["user"]["login"] == "github-actions[bot]"
-            and (pr["head"]["repo"] or {}).get("full_name") == repo
-            and pr["head"]["ref"].startswith("release/v")
-        ):
-            break
-    else:
-        print("Not a merged NewsRadar release PR; nothing to publish.")
-        return
-
     version = project_version()
     tag = f"v{version}"
+    sha = output("git", "rev-parse", "HEAD")
+    candidates = json.loads(output("gh", "api", f"repos/{repo}/commits/{sha}/pulls"))
+    approved = [pr for pr in candidates if _reviewed_branch(pr, sha, repo, tag)]
+    if not approved:
+        return
     parent = output("git", "rev-parse", "HEAD^")
-    if pr["head"]["ref"] != f"release/{tag}-{parent[:12]}":
-        raise SystemExit("Release version or main changed after preparation. Review before tagging.")
-    section = CHANGELOG.read_text(encoding="utf-8").partition("\n## ")[2].partition("\n## ")[0]
-    heading, _, notes = section.partition("\n")
-    if not heading.startswith(f"{version} - ") or not notes.strip():
-        raise SystemExit(f"Missing changelog for {tag}.")
-    highlights, marker, _ = (pr["body"] or "").partition("<!-- release-checklist -->")
-    if not marker:
-        raise SystemExit("Missing release checklist in PR description.")
-    existing = output("git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}")
+    expected = f"release/{tag}-{parent[:12]}"
+    matching = [pr for pr in approved if pr["head"]["ref"] == expected]
+    if len(matching) != 1:
+        raise SystemExit("main changed after preparation. Review a fresh release PR.")
+    notes = _draft_notes(version, matching[0].get("body") or "")
+    remote_tag = f"refs/tags/{tag}"
+    existing = output("git", "ls-remote", "--tags", "origin", remote_tag, remote_tag + "^{}")
     if existing:
-        if existing.splitlines()[-1].split()[0] != sha:
-            raise SystemExit(f"Refusing to publish over existing tag {tag}.")
-        print(f"{tag} already points to the tested commit; skipping.")
+        targets = dict(reversed(row.split()) for row in existing.splitlines())
+        if targets.get(remote_tag + "^{}", targets.get(remote_tag)) != sha:
+            raise SystemExit(f"The existing {tag} tag points to another commit.")
         return
     subprocess.run(
         ["gh", "release", "create", tag, "--target", sha, "--title", release_title(tag),
          "--draft", "--notes-file", "-"],
-        input=f"{highlights.strip()}\n\n{notes.strip()}".strip(), text=True, check=True,
+        input=notes, text=True, check=True,
     )
 
 
+def _manifest(path: Path, files: set[str]) -> dict[str, str]:
+    digests = {}
+    for row in path.read_text(encoding="utf-8").splitlines():
+        line = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", row)
+        if not line or line[2] not in files or line[2] in digests:
+            raise SystemExit("Unexpected or duplicate entry in SHA256SUMS.txt.")
+        digests[line[2]] = line[1].lower()
+    if digests.keys() != files:
+        raise SystemExit("SHA256SUMS.txt is incomplete.")
+    return digests
+
+
 def verify_assets(directory: Path) -> None:
-    """Check a local release folder against GitHub without publishing or uploading."""
     version = project_version()
     tag = f"v{version}"
-    source = f"NewsRadar-{version}-Source.zip"
-    files = {
-        "NewsRadar-Android.apk", "NewsRadar-Windows-x64-Setup.exe",
-        "NewsRadar-macOS-arm64.dmg", "NewsRadar-macOS-Intel.dmg", source,
-    }
+    archive = f"NewsRadar-{version}-Source.zip"
     manifest = "SHA256SUMS.txt"
+    files = {
+        archive, "NewsRadar-Android.apk", "NewsRadar-Windows-x64-Setup.exe",
+        "NewsRadar-macOS-arm64.dmg", "NewsRadar-macOS-Intel.dmg",
+    }
     expected = files | {manifest}
-    if {p.name for p in directory.iterdir() if not p.name.startswith(".")} != expected:
-        raise SystemExit(f"Expected only {', '.join(sorted(expected))} in the release folder.")
-    release = json.loads(output("gh", "release", "view", tag, "--json", "tagName,targetCommitish,assets"))
+    paths = {p.name: p for p in directory.iterdir()}
+    if paths.keys() != expected or any(
+        p.is_symlink() or not p.is_file() or not p.stat().st_size for p in paths.values()
+    ):
+        raise SystemExit("Release folder must contain only " + ", ".join(sorted(expected)) + ".")
+
+    checksums = _manifest(paths[manifest], files)
     commit = output("git", "rev-parse", "HEAD")
-    if release["tagName"] != tag or release["targetCommitish"] != commit:
-        raise SystemExit("Release target differs from the checked-out commit.")
-    assets = {asset["name"]: asset for asset in release["assets"]}
-    if assets.keys() != expected or len(release["assets"]) != len(expected):
-        raise SystemExit("GitHub release assets are incomplete or unexpected.")
-    hashes = {}
-    for name in sorted(expected):
-        path, asset = directory / name, assets[name]
-        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
-            raise SystemExit(f"Invalid release file: {name}")
+    try:
+        with ZipFile(paths[archive]) as source:
+            if source.comment != commit.encode("ascii"):
+                raise SystemExit("Source archive was built from a different commit.")
+    except BadZipFile as exc:
+        raise SystemExit("Invalid source archive.") from exc
+
+    info = json.loads(output("gh", "release", "view", tag, "--json", "tagName,targetCommitish,assets"))
+    if info.get("tagName") != tag or info.get("targetCommitish") != commit:
+        raise SystemExit("GitHub release and local checkout differ.")
+    assets = info.get("assets") or []
+    uploaded = {entry["name"]: entry for entry in assets}
+    if uploaded.keys() != expected or len(assets) != len(expected):
+        raise SystemExit("Remote asset inventory is incomplete or includes extra files.")
+    for name, path in paths.items():
+        record = uploaded[name]
+        if record.get("state") != "uploaded" or record.get("size") != path.stat().st_size:
+            raise SystemExit(f"{name} upload incomplete or size mismatch.")
         with path.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
-        if (asset["state"] != "uploaded" or asset["size"] != path.stat().st_size
-                or asset.get("digest") != f"sha256:{digest}"):
-            raise SystemExit(f"Upload or checksum mismatch: {name}")
-        if name != manifest:
-            hashes[name] = digest
-    entries = (directory / manifest).read_text(encoding="utf-8").splitlines()
-    if sorted(entries) != sorted(f"{digest}  {name}" for name, digest in hashes.items()):
-        raise SystemExit("SHA256SUMS.txt differs from the local files.")
-    with ZipFile(directory / source) as archive:
-        if archive.comment != commit.encode("ascii"):
-            raise SystemExit("Source archive was not exported from the release commit.")
-    print(f"{tag}: verified all six release assets at {commit[:12]}.")
+        if (name in files and digest != checksums[name]) or record.get("digest") != "sha256:" + digest:
+            raise SystemExit(f"{name} checksum mismatch.")
+    print(f"Verified {len(expected)} assets for {tag} at {commit}.")
 
 
 def sync_whats_new() -> None:
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
-    rel = event.get("release") or {}
-    tag = rel.get("tag_name") or ""
-    if rel.get("draft") or rel.get("prerelease") or not re.fullmatch(r"v\d+\.\d+\.0", tag):
+    release = event.get("release", {})
+    tag = release.get("tag_name") or ""
+    if release.get("prerelease") or release.get("draft") or not re.fullmatch(r"v\d+\.\d+\.0", tag):
         return
-    raw_headline = clean_headline(rel.get("name") or "")
-    headline = raw_headline or "New Features and Improvements"
-    if not write_whats_new(tag, headline):
+    headline = clean_headline(release.get("name") or "")
+    if not write_whats_new(tag, headline or _GENERIC):
         return
-    repo = os.environ["GITHUB_REPOSITORY"]
-    owner = repo.split("/")[0]
+
     branch = f"docs/whats-new-{tag}"
-    existing = output("gh", "pr", "list", "--base", "main", "--head", branch, "--state", "open", "--json", "number")
-    if json.loads(existing or "[]"):
+    active = output("gh", "pr", "list", "--base", "main", "--head", branch,
+                    "--state", "open", "--json", "number")
+    if json.loads(active):
         return
-    subprocess.run(["git", "config", "user.name", "github-actions[bot]"], check=True)
-    subprocess.run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"], check=True)
-    subprocess.run(["git", "add", *map(str, readmes())], check=True)
-    subprocess.run(["git", "diff", "--cached", "--check"], check=True)
-    subprocess.run(["git", "commit", "-m", f"docs(readme): add {tag} to What's New"], check=True)
-    subprocess.run(["gh", "auth", "setup-git"], check=True)
-    subprocess.run(["git", "push", "--force-with-lease", "origin", f"HEAD:refs/heads/{branch}"], check=True)
-    prompt = (
-        f"@{owner} — `{tag}` was published without a subtitle, so a placeholder title was used. "
-        "Edit the READMEs on this branch if you want a custom phrasing, then squash and merge."
-        if not raw_headline
-        else f"@{owner} — synced `{release_label(tag, headline)}` from the published GitHub Release into the READMEs. Squash and merge, or edit the wording first."
-    )
+    owner = os.environ["GITHUB_REPOSITORY"].split("/")[0]
+    title = f"docs(readme): highlight {tag}"
+    if headline:
+        body = f"@{owner} Review the new entry **{release_label(tag, headline)}** in all translations."
+    else:
+        body = f"@{owner} {tag} was published without a subtitle. Review the proposed title before merging."
+
+    _run("git", "add", "--", *map(str, readmes()))
+    _run("git", "diff", "--cached", "--check")
+    _run("git", "-c", f"user.name={_BOT}", "-c", f"user.email=41898282+{_BOT}@users.noreply.github.com",
+         "commit", "-m", title)
+    _run("gh", "auth", "setup-git")
+    _run("git", "push", "origin", f"HEAD:refs/heads/{branch}")
     output("gh", "pr", "create", "--base", "main", "--head", branch,
-           "--title", f"docs(readme): add {tag} to What's New",
-           "--assignee", owner, "--body", prompt)
+           "--title", title, "--assignee", owner, "--body", body)
+
+
+def _main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    commands.add_parser("remind").set_defaults(action=lambda: remind(datetime.now(timezone.utc).date()))
+    commands.add_parser("publish", help="Prepare the GitHub draft").set_defaults(action=publish)
+    commands.add_parser("sync-whats-new").set_defaults(action=sync_whats_new)
+    assets = commands.add_parser("verify-assets")
+    assets.add_argument("directory", type=Path)
+    assets.set_defaults(action=verify_assets)
+    version = commands.add_parser("prepare")
+    version.add_argument("bump", choices=_BUMPS)
+    version.add_argument("--title", default="")
+    version.set_defaults(action=prepare)
+    args = vars(parser.parse_args())
+    action = args.pop("action")
+    action(**args)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(required=True, dest="command")
-    commands.add_parser("remind")
-    prepare_cmd = commands.add_parser("prepare")
-    prepare_cmd.add_argument("bump", choices=["patch", "minor", "major"])
-    prepare_cmd.add_argument("--title", default="")
-    commands.add_parser("publish", help="Create a draft for a reviewed release PR")
-    verify = commands.add_parser("verify-assets", help="Compare local packages with GitHub")
-    verify.add_argument("directory", type=Path)
-    commands.add_parser("sync-whats-new")
-    args = parser.parse_args()
-    if args.command == "remind":
-        remind(datetime.now(timezone.utc).date())
-    elif args.command == "prepare":
-        prepare(args.bump, args.title)
-    elif args.command == "verify-assets":
-        verify_assets(args.directory)
-    elif args.command == "sync-whats-new":
-        sync_whats_new()
-    else:
-        publish()
+    _main()

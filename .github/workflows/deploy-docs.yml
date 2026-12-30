@@ -1,38 +1,58 @@
 name: Deploy Docs
 
-on:
+'on':
+  workflow_dispatch: {}
   push:
     branches: [main]
-    paths: ['docs/**', 'skills/newsradar/**', 'third_party/licenses/**', 'scripts/pages-language-index.sh', '.github/workflows/deploy-docs.yml']
-  workflow_dispatch:
+    paths:
+      - docs/**
+      - skills/newsradar/**
+      - COPYRIGHT.md
+      - scripts/pages-language-index.sh
+      - .github/workflows/deploy-docs.yml
+
+permissions: {}
 
 jobs:
   deploy:
-    if: github.event_name == 'workflow_dispatch' || vars.NEWSRADAR_PAGES == 'true'
     runs-on: ubuntu-latest
+    if: vars.NEWSRADAR_PAGES == 'true' || github.event_name == 'workflow_dispatch'
     permissions:
       contents: write
     env:
-      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
-
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
 
-      - name: Package NewsRadar skill
+      - name: Bundle the installable skill
         run: |
-          mkdir -p docs/downloads
-          git archive --format=zip --prefix=newsradar/ --add-file=third_party/licenses/Horizon-MIT.txt \
-            --output=docs/downloads/newsradar-skill.zip HEAD:skills/newsradar
+          python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
 
-      - name: Prepare monthly language indexes
+          root = Path("skills/newsradar")
+          notice = Path("COPYRIGHT.md")
+          target = Path("docs/downloads/newsradar-skill.zip")
+          target.parent.mkdir(parents=True, exist_ok=True)
+          with ZipFile(target, "w", compression=ZIP_DEFLATED) as bundle:
+              for item in sorted(root.rglob("*")):
+                  if item.is_file() and not item.is_symlink():
+                      bundle.write(item, item.relative_to(root.parent))
+              bundle.write(notice, root.name + "/" + notice.name)
+              if "newsradar/SKILL.md" not in bundle.namelist():
+                  raise SystemExit("Missing skill entry point")
+          PY
+
+      - name: Include archived months when indexing languages
         run: bash scripts/pages-language-index.sh --include-published
 
-      - name: Deploy to GitHub Pages
+      - name: Update the documentation on the Pages branch
         uses: peaceiris/actions-gh-pages@v4
         with:
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./docs
-          keep_files: true
           publish_branch: gh-pages
+          publish_dir: ./docs
           enable_jekyll: true
+          keep_files: true
+          github_token: ${{ secrets.GITHUB_TOKEN }}

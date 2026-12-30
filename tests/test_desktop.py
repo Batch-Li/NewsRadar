@@ -36,6 +36,7 @@ def test_volume_settings(tmp_path, take, limit):
     assert (default.take, default.limit) == (30, 6)
     preset = Config.model_validate_json((ROOT / "data/config.cn.json").read_text())
     assert default.sources == CHARTS + PUBLIC_FEEDS
+    assert CHARTS == ["weibo", "zhihu", "bilibili", "douyin", "baidu", "toutiao"]
     assert all(getattr(preset.sources, name).fetch_limit == default.take for name in CHARTS)
     assert all(preset.digest.category_groups[name].limit == default.limit for name in CHARTS)
 
@@ -47,6 +48,27 @@ def test_volume_settings(tmp_path, take, limit):
     assert config.sources.weibo.fetch_limit == config.sources.reddit.subreddits[0].fetch_limit == take
     assert config.digest.category_groups["weibo"].limit == config.digest.category_groups["reddit"].limit == limit
     assert config.processing.profile_settings["social-trends"].threshold == 7
+
+
+def test_migrate_only_the_old_default_boards(tmp_path):
+    from desktop.preferences import Settings
+    from desktop.sources import PUBLIC_FEEDS
+
+    previous = ["weibo", "zhihu", "bilibili", "douyin", *PUBLIC_FEEDS]
+    location = tmp_path / "settings.json"
+    location.write_text(json.dumps({"sources": [*previous, "retired"], "github": "owner/repo"}))
+    settings = Settings(tmp_path, MemoryVault())
+    assert settings.prefs.sources == Preferences().sources
+    assert settings.prefs.github == "owner/repo" and not settings.prefs.public_feed("github")
+    location.write_text(json.dumps({"sources": previous}))
+    assert Settings(tmp_path, MemoryVault()).prefs.sources == previous
+    location.write_text(json.dumps({"sources": ["retired", "reddit"]}))
+    assert Settings(tmp_path, MemoryVault()).prefs.sources == ["reddit"]
+    location.write_text(json.dumps({"sources": ["retired"], "model": "private-model"}))
+    settings = Settings(tmp_path, MemoryVault())
+    assert settings.warning and settings.prefs.sources == [] and settings.prefs.model == "private-model"
+    with pytest.raises(ValueError):
+        settings.save({"sources": ["retired"]}, {})
 
 
 def test_sources_and_secrets(tmp_path):
@@ -267,6 +289,23 @@ def test_public_chart_history_excludes_raw_links_and_private_feeds(tmp_path):
     assert ui.invoke("rememberBoards", {"weibo": board, "zhihu": unsafe, "twitter": board})["ok"]
     state = Desktop(tmp_path, MemoryVault()).invoke("state")["value"]
     assert state["boardHistory"] == {"weibo": board}
+    (tmp_path / "recent-boards.json").write_text(json.dumps({"weibo": board, "retired": board}))
+    assert ui.invoke("state")["value"]["boardHistory"] == {"weibo": board}
+
+
+def test_offline_bookmarks_and_search_permissions_survive_platform_retirement(tmp_path):
+    ui = Desktop(tmp_path, MemoryVault())
+    bookmark = dict(platform="retired", saved=True, public=True, url="https://example.org/a", title="旧收藏")
+    items = [bookmark, {**bookmark, "saved": False}, {**bookmark, "url": "javascript:alert(1)"}]
+    term = dict(keyword="科学", sites=["retired", "cctv", "zhihu"])
+    data = dict(version=1, seq=3, follows=[term], items=items, rules=[])
+    (tmp_path / "reader.json").write_text(json.dumps(data))
+    loaded = ui.invoke("readerLoad")["value"]
+    assert loaded["items"] == [{**bookmark, "platform": "archive", "public": False}]
+    assert loaded["follows"] == [{**term, "sites": ["cctv", "zhihu"]}]
+    assert ui.invoke("readerSave", loaded)["ok"]
+    assert ui.invoke("readerLoad")["value"] == loaded
+
 
 def test_reading_backup_is_portable_and_uses_only_reading_preferences(tmp_path):
     from desktop import reader_files
@@ -314,8 +353,9 @@ def test_reviewed_delivery_preserves_edits_without_model_credentials(tmp_path, m
 
 
 def test_search_uses_only_fixed_platforms_and_public_video_links():
-    from desktop.platform_search import PlatformSearch, public_videos
+    from desktop.platform_search import SITES, PlatformSearch, public_videos
 
+    assert set(SITES) == {"weibo", "zhihu", "bilibili", "douyin"}
     with pytest.raises(ValueError):
         PlatformSearch().query("invalid", "test")
     html = ('<a href="//www.bilibili.com/video/BV123/?p=1"><h3>航<em>天</em></h3></a>'

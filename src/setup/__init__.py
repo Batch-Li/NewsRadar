@@ -1,1 +1,1 @@
-"""Setup wizard for NewsRadar configuration."""
+"""Interactive setup and subscription discovery for NewsRadar."""

@@ -1,338 +1,209 @@
+"""History search over old and current digest formats, using local fixtures."""
+
 import asyncio
-from datetime import date, datetime, timezone
-from types import SimpleNamespace
+from datetime import date, datetime, timedelta, timezone
+from unittest.mock import Mock
 
 import pytest
 
-from src.ai.localization import LABELS
 from src.ai.summarizer import DailySummarizer
-from src.models import (
-    ClassificationResult,
-    ContentAnalysis,
-    ContentArtifact,
-    ContentBlock,
-    ContentItem,
-    ProcessingResult,
-    SourceType,
-)
+from src.models import ContentItem
+from src.processing import history
 from src.processing.history import HistorySearchTool
 from src.processing.tools import ToolRegistry
 
 
-BEFORE = date(2026, 4, 2)
+DAY = date(2024, 6, 12)
+URL = "https://journal.test/current"
 
 
-def story(title, summary, url="https://example.com/story", level=3, extra=""):
-    return (
-        f"{'#' * level} [{title}]({url}) ⭐️ 8.0/10\n\n"
-        f"{summary}\n\nrss · Example · Apr 1, 10:00\n\n{extra}\n\n---\n\n"
-    )
+def archive(root, markdown, age=1, suffix=""):
+    day = DAY - timedelta(days=age)
+    path = root / f"newsradar-{day}{suffix}.md"
+    path.write_text(markdown, encoding="utf-8")
+    return path.name
 
 
-def search(tool, query, **kwargs):
-    return asyncio.run(tool.execute({"query": query}, before=BEFORE, **kwargs))
+def entry(title, url=URL, summary="Marine survey", level=3):
+    return f"{'#' * level} [{title}]({url}) ⭐️ 7/10\n\n{summary}\n\nrss · Aya · Jun 11\n\n---\n\n"
 
 
-def test_search_reads_current_renderer_and_does_not_index_background(tmp_path):
-    item = ContentItem(
-        id="rss:example:release",
-        source_type=SourceType.RSS,
-        title="Atlas preview",
-        url="https://example.com/atlas",
-        published_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-        processing=ProcessingResult(
-            classification=ClassificationResult(profile="tech-news", method="source_override"),
-            analysis=ContentAnalysis(score=8, reason="Release", summary="Atlas preview", tags=["Atlas"]),
-            artifacts={"en": ContentArtifact(
-                language="en",
-                title="Atlas preview",
-                blocks=[
-                    ContentBlock(id="summary", title="Summary", content="Atlas adds batch inference.", primary=True),
-                    ContentBlock(id="background", title="Background", content="Previous callback mentions Zephyr."),
+def search(root, query, *, exclude="", **arguments):
+    return asyncio.run(HistorySearchTool(root).execute(
+        {"query": query, **arguments}, before=DAY, exclude_url=exclude,
+    ))
+
+
+def article(language="en", url=URL, lede="Leucaena growth"):
+    return ContentItem(
+        id="sample", title="Atoll", source_type="rss", url=url,
+        published_at=datetime(2024, 6, 12, 18, tzinfo=timezone.utc),
+        processing={
+            "classification": {"profile": "science-news", "method": "ai_match"},
+            "analysis": {"summary": "Initial draft", "reason": "Fieldwork", "score": 8, "tags": ["Tidepool"]},
+            "artifacts": {language: {
+                "language": language, "title": "Lagoon restoration",
+                "blocks": [
+                    {"id": "lead", "title": "Overview", "content": lede, "primary": True},
+                    {"id": "detail", "title": "Setting", "content": "Andesite strata", "source_refs": ["p"]},
                 ],
-            )},
-        ),
+                "sources": [{"id": "p", "title": "Basalt mineralogy", "url": "https://rock.test/"}],
+            }},
+        },
     )
-    digest = asyncio.run(DailySummarizer().generate_summary([item], "2026-04-01", 1))
-    (tmp_path / "newsradar-2026-04-01-en.md").write_text(digest, encoding="utf-8")
-    tool = HistorySearchTool(tmp_path)
-
-    results = search(tool, "Atlas batch inference")
-
-    assert len(results) == 1
-    assert results[0]["url"] == "https://example.com/atlas"
-    assert "2026-04-01" in results[0]["title"]
-    assert "Atlas adds batch inference." in results[0]["text"]
-    assert "Zephyr" not in results[0]["text"]
-    assert search(tool, "Zephyr") == []
 
 
-def test_history_skips_google_news_source_line_without_summary(tmp_path):
-    item = ContentItem(
-        id="google_news:article:atlas",
-        source_type=SourceType.GOOGLE_NEWS,
-        title="Atlas preview",
-        url="https://example.com/atlas",
-        author="Zephyr",
-        published_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-    )
-    digest = asyncio.run(DailySummarizer().generate_summary([item], "2026-04-01", 1))
-    (tmp_path / "newsradar-2026-04-01-en.md").write_text(digest, encoding="utf-8")
-    tool = HistorySearchTool(tmp_path)
-
-    assert search(tool, "Zephyr") == []
-    [result] = search(tool, "Atlas")
-    assert result["text"].endswith("Archived summary: Atlas preview")
+def publish(root, row, language="en"):
+    markdown = asyncio.run(DailySummarizer().generate_summary([row], "2000-01-01", 4, language))
+    return archive(root, markdown, suffix="-" + language)
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "https://en.wikipedia.org/wiki/Rust_(programming_language)",
-        "https://en.wikipedia.org/wiki/Rust_%28programming_language%29",
-    ],
-)
-def test_excludes_current_url_that_the_renderer_percent_encodes(tmp_path, url):
-    item = ContentItem(
-        id="rss:example:rust",
-        source_type=SourceType.RSS,
-        title="Rust release",
-        url=url,
-        published_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-    )
-    digest = asyncio.run(DailySummarizer().generate_summary([item], "2026-04-01", 1))
-    (tmp_path / "newsradar-2026-04-01-en.md").write_text(digest, encoding="utf-8")
-    tool = HistorySearchTool(tmp_path)
+@pytest.mark.parametrize("language", ["en", "zh", "ru", "fr", "ar"])
+def test_current_digest_indexes_title_primary_block_and_localized_tags(tmp_path, language):
+    filename = publish(tmp_path, article(language), language)
+    for word in ["Lagoon", "Leucaena", "Tidepool"]:
+        match, = search(tmp_path, word)
+        assert match["url"] == URL
+        assert "2024-06-11" in match["title"] and "Lagoon" in match["title"]
+        assert filename in match["text"] and "Leucaena growth" in match["text"]
+    for word in ["Andesite", "Basalt", "draft"]:
+        assert not search(tmp_path, word)
 
-    assert len(search(tool, "Rust")) == 1
-    assert search(tool, "Rust", exclude_url=str(item.url)) == []
+
+@pytest.mark.parametrize("marker", ["# Rock", "- Rock", "1. Rock", "+ Rock", "8) Rock"])
+def test_archive_removes_renderer_backslashes(tmp_path, marker):
+    publish(tmp_path, article(lede=marker))
+    match, = search(tmp_path, "Lagoon")
+    assert marker in match["text"]
 
 
 @pytest.mark.parametrize("level", [2, 3])
-def test_legacy_headings_and_chinese_search(tmp_path, level):
-    (tmp_path / "newsradar-2026-04-01-zh-model.md").write_text(
-        story("推理框架更新", "新版本优化了显存占用。", level=level, extra="**标签**: `#vLLM`"),
-        encoding="utf-8",
-    )
-    tool = HistorySearchTool(tmp_path)
-
-    assert len(search(tool, "显存优化")) == 1
-    assert len(search(tool, "VLLM")) == 1
-    assert search(tool, "机器人") == []
+def test_chinese_phrase_in_legacy_heading(tmp_path, level):
+    archive(tmp_path, entry("长江流域研究", summary="调查河口湿地修复进展", level=level))
+    assert search(tmp_path, "江流")[0]["url"] == URL
+    assert search(tmp_path, "湿地修复")[0]["url"] == URL
+    assert not search(tmp_path, "土星环")
 
 
-@pytest.mark.parametrize(
-    ("title", "summary", "query", "unrelated"),
-    [
-        ("Яндекс открыл языковую модель", "Компания опубликовала веса.", "языковую модель Яндекс", "Роскомнадзор"),
-        ("أرامكو تطلق منصة جديدة", "المنصة متاحة اليوم.", "أرامكو منصة", "النفط"),
-        ("اتفاق بين Microsoft وGoogle", "وقّعت الشركتان الاتفاق.", "Google", "OpenAI"),
-        ("トヨタがロボットを公開", "ソフトバンクと共同開発した。", "トヨタ ロボット", "ニンテンドー"),
-        ("米アップルが新工場を建設", "投資額は50億ドル。", "米", "株"),
-        ("삼성전자가 새 메모리를 공개", "전력 소모를 줄였다.", "삼성전자 메모리", "네이버"),
-        ("Universität Würzburg testet Roboter", "Der Versuch läuft bis Mai.", "Würzburg", "Tübingen"),
-        ("Cafe\u0301", "News", "Café", "Cafe"),
-        ("München", "News", "Mu\u0308nchen", "Munchen"),
-        ("한글", "News", "\u1112\u1161\u11ab\u1100\u1173\u11af", "한국"),
-        ("أول هاتف مطوَّر محليًا", "News", "مطور", "محل"),
-        ("هاتف مطور محليا", "News", "محليًا", "محل"),
-        ("生成ＡＩの普及", "News", "AI", "AI2"),
-        ("OpenAI", "News", "ＯｐｅｎＡＩ", "ＡＩ"),
-        ("Ｃ＋＋入門", "News", "C++", "C#"),
-        ("Python 3.13", "News", "３．１３", "３．１２"),
-        ("Ｘ２", "News", "X2", "X²"),
-        ("ＩＴ企業", "News", "ＩＴ", "it"),
-    ],
-    ids=[
-        "ru", "ar", "ar-latin-name", "ja", "ja-one-kanji", "ko", "de", "fr-nfd", "de-nfd", "ko-nfd",
-        "ar-marks-in-digest", "ar-marks-in-query",
-        "ja-fullwidth", "fullwidth-query", "cpp", "version", "superscript", "fullwidth-stopword",
-    ],
-)
-def test_search_in_other_languages(tmp_path, title, summary, query, unrelated):
-    (tmp_path / "newsradar-2026-04-01.md").write_text(story(title, summary), encoding="utf-8")
-    tool = HistorySearchTool(tmp_path)
-
-    [result] = search(tool, query)
-    assert result["title"].endswith(title)
-    assert search(tool, unrelated) == []
+@pytest.mark.parametrize("title,query,negative", [
+    ("Морские течения", "ТЕЧЕНИЯ", "песок"),
+    ("Énergie marine", "énergie", "orage"),
+    ("علوم المُحيطات", "المحيطات", "مدرسة"),
+    ("カメラのセンサー", "センサ", "サクラ"),
+    ("해양환경조사", "환경", "축구"),
+    ("ＰＬＡＮＫＴＯＮ", "plankton", "plant"),
+])
+def test_unicode_search_does_not_match_unrelated_words(tmp_path, title, query, negative):
+    archive(tmp_path, entry(title))
+    assert search(tmp_path, query)[0]["url"] == URL
+    assert search(tmp_path, negative) == []
 
 
-@pytest.mark.parametrize("language", LABELS)
-def test_indexes_the_localized_tags_line(tmp_path, language):
-    item = ContentItem(
-        id="rss:example:tagged",
-        source_type=SourceType.RSS,
-        title="Atlas preview",
-        url="https://example.com/atlas",
-        published_at=datetime(2026, 4, 1, tzinfo=timezone.utc),
-        processing=ProcessingResult(
-            classification=ClassificationResult(profile="tech-news", method="source_override"),
-            analysis=ContentAnalysis(score=8, reason="Release", summary="Atlas preview", tags=["inference"]),
-        ),
-    )
-    digest = asyncio.run(DailySummarizer().generate_summary([item], "2026-04-01", 1, language=language))
-    (tmp_path / f"newsradar-2026-04-01-{language}.md").write_text(digest, encoding="utf-8")
-
-    assert len(search(HistorySearchTool(tmp_path), "inference")) == 1
+@pytest.mark.parametrize("version", ["3.4", "3.14", "3.14.1"])
+def test_specific_version_is_a_whole_token(tmp_path, version):
+    archive(tmp_path, "".join(entry("Beacon " + tag, URL + tag) for tag in ["3.4", "3.14", "3.14.1"]))
+    match, = search(tmp_path, version)
+    assert match["url"] == URL + version
 
 
-def test_bm25_prioritizes_specific_project_and_title(tmp_path):
-    (tmp_path / "newsradar-2026-04-01.md").write_text(
-        story("Atlas inference", "Atlas improves batch throughput.", "https://example.com/relevant")
-        + story("Inference industry overview", "Inference performance " * 100, "https://example.com/general")
-        + story("Hardware performance", "Inference performance is improving.", "https://example.com/hardware"),
-        encoding="utf-8",
-    )
-
-    results = search(HistorySearchTool(tmp_path), "Atlas inference performance")
-
-    assert results[0]["url"] == "https://example.com/relevant"
-
-
-def test_version_numbers_do_not_match_unrelated_versions(tmp_path):
-    (tmp_path / "newsradar-2026-04-01.md").write_text(
-        story("GPT-5.6 pricing", "GPT-5.6 prices changed.", "https://example.com/gpt")
-        + story("Seedance 2.5", "Seedance now accepts 5 images.", "https://example.com/seedance"),
-        encoding="utf-8",
-    )
-
-    results = search(HistorySearchTool(tmp_path), "GPT-5.6 pricing")
-
-    assert [entry["url"] for entry in results] == ["https://example.com/gpt"]
+def test_title_weight_and_rare_project_name_rank_above_generic_hits(tmp_path):
+    archive(tmp_path, "".join([
+        entry("Summer report", URL + "/a", "Thermocline mapping"),
+        entry("Ocean mapping", URL + "/b", "Mapping expedition"),
+        entry("Thermocline mapping", URL + "/c", "Summer report"),
+        entry("Harbor mapping", URL + "/d", "Mapping currents"),
+    ]))
+    selected = search(tmp_path, "Thermocline mapping")
+    assert selected[0]["url"] == URL + "/c"
+    assert len(selected) == 3
 
 
-def test_dates_come_from_filename_and_current_or_future_digests_are_excluded(tmp_path):
-    for day in ("2025-01-01", "2026-04-01", "2026-04-02", "2026-04-03"):
-        (tmp_path / f"newsradar-{day}-en.md").write_text(
-            story("Atlas release", "Atlas release notes.", f"https://example.com/{day}"),
-            encoding="utf-8",
-        )
-    (tmp_path / "newsradar-2026-02-31.md").write_text("invalid date", encoding="utf-8")
-
-    results = search(HistorySearchTool(tmp_path), "Atlas")
-
-    assert [entry["url"] for entry in results] == ["https://example.com/2026-04-01"]
-
-
-def test_can_extend_history_window(tmp_path):
-    (tmp_path / "newsradar-2025-11-01.md").write_text(story("Atlas", "Atlas preview."), encoding="utf-8")
-    tool = HistorySearchTool(tmp_path)
-
-    assert search(tool, "Atlas") == []
-    assert len(asyncio.run(tool.execute({"query": "Atlas", "days": 365}, before=BEFORE))) == 1
+@pytest.mark.parametrize("age,days,available", [
+    (-2, 365, False), (0, 90, False), (1, 1, True), (2, 1, False),
+    (90, None, True), (91, None, False), (180, 365, True), (366, 365, False),
+])
+def test_digest_date_and_window_are_taken_from_filename(tmp_path, age, days, available):
+    archive(tmp_path, "# 2099-01-01\n" + entry("Algae bloom"), age=age)
+    (tmp_path / "newsradar-2024-02-31.md").write_text(entry("Algae", URL + "-bad"))
+    (tmp_path / "other-2024-06-01.md").write_text(entry("Algae", URL + "-stray"))
+    matches = search(tmp_path, "Algae", **({"days": days} if days else {}))
+    assert [row["url"] for row in matches] == ([URL] if available else [])
 
 
-def test_deduplicates_translations_and_excludes_current_url_before_limit(tmp_path):
-    original = story("Atlas preview", "Atlas preview.", "https://example.com/atlas")
-    (tmp_path / "newsradar-2026-04-01-en.md").write_text(original, encoding="utf-8")
-    (tmp_path / "newsradar-2026-04-01-zh.md").write_text(
-        story("Atlas 预览", "Atlas 预览。", "https://example.com/atlas/#section")
-        + "".join(story("Atlas extension", "Atlas extension.", f"https://example.com/{i}") for i in range(5)),
-        encoding="utf-8",
-    )
-    tool = HistorySearchTool(tmp_path)
-
-    results = search(tool, "Atlas")
-    assert len(results) == 3
-    assert len({entry["url"].split("#")[0].rstrip("/") for entry in results}) == 3
-    excluded = search(tool, "Atlas", exclude_url="https://example.com/atlas/#new")
-    assert len(excluded) == 3
-    assert all("/atlas" not in entry["url"] for entry in excluded)
+@pytest.mark.parametrize("ending", ["#methods", "/", "?fbclid=123", "/?utm_source=ref#details"])
+def test_exclude_and_collapse_urls_before_applying_limit(tmp_path, ending):
+    content = entry("Coastline", URL + ending)
+    content += "".join(entry("Coastline", URL + str(index)) for index in range(4))
+    archive(tmp_path, content, suffix="-en")
+    archive(tmp_path, content.replace("Coastline", "Coastline atlas"), suffix="-fr")
+    archive(tmp_path, entry("Coastline", URL + "0" + ending), age=2)
+    hits = search(tmp_path, "coastline", exclude=URL)
+    unique = {row["url"].split("?")[0].split("#")[0].rstrip("/") for row in hits}
+    assert len(unique) == len(hits) == 3 and URL not in unique
 
 
-def test_treats_tracking_and_slash_variants_as_the_same_story(tmp_path):
-    for day, url in enumerate(
-        [
-            "https://example.com/atlas/?edition=uk",
-            "https://example.com/atlas?utm_source=feed&edition=uk",
-            "https://example.com/atlas?edition=us",
-            "https://example.com:bad/atlas",
-        ],
-        start=1,
-    ):
-        (tmp_path / f"newsradar-2026-03-0{day}-en.md").write_text(
-            story("Atlas preview", "Atlas preview.", url), encoding="utf-8"
-        )
-    tool = HistorySearchTool(tmp_path)
-
-    results = search(tool, "Atlas", exclude_url="https://example.com/atlas?edition=uk")
-
-    assert {entry["url"] for entry in results} == {
-        "https://example.com/atlas?edition=us",
-        "https://example.com:bad/atlas",
-    }
-    malformed = search(tool, "Atlas", exclude_url="https://example.com:bad/atlas/#section")
-    assert "https://example.com:bad/atlas" not in {entry["url"] for entry in malformed}
+@pytest.mark.parametrize("tail", ["(sample)", "[tide]", "?part=(a)&stage=2"])
+def test_exclusion_uses_the_same_url_encoding_as_the_renderer(tmp_path, tail):
+    row = article(url=URL + tail)
+    publish(tmp_path, row)
+    assert len(search(tmp_path, "Lagoon")) == 1
+    assert not search(tmp_path, "Lagoon", exclude=str(row.url))
 
 
-def test_bounds_returned_summary_and_handles_missing_archive(tmp_path):
-    tool = HistorySearchTool(tmp_path / "missing")
-    assert search(tool, "Atlas") == []
-    assert not (tmp_path / "missing").exists()
-    assert search(HistorySearchTool(), "Atlas") == []
-
-    (tmp_path / "newsradar-2026-04-01.md").write_text(
-        story("Atlas", "Atlas " + "x" * 10000), encoding="utf-8",
-    )
-    results = search(HistorySearchTool(tmp_path), "Atlas")
-    assert len(results[0]["text"].split("Archived summary: ")[1]) == 500
+@pytest.mark.parametrize("query", [None, "", " \n", 9, [], {}])
+def test_query_must_be_nonblank_text(query):
+    with pytest.raises(ValueError, match="query"):
+        HistorySearchTool.validate_arguments({"query": query})
 
 
-def test_loads_archive_once_for_concurrent_queries(tmp_path, monkeypatch):
-    import src.processing.history as history
+@pytest.mark.parametrize("days", [True, 1.0, -3, 0, 366, "12", []])
+def test_window_must_be_an_integer_in_range(days):
+    with pytest.raises(ValueError, match="days"):
+        HistorySearchTool.validate_arguments({"query": "kelp", "days": days})
 
-    (tmp_path / "newsradar-2026-04-01.md").write_text(story("Atlas", "Atlas preview."), encoding="utf-8")
-    read_entries = history._read_entries
-    calls = []
 
-    def record_read(directory):
-        calls.append(directory)
-        return read_entries(directory)
+def test_source_credit_is_not_a_missing_summary(tmp_path):
+    archive(tmp_path, "### [Salt flats](https://sea.test/data)\n\ngoogle\\_news · Jasper · Jun 10\n\n---\n")
+    assert search(tmp_path, "Jasper") == []
+    found, = search(tmp_path, "salt")
+    assert "Jasper" not in found["text"]
 
-    monkeypatch.setattr(history, "_read_entries", record_read)
-    tool = HistorySearchTool(tmp_path)
 
-    async def queries():
+def test_excerpt_length_and_missing_archive(tmp_path):
+    assert search(tmp_path / "nonexistent", "urchin") == []
+    archive(tmp_path, entry("Urchin", summary="Rock " * 250 + "ENDMARK"))
+    hit, = search(tmp_path, "urchin")
+    excerpt = hit["text"].split("Archived summary: ", 1)[1]
+    assert excerpt.startswith("Rock") and len(excerpt) <= 500 and "ENDMARK" not in excerpt
+
+
+def test_registry_uses_utc_item_date_and_url_even_with_untrusted_overrides(tmp_path):
+    current = article()
+    current.published_at = datetime(2024, 6, 13, 1, tzinfo=timezone(timedelta(hours=8)))
+    archive(tmp_path, entry("Turtle", URL + "/same-day"), age=0)
+    archive(tmp_path, entry("Turtle") + entry("Turtle", URL + "/older"), age=1)
+    result = asyncio.run(ToolRegistry(tmp_path).execute(
+        "r1", "history", "history_search",
+        {"query": "turtle", "exclude_url": URL + "/older", "before": "2099-01-01"},
+        current_item=current,
+    ))
+    assert (result.request_id, result.block_id, result.tool) == ("r1", "history", "history_search")
+    assert [match["url"] for match in result.results] == [URL + "/older"]
+
+
+def test_concurrent_requests_share_one_lazy_index(tmp_path, monkeypatch):
+    archive(tmp_path, entry("Moonlit passage"))
+    read = Mock(wraps=history._read_entries)
+    monkeypatch.setattr(history, "_read_entries", read)
+
+    async def run():
+        cache = HistorySearchTool(tmp_path)
+        read.assert_not_called()
         return await asyncio.gather(*(
-            tool.execute({"query": "Atlas"}, before=BEFORE) for _ in range(3)
+            cache.execute({"query": word}, before=DAY)
+            for word in ["moonlit", "passage", "marine", "survey", "desert"]
         ))
 
-    assert all(asyncio.run(queries()))
-    assert calls == [tmp_path]
-
-
-@pytest.mark.parametrize("arguments", [{"query": " "}, {"query": "Atlas", "days": 0}, {"query": "Atlas", "days": True}])
-def test_rejects_invalid_tool_arguments(tmp_path, arguments):
-    with pytest.raises(ValueError):
-        asyncio.run(HistorySearchTool(tmp_path).execute(arguments))
-
-
-def test_registry_uses_current_item_context_instead_of_model_supplied_exclusions(tmp_path):
-    (tmp_path / "newsradar-2026-04-01.md").write_text(
-        story("Atlas preview", "Atlas preview.")
-        + story("Atlas earlier release", "Atlas release.", "https://example.com/earlier"),
-        encoding="utf-8",
-    )
-    (tmp_path / "newsradar-2026-04-03.md").write_text(
-        story("Atlas later release", "Atlas release.", "https://example.com/later"), encoding="utf-8",
-    )
-    result = asyncio.run(ToolRegistry(tmp_path).execute(
-        "tool-1", "background", "history_search", {"query": "Atlas", "before": "2099-01-01"},
-        current_item=SimpleNamespace(
-            url="https://example.com/story",
-            published_at=datetime(2026, 4, 2, tzinfo=timezone.utc),
-        ),
-    ))
-
-    assert result.tool == "history_search"
-    assert [entry["url"] for entry in result.results] == ["https://example.com/earlier"]
-
-
-def test_archived_summary_drops_line_start_escapes(tmp_path):
-    summary = "2026\\. Atlas ships.\n\\- faster"
-    (tmp_path / "newsradar-2026-04-01-en.md").write_text(story("Atlas", summary), encoding="utf-8")
-
-    results = search(HistorySearchTool(tmp_path), "Atlas")
-
-    assert "2026. Atlas ships.\n- faster" in results[0]["text"]
+    results = asyncio.run(run())
+    assert [len(batch) for batch in results] == [1, 1, 1, 1, 0]
+    read.assert_called_once()

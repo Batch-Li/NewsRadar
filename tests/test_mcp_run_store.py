@@ -1,236 +1,187 @@
-from __future__ import annotations
+"""Persistent stage transitions, recovery, and identifier isolation."""
 
-from pathlib import Path
+import json
+import os
+from datetime import datetime
 
 import pytest
 
-from src.common import files as file_utils
-from src.mcp.run_store import RunStore
+from src.mcp.run_store import InvalidStageError, RunStore
 
 
-def test_create_run_writes_meta(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-
-    run_id = store.create_run()
-    meta = store.load_meta(run_id)
-
-    assert run_id.startswith("run-")
-    assert meta["run_id"] == run_id
-    assert "created_at" in meta
+STAGES = ("raw", "scored", "filtered", "enriched")
+FILTER_STATS = {"filtered_count": 1, "topic_removed": 2, "reanalysis_removed": 1, "balanced_removed": 3}
+LATER_STATS = {"enrichment_status": "success", "enriched_count": 1, "citation_count": 2,
+               "summary_path": "last", "summary_language": "fr"}
 
 
-def test_create_run_rejects_existing_id_without_changing_artifacts(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-existing")
-    store.save_items(run_id, "raw", [{"title": "original"}])
-    store.save_items(run_id, "scored", [{"title": "scored"}])
-    store.save_summary(run_id, "en", "original summary")
-    original_meta = store.load_meta(run_id)
+@pytest.fixture
+def store(tmp_path):
+    return RunStore(tmp_path / "journal")
 
+
+@pytest.fixture
+def completed(store):
+    run = store.create_run("evening")
+    for stage in STAGES:
+        store.save_items(run, stage, [{"id": "initial", "at": stage}])
+    for lang in ("fr", "en"):
+        store.save_summary(run, lang, "old")
+    store.update_meta(run, {
+        "config_path": "reader.json", "raw_count": 8, "fetch_status": "success",
+        "scored_count": 7, "selected_count": 6, **FILTER_STATS, **LATER_STATS,
+    })
+    return run
+
+
+def test_create_run_writes_meta(store):
+    name = store.create_run()
+    path = store.run_dir(name) / "meta.json"
+    record = json.loads(path.read_text())
+    assert record == store.load_meta(name)
+    assert record["run_id"] == name
+    assert datetime.fromisoformat(record["created_at"]).tzinfo
+    assert store.latest_stage(name) is None
+
+
+def test_create_run_rejects_existing_id_without_changing_artifacts(store, completed):
+    before = {p.name: p.read_bytes() for p in store.run_dir(completed).iterdir()}
     with pytest.raises(FileExistsError):
-        store.create_run(run_id)
-
-    assert store.load_items(run_id, "raw") == [{"title": "original"}]
-    assert store.load_items(run_id, "scored") == [{"title": "scored"}]
-    assert store.load_summary(run_id, "en") == "original summary"
-    assert store.load_meta(run_id) == original_meta
+        store.create_run(completed)
+    assert before == {p.name: p.read_bytes() for p in store.run_dir(completed).iterdir()}
 
 
-def test_save_and_load_stage_items(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-fixed")
-    items = [{"title": "foo"}, {"title": "bar"}]
-
-    path = store.save_items(run_id, "raw", items)
-    loaded = store.load_items(run_id, "raw")
-
-    assert path.name == "raw_items.json"
-    assert loaded == items
-    assert store.has_stage(run_id, "raw") is True
+@pytest.mark.parametrize("stage", STAGES)
+def test_save_and_load_stage_items(store, stage):
+    run = store.create_run("Morning.1")
+    records = [{"id": "海", "stats": {"score": 0.32}}, {"id": "night", "title": None}]
+    file = store.save_items(run, stage, records)
+    assert file == store.run_dir(run) / f"{stage}_items.json"
+    assert json.loads(file.read_text()) == store.load_items(run, stage) == records
+    assert store.has_stage(run, stage)
+    assert store.latest_stage(run) == stage
 
 
-def test_update_meta_sets_updated_at(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-meta")
-
-    meta = store.update_meta(run_id, {"status": "done"})
-
-    assert meta["status"] == "done"
-    assert "updated_at" in meta
-
-
-def test_save_and_load_summary(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-summary")
-
-    saved = store.save_summary(run_id, "zh", "# 摘要")
-    content = store.load_summary(run_id, "zh")
-
-    assert saved.name == "summary-zh.md"
-    assert content == "# 摘要"
+def test_update_meta_sets_updated_at(store):
+    run = store.create_run()
+    store.update_meta(run, {"hours": 9})
+    meta = store.update_meta(run, {"raw_count": 2})
+    assert datetime.fromisoformat(meta["updated_at"]) >= datetime.fromisoformat(meta["created_at"])
+    assert (meta["hours"], meta["raw_count"]) == (9, 2)
+    assert store.load_meta(run) == meta
 
 
-def test_saving_upstream_stage_invalidates_downstream_artifacts(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-invalidation")
-    for stage in ("raw", "scored", "filtered", "enriched"):
-        store.save_items(run_id, stage, [{"stage": stage}])
-    store.save_summary(run_id, "en", "old summary")
-    store.update_meta(
-        run_id,
-        {
-            "raw_count": 3,
-            "scored_count": 2,
-            "filtered_count": 1,
-            "reanalysis_filtered_count": 1,
-            "balanced_digest_removed": 0,
-            "enrichment_status": "success",
-            "summary_stage": "enriched",
-        },
-    )
-
-    store.save_items(run_id, "scored", [{"stage": "new scored"}])
-
-    assert store.has_stage(run_id, "raw") is True
-    assert store.has_stage(run_id, "scored") is True
-    assert store.has_stage(run_id, "filtered") is False
-    assert store.has_stage(run_id, "enriched") is False
-    with pytest.raises(FileNotFoundError):
-        store.load_summary(run_id, "en")
-    meta = store.load_meta(run_id)
-    assert meta["raw_count"] == 3
-    assert meta["scored_count"] == 2
-    assert "filtered_count" not in meta
-    assert "reanalysis_filtered_count" not in meta
-    assert "balanced_digest_removed" not in meta
-    assert "enrichment_status" not in meta
-    assert "summary_stage" not in meta
+def test_save_and_load_summary(store):
+    run = store.create_run()
+    markdown = "## Report\n\n☕\n"
+    path = store.save_summary(run, "pt-BR", markdown)
+    assert path.name == "summary-pt-BR.md"
+    assert store.load_summary(run, "pt-BR") == markdown
 
 
-def test_failed_enrichment_discards_old_results_but_keeps_filter_stats(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run()
-    store.save_items(run_id, "filtered", [{"id": "selected"}])
-    store.save_items(run_id, "enriched", [{"id": "old"}])
-    for language in ("en", "zh"):
-        store.save_summary(run_id, language, "stale")
-    store.update_meta(run_id, {
-        "reanalysis_filtered_count": 2,
-        "enriched_count": 1,
-        "citation_count": 3,
-        "summary_stage": "enriched",
-    })
-
-    store.invalidate_from(run_id, "enriched")
-
-    assert store.latest_stage(run_id) == "filtered"
-    assert store.load_items(run_id, "filtered") == [{"id": "selected"}]
-    assert not store.has_stage(run_id, "enriched")
-    for language in ("en", "zh"):
+@pytest.mark.parametrize("stage", STAGES)
+def test_saving_upstream_stage_invalidates_downstream_artifacts(store, completed, stage):
+    store.save_items(completed, stage, [])
+    assert store.latest_stage(completed) == stage
+    assert store.load_items(completed, stage) == []
+    for previous in STAGES[:STAGES.index(stage)]:
+        assert store.load_items(completed, previous)[0]["at"] == previous
+    for later in STAGES[STAGES.index(stage) + 1:]:
+        assert not store.has_stage(completed, later)
+    for lang in ("fr", "en"):
         with pytest.raises(FileNotFoundError):
-            store.load_summary(run_id, language)
-    meta = store.load_meta(run_id)
-    assert meta["reanalysis_filtered_count"] == 2
-    assert not {"enriched_count", "citation_count", "summary_stage"} & meta.keys()
+            store.load_summary(completed, lang)
+    meta = store.load_meta(completed)
+    assert "summary_language" not in meta
+    if stage in ("raw", "scored"):
+        assert set(meta).isdisjoint(FILTER_STATS)
+    if stage != "enriched":
+        assert set(meta).isdisjoint(LATER_STATS)
 
 
-def test_invalidating_raw_clears_stage_results_but_keeps_run_context(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run()
-    store.save_items(run_id, "raw", [])
-    store.save_items(run_id, "scored", [])
-    store.update_meta(run_id, {
-        "config_path": "config.json", "raw_count": 0, "fetch_status": "success",
-        "fetch_report": {}, "scored_count": 0, "selected_count": 0,
-    })
-
-    store.invalidate_from(run_id, "raw")
-
-    assert store.latest_stage(run_id) is None
-    meta = store.load_meta(run_id)
-    assert meta["config_path"] == "config.json"
-    assert not {"raw_count", "fetch_status", "fetch_report", "scored_count", "selected_count"} & meta.keys()
+def test_failed_enrichment_discards_old_results_but_keeps_filter_stats(store, completed):
+    store.invalidate_from(completed, "enriched")
+    assert store.latest_stage(completed) == "filtered"
+    meta = store.load_meta(completed)
+    assert FILTER_STATS.items() <= meta.items()
+    assert set(meta).isdisjoint(LATER_STATS)
+    assert not list(store.run_dir(completed).glob("summary-*.md"))
 
 
-def test_unsupported_stage_raises(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-invalid-stage")
-
-    with pytest.raises(ValueError, match="Unsupported stage"):
-        store.save_items(run_id, "unknown", [])
-
-
-def test_missing_run_raises(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-
-    with pytest.raises(FileNotFoundError, match="Run not found"):
-        store.run_dir("missing-run")
+def test_invalidating_raw_clears_stage_results_but_keeps_run_context(store, completed):
+    store.invalidate_from(completed, "raw")
+    assert store.latest_stage(completed) is None
+    assert {f.name for f in store.run_dir(completed).iterdir()} == {"meta.json"}
+    meta = store.load_meta(completed)
+    assert meta["config_path"] == "reader.json"
+    assert meta["run_id"] == completed
+    assert set(meta).isdisjoint({"raw_count", "fetch_status", "scored_count", "selected_count",
+                                *FILTER_STATS, *LATER_STATS})
 
 
-def test_rejects_path_traversal_run_id(tmp_path: Path) -> None:
-    store = RunStore(tmp_path / "runs")
-
-    with pytest.raises(ValueError, match="Invalid run_id"):
-        store.create_run("../outside")
-
-    assert not (tmp_path / "outside").exists()
+def test_unsupported_stage_raises(store, completed):
+    for method in (store.load_items, store.has_stage, store.invalidate_after):
+        with pytest.raises(InvalidStageError):
+            method(completed, "draft")
+    assert store.latest_stage(completed) == "enriched"
 
 
-def test_rejects_unsafe_summary_language(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-summary-safe")
-
-    with pytest.raises(ValueError, match="Invalid summary language"):
-        store.save_summary(run_id, "../zh", "# unsafe")
+def test_missing_run_raises(store):
+    with pytest.raises(FileNotFoundError):
+        store.load_meta("unknown")
+    assert store.list_runs() == []
 
 
-def test_missing_artifact_raises(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-missing-file")
-
-    with pytest.raises(FileNotFoundError, match="Artifact not found"):
-        store.read_json(run_id, "does-not-exist.json")
-
-
-def test_list_runs_returns_desc_order(tmp_path: Path) -> None:
-    store = RunStore(tmp_path)
-    run1 = store.create_run("run-1")
-    store.update_meta(run1, {"seq": 1})
-    run2 = store.create_run("run-2")
-    store.save_items(run2, "raw", [])
-    store.save_items(run2, "filtered", [])
-    store.update_meta(run2, {"seq": 2})
-
-    runs = store.list_runs(limit=10)
-
-    assert runs[0]["run_id"] == "run-2"
-    assert runs[0]["stages"] == {"raw": True, "scored": False, "filtered": True, "enriched": False}
-    assert runs[1]["run_id"] == "run-1"
-    assert not any(runs[1]["stages"].values())
+@pytest.mark.parametrize("name", ["../../escape", "day/01", "/root", "a..b", "a\\b", ".", "-file"])
+def test_rejects_path_traversal_run_id(store, name):
+    with pytest.raises(ValueError):
+        store.create_run(name)
+    with pytest.raises(ValueError):
+        store.run_dir(name)
 
 
-@pytest.mark.parametrize(
-    ("filename", "save"),
-    [
-        ("raw_items.json", lambda store, run_id: store.save_items(run_id, "raw", [])),
-        ("summary-en.md", lambda store, run_id: store.save_summary(run_id, "en", "new")),
-    ],
-)
-def test_replace_failure_preserves_destination_and_cleans_temp(
-    tmp_path: Path, monkeypatch, filename, save
-) -> None:
-    store = RunStore(tmp_path)
-    run_id = store.create_run("run-atomic")
-    destination = store.run_dir(run_id) / filename
-    destination.write_text("existing", encoding="utf-8")
+@pytest.mark.parametrize("locale", ["../zh", "en/fr", "en.md", "", "fr\\file"])
+def test_rejects_unsafe_summary_language(store, locale):
+    name = store.create_run()
+    with pytest.raises(ValueError):
+        store.save_summary(name, locale, "unsafe")
+    with pytest.raises(ValueError):
+        store.load_summary(name, locale)
 
-    def fail_replace(source, target):
-        raise OSError("replace failed")
 
-    monkeypatch.setattr(file_utils.os, "replace", fail_replace)
+def test_missing_artifact_raises(store):
+    name = store.create_run()
+    with pytest.raises(FileNotFoundError):
+        store.load_items(name, "scored")
+    with pytest.raises(FileNotFoundError):
+        store.load_summary(name, "es")
 
-    with pytest.raises(OSError, match="replace failed"):
-        save(store, run_id)
 
-    assert destination.read_text(encoding="utf-8") == "existing"
-    assert list(destination.parent.glob(f".{destination.name}.*.tmp")) == []
+def test_list_runs_returns_desc_order(store):
+    for number, name in enumerate(("winter", "summer", "autumn"), 1):
+        store.create_run(name)
+        store.update_meta(name, {"created_at": f"2025-0{number}-01T00:00:00Z"})
+    store.save_items("autumn", "raw", [])
+    listing = store.list_runs(limit=2)
+    assert [entry["run_id"] for entry in listing] == ["autumn", "summer"]
+    assert listing[0]["stages"]["raw"]
+    assert not listing[1]["stages"]["raw"]
+
+
+@pytest.mark.parametrize("output", ["meta", "items", "markdown"])
+def test_replace_failure_preserves_destination_and_cleans_temp(store, completed, monkeypatch, output):
+    directory = store.run_dir(completed)
+    writes = {
+        "meta": lambda: store.update_meta(completed, {"raw_count": 100}),
+        "items": lambda: store.save_items(completed, "enriched", [{"id": "new"}]),
+        "markdown": lambda: store.save_summary(completed, "fr", "new"),
+    }
+    before = {file.name: file.read_bytes() for file in directory.iterdir()}
+
+    def blocked(src, dst):
+        raise PermissionError("read-only archive")
+
+    monkeypatch.setattr(os, "replace", blocked)
+    with pytest.raises(PermissionError):
+        writes[output]()
+    assert {file.name: file.read_bytes() for file in directory.iterdir()} == before

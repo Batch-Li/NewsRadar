@@ -52,7 +52,6 @@ button{text-decoration:none!important;touch-action:manipulation}
 .story{display:grid;grid-template-columns:30px minmax(0,1fr) auto;gap:12px;width:100%;text-align:left;white-space:normal;padding:14px 0;border-bottom:1px solid var(--line);align-items:start}
 .story:active{background:#f4f7fc}
 .story .badge{height:30px;width:30px;font-size:16px;border-radius:9px;margin-top:3px}
-.story .badge.xiaohongshu{font-size:8.6px}
 .story .badge.github{font-size:12px}
 .storyBody{font-size:16px;line-height:1.45;font-weight:510;overflow-wrap:anywhere}
 .storyBody small{display:block;font-weight:400;font-size:12px;margin-top:5px}

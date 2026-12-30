@@ -16,6 +16,31 @@ function ingest(lib,items,at=1000,status='direct',extra={},translate){
 const a=headline('zhihu','1','市图书馆开放夜间自习室');
 const b=headline('weibo','2','市博物馆调整开放时间');
 
+test('Baidu and Toutiao survive backups as public charts without adding search permissions',()=>{
+  const lib=library();
+  const baidu={platform:'baidu',url:'https://www.baidu.com/s?wd=city',title:'城市书房开放',rank:1};
+  const toutiao={platform:'toutiao',url:'https://www.toutiao.com/trending/123/',title:'城市交通调整',rank:2};
+  lib.follow('城市','本地',['baidu','toutiao','weibo']);
+  ingest(lib,[baidu,toutiao]);
+  lib.favorite(lib.meta(baidu).id);
+  ingest(lib,[baidu,{...toutiao,title:'城市交通调整公告'}],2000);
+  const backup=lib.export(), restored=library(backup);
+  assert.deepEqual(Array.from(restored.searches(),job=>job.site),['weibo']);
+  assert.equal(restored.list({view:'saved'})[0].platform,'baidu');
+  assert.equal(restored.list({source:'toutiao'})[0].timeline.length,2);
+  assert.equal(restored.list().filter(item=>item.public).length,2);
+  backup.items[0].url='https://example.org/fake';
+  assert.equal(library(backup).list().length,1);
+});
+
+test('Chart and timeline buttons distinguish web searches, topics and articles',()=>{
+  vm.runInNewContext(fs.readFileSync('desktop/ui/reader.js','utf8'),{window,URL});
+  const {sourceAction}=window.newsReader({});
+  assert.equal(sourceAction('https://www.baidu.com/s?wd=city'),'相关搜索');
+  assert.equal(sourceAction('https://www.toutiao.com/trending/123/'),'查看话题');
+  assert.equal(sourceAction('https://www.toutiao.com/article/123/','查看原文'),'查看原文');
+});
+
 test('Follows match original and translated titles, with categories, muting and explicit read state',()=>{
   const lib=library();
   const english=headline('hackernews','news','The new AI libraries');
@@ -140,7 +165,7 @@ test('Different numbers, denials and inverse direction override near-identical h
   const lib=library();
   const titles=['城市轨道交通集团宣布下月增加 20 辆新列车','城市轨道交通集团宣布下月增加 30 辆新列车',
     '城市轨道交通集团否认下月增加 20 辆新列车','城市轨道交通集团宣布下月减少 20 辆新列车'];
-  ingest(lib,titles.map((t,i)=>headline(['weibo','zhihu','douyin','xiaohongshu'][i],i,t)));
+  ingest(lib,titles.map((t,i)=>headline(['weibo','zhihu','douyin','bilibili'][i],i,t)));
   assert.equal(lib.list(all).length,4);
 });
 
@@ -305,10 +330,9 @@ test('Search scopes migrate CCTV only, stay independent per word, and do not wid
 });
 
 test('A blocked platform cannot stop other searches or pass on tokens and off-site links',async()=>{
-  const sites=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
+  const sites=['weibo','zhihu','bilibili','douyin'];
   const urls=['https://weibo.com/detail/42','https://www.zhihu.com/question/123/answer/456',
-    'https://www.bilibili.com/video/BV1abc','https://www.douyin.com/video/12345',
-    'https://www.xiaohongshu.com/search_result/0123456789abcdef01234567?xsec_token=private'];
+    'https://www.bilibili.com/video/BV1abc','https://www.douyin.com/video/12345?token=private'];
   const calls=[],state={items:[],health:{},prefs:{sources:[]},page:'overview'};
   const api=async(action,{keyword,site})=>{
     assert.equal(action,'searchNews');
@@ -326,7 +350,24 @@ test('A blocked platform cannot stop other searches or pass on tokens and off-si
   const html=reader.following();
   assert.deepEqual(calls.sort(),[...sites].sort());
   assert.match(html,/需登录/);
-  assert.match(html,/航天xiaohongshu/);
-  assert.equal((html.match(/class="eventMain"/g)||[]).length,4);
+  assert.match(html,/航天douyin/);
+  assert.equal((html.match(/class="eventMain"/g)||[]).length,3);
   assert.doesNotMatch(html,/航天bad/);
+});
+
+test('Retired search permissions and charts are ignored while explicit bookmarks survive',()=>{
+  const lib=library();
+  ingest(lib,[a,b]);
+  lib.favorite(lib.meta(a).id);
+  const data=lib.export();
+  for(const row of data.items)row.platform='retired';
+  data.follows=[{keyword:'图书馆',sites:['retired','weibo']},{keyword:'开放',sites:['retired']}];
+  const restored=library(library(data).export());
+  assert.deepEqual(Array.from(restored.searches(),j=>j.site),['weibo']);
+  assert.equal(restored.list().length,0);
+  assert.equal(restored.list(all).length,0);
+  const saved=restored.list({view:'saved'});
+  assert.equal(saved.length,1);
+  assert.equal(saved[0].url,a.url);
+  assert.equal(saved[0].title,a.title);
 });

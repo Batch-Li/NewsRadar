@@ -1,81 +1,62 @@
-"""Base scraper interface."""
+"""Shared adapter contract and accounting for independent requests."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Awaitable, List, Literal
+from typing import Literal
 
 import httpx
 
 from ..models import ContentItem
 
-# Metadata flag for items whose ``url`` is a stand-in (for example the feed URL
-# of an RSS entry that has no link) rather than a link to that item.
 URL_IS_FALLBACK_KEY = "url_is_fallback"
+FetchStatus = Literal["success", "empty", "partial_failure", "failure"]
+
+
+def describe_error(error: Exception) -> str:
+    return f"{type(error).__name__}: {error}"
 
 
 @dataclass
 class FetchResult:
-    """Items and diagnostics from one fetch, including empty successful requests."""
+    """An empty response still counts as a reachable target."""
 
-    items: List[ContentItem] = field(default_factory=list)
+    items: list[ContentItem] = field(default_factory=list)
     failures: dict[str, str] = field(default_factory=dict)
     successful: int = 0
 
     @property
-    def status(self) -> Literal["success", "empty", "partial_failure", "failure"]:
+    def status(self) -> FetchStatus:
         if self.failures:
-            return "partial_failure" if self.successful or self.items else "failure"
+            if self.successful or self.items:
+                return "partial_failure"
+            return "failure"
         return "success" if self.items else "empty"
 
     def fail(self, source: str, error: Exception) -> None:
-        self.failures[source] = f"{type(error).__name__}: {error}"
+        self.failures[source] = describe_error(error)
 
-    async def collect(self, source: str, request: Awaitable[List[ContentItem]]) -> None:
-        """Collect an independent request without losing other sources' results."""
+    async def collect(self, source: str, request: Awaitable[list[ContentItem]]) -> None:
         try:
-            items = await request
-        except Exception as exc:
-            self.fail(source, exc)
+            batch = await request
+            self.items.extend(batch)
+        except Exception as error:
+            self.fail(source, error)
         else:
-            self.items.extend(items)
             self.successful += 1
 
 
 class BaseScraper(ABC):
-    """Abstract base class for all scrapers."""
+    """Adapters borrow the client's connection pool for the duration of a run."""
 
     def __init__(self, config: dict, http_client: httpx.AsyncClient):
-        """Initialize scraper.
-
-        Args:
-            config: Scraper-specific configuration
-            http_client: Shared async HTTP client
-        """
         self.config = config
         self.client = http_client
 
     @abstractmethod
     async def fetch(self, since: datetime) -> FetchResult:
-        """Fetch content items published since the given time.
-
-        Args:
-            since: Only fetch items published after this time
-
-        Returns:
-            FetchResult: Items, successful request count, and named failures
-        """
-        pass
+        """Return items in the collection window and target-level diagnostics."""
 
     def _generate_id(self, source_type: str, subtype: str, native_id: str) -> str:
-        """Generate unique content item ID.
-
-        Args:
-            source_type: Source type (github, hackernews, etc.)
-            subtype: Content subtype (event, release, story, etc.)
-            native_id: Native ID from the source platform
-
-        Returns:
-            str: Unique ID in format {source}:{subtype}:{native_id}
-        """
         return f"{source_type}:{subtype}:{native_id}"

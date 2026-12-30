@@ -9,6 +9,7 @@ import java.security.MessageDigest;
 import java.text.Normalizer;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -19,8 +20,8 @@ import java.util.Set;
 
 /** Local ranking is deliberately independent of paid model calls. */
 final class LocalEdition {
-    private static final String[] IDS={"weibo","zhihu","bilibili","douyin","xiaohongshu","twitter","reddit","github","hackernews"};
-    private static final String[] NAMES={"微博","知乎","B 站","抖音","小红书","X","Reddit","GitHub","Hacker News"};
+    private static final String[] IDS={"weibo","zhihu","bilibili","douyin","baidu","toutiao","twitter","reddit","github","hackernews"};
+    private static final String[] NAMES={"微博","知乎","B 站","抖音","百度","今日头条","X","Reddit","GitHub","Hacker News"};
     private final List<Item> items=new ArrayList<>();
     private final int limit;
 
@@ -31,12 +32,26 @@ final class LocalEdition {
         return false;
     }
 
+    static JSONArray selectedSources(JSONArray selected) {
+        JSONArray kept=new JSONArray();
+        if (selected==null) return new JSONArray(Arrays.asList(IDS));
+        boolean retired=false;
+        for (int i=0;i<selected.length();i++) {
+            String id=selected.optString(i);
+            if (!"rss".equals(id)&&!Arrays.asList(IDS).contains(id)) retired=true;
+            else if (!contains(kept,id)) kept.put(id);
+        }
+        // The old nine-source preset contained all eight continuing charts and one retired chart.
+        boolean legacy=retired&&selected.length()==9&&kept.length()==8
+                &&!contains(kept,"baidu")&&!contains(kept,"toutiao")&&!contains(kept,"rss");
+        return legacy?new JSONArray(Arrays.asList(IDS)):kept;
+    }
+
     static JSONArray sources(JSONObject prefs) {
-        JSONArray result=new JSONArray(), selected=prefs.optJSONArray("sources"), global=prefs.optJSONArray("publicFeeds");
-        for (int i=0;i<IDS.length;i++) {
-            String id=IDS[i];
+        JSONArray result=new JSONArray(), selected=selectedSources(prefs.optJSONArray("sources")), global=prefs.optJSONArray("publicFeeds");
+        for (String id:IDS) {
             if (!contains(selected,id)) continue;
-            if (i>=5&&!id.equals("hackernews")) {
+            if (id.equals("twitter")||id.equals("reddit")||id.equals("github")) {
                 String field=id.equals("twitter")?"xFeed":id;
                 if (global!=null?!contains(global,id):!prefs.optString(field,"").trim().isEmpty()) continue;
             }
@@ -100,7 +115,7 @@ final class LocalEdition {
             if (!contains(enabled,id)) continue;
             long age=now-OffsetDateTime.parse(board.getString("time")).toInstant().toEpochMilli();
             boolean daily=board.optBoolean("snapshot");
-            long ttl=(id.equals("xiaohongshu")?(daily?24:2):id.equals("reddit")&&daily?48:12)*3600_000L;
+            long ttl=(id.equals("reddit")&&daily?48:12)*3600_000L;
             if (age< -300_000L||age>=ttl) continue;
             JSONArray rows=board.getJSONArray("entries");
             for (int j=0;j<Math.min(rows.length(),take);j++) {
@@ -109,7 +124,7 @@ final class LocalEdition {
                 String text=title+"\n"+fold(PublicCharts.summary(row.getString("title"),row.optString("detail","")));
                 if (applies(rules,text,"block")) continue;
                 int priority=applies(rules,text,"reduce")?2:applies(follows,text,null)?0:1;
-                Item item=new Item(row,NAMES[java.util.Arrays.asList(IDS).indexOf(id)],title,priority);
+                Item item=new Item(row,NAMES[Arrays.asList(IDS).indexOf(id)],title,priority);
                 if (!item.identity.isEmpty()) result.items.add(item);
             }
         }

@@ -47,7 +47,6 @@ final class PlatformSearch {
             case "zhihu" -> "https://www.zhihu.com/search?type=content&q="+q;
             case "bilibili" -> "https://search.bilibili.com/all?keyword="+q;
             case "douyin" -> "https://www.douyin.com/search/"+q+"?type=video";
-            case "xiaohongshu" -> "https://www.xiaohongshu.com/search_result?keyword="+q;
             default -> throw new IllegalArgumentException();
         };
     }

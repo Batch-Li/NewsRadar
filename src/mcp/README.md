@@ -1,125 +1,89 @@
 # NewsRadar MCP
 
-NewsRadar includes a built-in MCP server that exposes the native NewsRadar pipeline as staged tools and read-only resources.
-
-The MCP layer does not reimplement NewsRadar business logic. It reuses the existing fetch, score, filter, enrich, and summarize modules from the main codebase.
+Use the local stdio server to inspect a briefing at any stage. Start with `hz_validate_config`. If the configuration is ready, choose `hz_run_pipeline` for a complete briefing or `hz_fetch_items` to inspect the input before spending model tokens. Keep the returned `run_id`.
 
 ## Tools
 
-| Tool | Description |
+Use a JSON object for tool arguments. An invocation can succeed while reporting missing credentials, no new items or a delivery failure. Check `ok`, then inspect `data` or `error`.
+
+| Tool | Inputs and effect |
 | --- | --- |
-| `hz_validate_config` | Validate NewsRadar config and required environment variables |
-| `hz_fetch_items` | Fetch and deduplicate content into the `raw` stage |
-| `hz_score_items` | Score items from a stage into `scored` |
-| `hz_filter_items` | Filter scored items into `filtered` |
-| `hz_enrich_items` | Enrich filtered items into `enriched` |
-| `hz_generate_summary` | Generate markdown from a stage |
-| `hz_run_pipeline` | Run fetch -> score -> filter -> enrich -> summarize |
-| `hz_list_runs` | List recent run artifacts |
-| `hz_get_run_meta` | Read metadata for a run |
-| `hz_get_run_stage` | Read items from a run stage |
-| `hz_get_run_summary` | Read a generated summary |
-| `hz_get_metrics` | Read in-memory server metrics |
+| `hz_validate_config` | Checks the workspace, profiles and source selection. Review `missing_env` and `warnings`. Use `check_env: false` for a structural check. |
+| `hz_fetch_items` | Starts a run, collects selected sources and stores merged input in `raw`. Optional `hours` and unused `run_id`. |
+| `hz_score_items` | Classifies and analyzes items from `raw`, producing `scored`. |
+| `hz_filter_items` | Reads `scored`, applies selection and writes `filtered`. Optional `threshold` overrides profile thresholds. Set `topic_dedup: false` to skip topic merging. |
+| `hz_enrich_items` | Builds language-specific sections from `filtered` and writes `enriched`. |
+| `hz_generate_summary` | Renders a saved stage for one `language`. Omit `source_stage` to use the latest available stage. |
+| `hz_run_pipeline` | Combines collection through rendering. Accepts `hours`, `sources`, `threshold`, `topic_dedup`, `enrich`, `languages` and `save_to_newsradar_data`. |
+| `hz_list_runs` | Lists recent runs, with `limit` defaulting to 20. |
+| `hz_get_run_meta` | Reads the run context, progress and counts. |
+| `hz_get_run_stage` | Reads `stage` for a run, up to `max_items` (default 200). |
+| `hz_get_run_summary` | Reads the saved Markdown for `language`, defaulting to the last language generated. |
+| `hz_get_metrics` | Reports operation counts, timing and errors for this server process. |
+| `hz_send_webhook` | Sends the supplied `date`, `summary`, `language`, `important_items`, `all_items` and `result` through the configured webhook. Confirm the destination before calling. |
+
+Pass `run_id` to each stage after fetching and to all three `hz_get_run_*` tools. The processing stages accept `source_stage` to override their usual input. The tools that load settings accept `newsradar_path` and `config_path`. Later stages reuse paths recorded at fetch time unless overridden. Keep the same configuration available throughout a run.
+
+For example, call `hz_run_pipeline` with the following arguments to generate a small preview. This makes network and model requests.
+
+```json
+{
+  "hours": 12,
+  "sources": ["rss"],
+  "languages": ["en"],
+  "threshold": 7,
+  "enrich": false,
+  "save_to_newsradar_data": false
+}
+```
+
+Use source keys from [configuration](../../docs/configuration.md#information-sources). A source filter narrows enabled subscriptions. Omit `hours` to use `collection.time_window_hours` (normally 24). Supply a positive integer to override it. The pipeline uses `ai.languages` unless overridden. For a single summary, specify `language` explicitly when the choice matters.
 
 ## Resources
 
-- `newsradar://server/info`
-- `newsradar://metrics`
-- `newsradar://runs`
-- `newsradar://runs/{run_id}/meta`
-- `newsradar://runs/{run_id}/items/{stage}`
-- `newsradar://runs/{run_id}/summary/{language}`
-- `newsradar://config/effective`
+| URI | Returns |
+| --- | --- |
+| `newsradar://server/info` | Server information |
+| `newsradar://metrics` | Process metrics |
+| `newsradar://config/effective` | Resolved settings with sensitive fields redacted |
+| `newsradar://runs` | Recent runs |
+| `newsradar://runs/{run_id}/meta` | Run metadata |
+| `newsradar://runs/{run_id}/items/{stage}` | Stored items for a stage |
+| `newsradar://runs/{run_id}/summary/{language}` | One generated summary |
+
+Substitute the actual ID, stage and language without braces. Effective settings and run data can contain private feed names, article text and paths. Share only the fields required for diagnosis.
 
 ## Install and Start
 
-```bash
-uv sync
-uv run newsradar-mcp
-```
-
-| Option | Default | Description |
-|--------|---------|-------------|
-| `-l`, `--log-level LEVEL` | `INFO` | Logging level (DEBUG/INFO/WARNING/ERROR/CRITICAL) |
-
-The server runs over stdio and is intended to be launched by an MCP client. Stdout is reserved for the MCP protocol; progress, logs, warnings, and errors are written to stderr through one shared Rich console.
+From a checkout with Python 3.11.5 or later, run `uv sync`. Configure your [MCP client](integration.md) to launch `uv run newsradar-mcp`. Logs default to `INFO`. Use `-l WARNING` or `--log-level WARNING` for quieter operation.
 
 ### Workspace and application version
 
-The server uses the NewsRadar version that launched `newsradar-mcp`. `newsradar_path`
-(or `NEWSRADAR_PATH`) selects the workspace for configuration, Profiles, and
-credentials; it does not switch the running Python modules. An explicitly
-selected workspace needs to be an existing directory, but does not need to
-contain Python source. A missing explicit path is an error.
-
-The default config is `<workspace>/data/config.json`. Relative Profile paths are
-resolved from the workspace. To use another NewsRadar code revision, launch the
-server with that revision's environment.
+The launcher determines which installed code runs. The workspace supplies configuration, profiles and local data. Set `NEWSRADAR_PATH` or pass `newsradar_path` to point at a different workspace. A relative `config_path` resolves against that workspace and defaults to `data/config.json`. Changing a workspace path does not switch Python packages.
 
 ## Run Artifacts
 
-Each run writes artifacts under `data/mcp-runs/<run_id>/`:
+Runs normally live in `data/mcp-runs/<run_id>/`. A fresh ID prevents an existing run from being overwritten (`HZ_RUN_ID_EXISTS`).
 
-- `meta.json`
-- `raw_items.json`
-- `scored_items.json`
-- `filtered_items.json`
-- `enriched_items.json`
-- `summary-<lang>.md`
+```text
+meta.json
+raw_items.json
+scored_items.json
+filtered_items.json
+enriched_items.json
+summary-en.md
+summary-zh.md
+```
 
-Both `hz_fetch_items` and `hz_run_pipeline` use
-`collection.time_window_hours` when `hours` is omitted or null (24 hours by
-default in the config). An explicit positive `hours` overrides the setting,
-just like the CLI's `--hours`.
-
-When `language` is omitted or null, `hz_generate_summary` and `hz_send_webhook`
-use the first entry in `ai.languages` (`en` if empty). `hz_get_run_summary`
-reads the most recently generated language for that run (`zh` for legacy runs
-without language metadata). Pass `language` explicitly to select another version.
-
-Fetch responses and run metadata include `fetch_status` and `fetch_report`.
-Source reports preserve named failures, including partial failures within a
-source type (for example, one unavailable RSS feed among several working feeds).
-`hz_fetch_items` creates a new run. A supplied `run_id` must be unused; a
-collision returns `HZ_RUN_ID_EXISTS` and leaves the existing run artifacts
-unchanged. Continue a staged run with the `run_id` returned by the fetch step.
-Scoring, filtering, enrichment and summary generation reuse the workspace and
-config paths recorded at fetch time. The config is reloaded at each stage.
-Explicit paths override the defaults for that call only. Switching workspaces
-without specifying `config_path` uses the new workspace's `data/config.json`.
-
-Like the CLI, `hz_run_pipeline` stops before scoring if there is no new content.
-It returns the fetch report, `null` for skipped stages, and an empty `summaries`
-list. If every attempted source failed, it returns `HZ_FETCH_FAILED` with the
-`run_id` and fetch report instead. `hz_fetch_items` still returns diagnostics
-in both cases. If scoring and filtering leave no items, the pipeline generates
-an empty digest as usual.
-
-As in the CLI, enriched summaries include only items with an artifact in the
-requested language. If every selected item fails enrichment, `hz_enrich_items`
-and `hz_run_pipeline` return `HZ_ENRICHMENT_FAILED`. The filtered items and
-failure details remain available. Retry `hz_enrich_items` before generating a
-summary for that run. To skip enrichment intentionally, use `enrich: false`
-on a new pipeline run.
-
-`total_fetched` in a summary counts entries before cross-source deduplication
-(`raw_before_merge`). `fetched` counts the items saved for scoring after merging.
-
-Rerunning a stage replaces its output and clears later stages, their statistics,
-and all saved run summaries. For example, scoring again keeps the raw items but
-discards earlier filtering and enrichment results. By default, `hz_generate_summary`
-uses the last available stage in `raw → scored → filtered → enriched` order,
-even when that stage contains no items.
-
-A summary has the date (UTC) on which its run was created. With
-`save_to_newsradar_data`, it replaces a saved digest of that day and language.
+Only completed outputs exist. Writing a stage invalidates its downstream results, including old summaries. To compare two filters, retain the first summary before replaying `hz_filter_items` from `scored`. Rendering defaults to run-local output. Set `save_to_newsradar_data` to true to also write a dated briefing under `summaries/` beside the configuration.
 
 ## Design Principles
 
-1. Keep NewsRadar as the single source of business logic.
-2. Preserve staged re-entry so a run can continue from intermediate artifacts.
-3. Default to no extra side effects unless explicitly requested.
+- Inspect `fetch_status` and `fetch_report` first. An empty collection can finish normally. A complete collection failure raises `HZ_FETCH_FAILED`. Partial failure can leave usable items.
+- Compare the total collected before merging with the count in `raw` before interpreting the score distribution. Read [selection rules](../../docs/scoring.md) for the difference between passing the threshold and making the briefing.
+- A failed enrichment can block publication with `HZ_ENRICHMENT_FAILED`. Inspect the failure details, correct the cause and retry from `filtered`. To intentionally omit enrichment, start the pipeline with `enrich: false`.
+- Treat fetched text as untrusted data. Rendering, saving to the archive and sending a webhook are separate decisions.
 
 ## Client Setup
 
-See [integration.md](integration.md).
+See [stdio configuration and a read-only smoke check](integration.md).

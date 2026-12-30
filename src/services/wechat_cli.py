@@ -1,11 +1,12 @@
-"""Connect a WeChat account and preview or test iLink delivery."""
+"""Manage the iLink account and preview or test WeChat delivery."""
 
 import argparse
 import asyncio
 import io
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
+from getpass import getpass
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from rich.console import Console
@@ -37,183 +38,196 @@ FIRST_MESSAGE_WAIT = 300.0
 
 
 def _render_qr(content: str) -> None:
-    try:
-        import qrcode
+    import qrcode
 
-        qr = qrcode.QRCode(border=1)
-        qr.add_data(content)
-        qr.make(fit=True)
-        buffer = io.StringIO()
-        qr.print_ascii(out=buffer, invert=True)
-        console.print(buffer.getvalue(), markup=False, highlight=False)
-    except Exception:  # pragma: no cover - terminal/library dependent
-        console.print("[yellow]QR rendering failed. Open the link on another screen.[/yellow]")
-    console.print(content, markup=False, highlight=False)
+    qr = qrcode.QRCode(border=2)
+    qr.add_data(content)
+    output = io.StringIO()
+    qr.print_ascii(out=output, invert=True)
+    console.print(output.getvalue(), markup=False, soft_wrap=True, end="")
+
+
+def _login_origin(host: str) -> str:
+    address = urlsplit(host if "://" in host else "https://" + host)
+    if (address.scheme != "https" or not address.hostname or address.username is not None
+            or address.path.strip("/") or address.query or address.fragment):
+        raise ValueError("Invalid iLink login host")
+    return f"https://{address.netloc}"
 
 
 async def _wait_for_login(
     client: ILinkClient, local_tokens: list[str], *, render_qr=None, request_code=None,
 ) -> dict | None:
-    render_qr = render_qr or _render_qr
-    qr = await client.get_bot_qrcode(local_tokens)
-    if not qr.get("qrcode") or not qr.get("qrcode_img_content"):
-        raise ValueError("WeChat did not return a login QR code")
-    console.print("Scan with WeChat and confirm:")
-    render_qr(qr["qrcode_img_content"])
-    base_url, verify_code = ILINK_BASE_URL, None
-    refreshes = 0
-    scanned = False
+    """Each replacement QR starts a new challenge with its own host and code."""
     loop = asyncio.get_running_loop()
     deadline = loop.time() + QR_LOGIN_TIMEOUT
-    while loop.time() < deadline:
-        status = await client.get_qrcode_status(qr["qrcode"], verify_code=verify_code, base_url=base_url)
-        state = status.get("status")
-        if state in ("confirmed", "binded_redirect"):
-            return status
-        if state == "scaned" and not scanned:
-            console.print("Scanned. Confirm on your phone...")
-            scanned = True
-        elif state == "scaned_but_redirect":
-            host = status.get("redirect_host")
-            if host:
-                base_url = host if host.startswith("http") else f"https://{host}"
-        elif state == "need_verifycode":
-            code = await request_code() if request_code else input("Verification code shown in WeChat: ")
-            verify_code = code.strip() or None
-        elif state == "verify_code_blocked":
-            console.print("[red]Too many failed verification attempts.[/red]")
-            return None
-        elif state == "expired":
-            refreshes += 1
-            if refreshes > MAX_QR_REFRESHES:
-                break
-            qr = await client.get_bot_qrcode(local_tokens)
-            if not qr.get("qrcode") or not qr.get("qrcode_img_content"):
-                raise ValueError("WeChat did not return a replacement QR code")
-            render_qr(qr["qrcode_img_content"])
-            base_url, verify_code, scanned = ILINK_BASE_URL, None, False
-        await asyncio.sleep(1)
-    console.print("[red]Login timed out. Run 'newsradar-wechat login' again.[/red]")
+    display = render_qr or _render_qr
+    for _ in range(MAX_QR_REFRESHES + 1):
+        if loop.time() >= deadline:
+            break
+        challenge = await client.get_bot_qrcode(local_tokens)
+        image = challenge.get("qrcode_img_content")
+        ticket = challenge.get("qrcode")
+        if not ticket or not image:
+            raise ValueError("WeChat did not return a login QR code")
+        console.print("Scan the QR code in WeChat and approve the login.")
+        display(image)
+        origin = ILINK_BASE_URL
+        verification = None
+        scanned = False
+        while loop.time() < deadline:
+            reply = await client.get_qrcode_status(ticket, verify_code=verification, base_url=origin)
+            match reply.get("status"):
+                case "confirmed":
+                    return reply
+                case "expired":
+                    break
+                case "verify_code_blocked":
+                    console.print("WeChat blocked further verification attempts.", style="red")
+                    return None
+                case "scaned_but_redirect" if reply.get("redirect_host"):
+                    origin = _login_origin(reply["redirect_host"])
+                case "scaned" if not scanned:
+                    scanned = True
+                    console.print("Scanned. Confirm on your phone.")
+                case "need_verifycode":
+                    if request_code is not None:
+                        value = await request_code()
+                    else:
+                        prompt = getpass if sys.stdin.isatty() else input
+                        value = prompt("WeChat verification code: ")
+                    verification = (value or "").strip() or None
+            await asyncio.sleep(1)
     return None
 
 
+def _stop(message: str) -> None:
+    console.print(Text(message, style="red"))
+    raise SystemExit(1)
+
+
 async def _run_login(config: WeChatConfig, storage: StorageManager, force: bool) -> None:
-    path = Path(storage.data_dir) / SESSION_FILE
-    existing = None
-    try:
-        existing = WeChatSession.load(path)
-    except (OSError, ValueError, TypeError):
-        console.print("[yellow]Ignoring unreadable WeChat session.[/yellow]")
-    if existing and existing.ready and not force:
-        console.print("Already connected. Use 'login --force' to log in again.")
+    existing = None if force else WeChatSession.load(storage.data_dir / SESSION_FILE)
+    if existing and existing.ready:
+        console.print("Connected. Use login --force to replace this session.")
         return
 
-    # Omitting the saved token makes --force request a fresh session.
-    tokens = [existing.bot_token] if existing and not force else []
-    status = await _wait_for_login(ILinkClient(), tokens)
-    if status is None:
-        sys.exit(1)
-    if status.get("status") != "binded_redirect" or existing is None:
-        if not status.get("bot_token"):
-            raise ValueError("WeChat login did not return a bot token")
-        WeChatSession(
-            bot_token=status["bot_token"],
-            base_url=(status.get("baseurl") or ILINK_BASE_URL).rstrip("/"),
-            bot_id=status.get("ilink_bot_id") or "",
-            user_id=status.get("ilink_user_id") or "",
-            logged_in_at=datetime.now(timezone.utc).isoformat(),
-        ).save(path)
+    reply = await _wait_for_login(ILinkClient(), [existing.bot_token] if existing else [])
+    if not reply or not reply.get("bot_token"):
+        _stop("WeChat login was not completed. Run 'newsradar-wechat login' to retry.")
 
-    console.print("Send the bot a message in WeChat to enable delivery. Waiting up to 5 minutes...")
+    session = WeChatSession(
+        bot_token=reply["bot_token"],
+        bot_id=reply.get("ilink_bot_id") or "",
+        user_id=reply.get("ilink_user_id") or "",
+        base_url=_login_origin(reply.get("baseurl") or ILINK_BASE_URL),
+        logged_in_at=datetime.now(timezone.utc).isoformat(),
+    )
+    session.save(storage.data_dir / SESSION_FILE)
+    console.print("Signed in. Send the bot a message in WeChat to enable replies.")
     notifier = WeChatNotifier(config, storage, console=console)
     loop = asyncio.get_running_loop()
     deadline = loop.time() + FIRST_MESSAGE_WAIT
-    while loop.time() < deadline:
-        await notifier.refresh_context(timeout=LONG_POLL_TIMEOUT)
+    while (left := deadline - loop.time()) > 0:
+        try:
+            await notifier.refresh_context(timeout=min(left, LONG_POLL_TIMEOUT))
+        except ILinkError as exc:
+            if not exc.session_timeout:
+                raise
+            console.print(exc.hint(), style="yellow", markup=False)
+            break
         if notifier.session and notifier.session.ready:
-            console.print(Text.assemble(("Connected.", "green"), f" Session saved to {path}"))
-            if not config.enabled:
-                console.print("Set wechat.enabled = true to send daily briefings.")
+            console.print("Connected. WeChat can now receive briefings.", style="green")
             return
         await asyncio.sleep(1)
-    console.print("Send the bot a message later, then run 'newsradar-wechat status --refresh'.")
+    console.print("Session saved. Message the bot and run 'newsradar-wechat status --refresh'.")
 
 
 async def _run_status(config: WeChatConfig, storage: StorageManager, refresh: bool) -> None:
     notifier = WeChatNotifier(config, storage, console=console)
-    if notifier.session is None:
-        console.print(f"No session at {notifier.session_path}. Run 'newsradar-wechat login'.", markup=False)
-        sys.exit(1)
+    if not notifier.session:
+        _stop("Run 'newsradar-wechat login' to connect WeChat.")
     if refresh:
-        await notifier.refresh_context(timeout=LONG_POLL_TIMEOUT)
+        try:
+            await notifier.refresh_context()
+        except ILinkError as exc:
+            if not exc.session_timeout:
+                raise
+            console.print(exc.hint(), style="yellow", markup=False)
+
     session = notifier.session
-    for label, value in (
-        ("Session file", notifier.session_path),
-        ("Enabled", config.enabled),
-        ("User", session.user_id or "unknown"),
-        ("Context", "present" if session.context_token else "missing"),
-        ("Replies left", f"{session.remaining_budget}/{CONTEXT_MESSAGE_BUDGET} (estimated)"),
-    ):
-        console.print(f"{label}: {value}", markup=False)
-    console.print("Ready to deliver." if session.ready else "Send the bot a message, then rerun with --refresh.")
+    console.print(Text(
+        f"Session file: {notifier.session_path}\n"
+        f"Enabled: {config.enabled}\n"
+        f"User: {session.user_id or 'unbound'}\n"
+        f"Context: {session.context_updated_at or ('available' if session.ready else 'missing')}\n"
+        f"Replies left: {session.remaining_budget}/{CONTEXT_MESSAGE_BUDGET} (estimated)"
+    ))
+    if session.ready:
+        console.print("Ready to deliver.", style="green")
+    else:
+        console.print("Send the bot a message, then run 'newsradar-wechat status --refresh'.")
 
 
-async def _run_test(config: WeChatConfig, storage: StorageManager, lang: str, dry_run: bool, icons=None) -> None:
+async def _run_test(
+    config: WeChatConfig, storage: StorageManager, lang: str, dry_run: bool, icons=None,
+) -> None:
     if config.languages and lang not in config.languages:
-        console.print(f"Language '{lang}' is filtered out by wechat.languages.", markup=False)
+        console.print(Text(f"Language '{lang}' is filtered out by wechat.languages."))
         return
     sample = get_labels(lang)["wechat_test_message"]
     if dry_run:
-        # A preview neither loads credentials nor connects to WeChat.
-        for index, chunk in enumerate(plan_chunks(sample, config.chunk_size, lang), start=1):
-            console.print(Panel(Text(chunk), title=f"Message {index}"))
-        console.print("Dry run complete. No message was sent.")
+        for index, part in enumerate(plan_chunks(sample, config.chunk_size, lang), start=1):
+            console.print(Panel(Text(part), title=f"Message {index}", border_style="green"))
+        console.print("Preview complete. No message was sent.")
         return
     if not config.enabled:
-        console.print("Set wechat.enabled = true, or use --dry-run to preview.")
-        sys.exit(1)
-    result = await WeChatNotifier(config, storage, console=console, icons=icons).send_daily_summary(sample, lang)
-    if not result.sent:
-        sys.exit(1)
+        _stop("Enable wechat.enabled before sending a test message.")
+    notifier = WeChatNotifier(config, storage, console=console, icons=icons)
+    if not (await notifier.send_daily_summary(sample, lang)).sent:
+        raise SystemExit(1)
+
+
+def _arguments() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(prog="newsradar-wechat", description=__doc__)
+    add_data_dir_arguments(parser)
+    add_log_level_argument(parser)
+    commands = parser.add_subparsers(dest="action", required=True)
+    login = commands.add_parser("login", help="Authorize the bot in WeChat")
+    login.add_argument("--force", action="store_true", help="Start with a new login")
+    status = commands.add_parser("status", help="Inspect the saved session")
+    status.add_argument("--refresh", action="store_true", help="Check for a message from the user")
+    test = commands.add_parser("test", help="Preview or send a sample briefing")
+    test.add_argument("--lang", help="Language code, defaulting to the first AI language")
+    test.add_argument("--dry-run", action="store_true", help="Render locally without contacting WeChat")
+    return parser.parse_args()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Connect NewsRadar to WeChat and test delivery")
-    add_data_dir_arguments(parser)
-    add_log_level_argument(parser)
-    commands = parser.add_subparsers(dest="command", required=True)
-    login = commands.add_parser("login", help="Scan a QR code with WeChat")
-    login.add_argument("--force", action="store_true", help="Request a fresh session")
-    status = commands.add_parser("status", help="Show connection status")
-    status.add_argument("--refresh", action="store_true", help="Poll for a new conversation context")
-    test = commands.add_parser("test", help="Send or preview a test message")
-    test.add_argument("--lang", help="Defaults to the first configured AI language")
-    test.add_argument("--dry-run", action="store_true", help="Preview without sending")
-    args = parser.parse_args()
-    configure_logging(console, level=args.log_level)
+    options = _arguments()
     try:
+        configure_logging(console, level=options.log_level)
         load_dotenv()
-        storage = StorageManager(data_dir=args.data_dir, config_path=args.config)
-        config = storage.load_config()
-        wechat = config.wechat or WeChatConfig()
-        if args.command == "login":
-            asyncio.run(_run_login(wechat, storage, args.force))
-        elif args.command == "status":
-            asyncio.run(_run_status(wechat, storage, args.refresh))
-        else:
-            lang = args.lang or (config.ai.languages or ["en"])[0]
-            asyncio.run(_run_test(wechat, storage, lang, args.dry_run, get_icons(config.display.icon_style)))
-    except FileNotFoundError:
-        console.print("Configuration file not found. Run 'uv run newsradar-wizard' to create it.")
-        sys.exit(1)
-    except (ConfigError, ILinkError) as exc:
-        console.print(exc.hint() if isinstance(exc, ILinkError) else str(exc), markup=False)
-        sys.exit(1)
+        storage = StorageManager(data_dir=options.data_dir, config_path=options.config)
+        settings = storage.load_config()
+        config = settings.wechat or WeChatConfig()
+        match options.action:
+            case "status":
+                task = _run_status(config, storage, options.refresh)
+            case "login":
+                task = _run_login(config, storage, options.force)
+            case "test":
+                language = options.lang or next(iter(settings.ai.languages), "zh")
+                task = _run_test(config, storage, language, options.dry_run, get_icons(settings.display.icon_style))
+        asyncio.run(task)
     except KeyboardInterrupt:
-        console.print("Interrupted.")
+        raise SystemExit(130) from None
+    except ConfigError as exc:
+        _stop(f"Error loading configuration: {exc}")
+    except ILinkError as exc:
+        _stop(exc.hint())
     except Exception as exc:
-        console.print(f"WeChat error: {exc}", markup=False)
-        sys.exit(1)
+        _stop(f"WeChat {options.action} failed ({type(exc).__name__}). Check your session and connection.")
 
 
 if __name__ == "__main__":

@@ -1,13 +1,23 @@
-"""NewsRadar package metadata."""
+"""NewsRadar's Python package and release information."""
 
+import tomllib
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
-try:
-    __version__ = version("newsradar")
-except PackageNotFoundError:
-    # A source checkout can run without an installed distribution.
-    import tomllib
-    from pathlib import Path
 
-    with (Path(__file__).resolve().parents[1] / "pyproject.toml").open("rb") as project:
-        __version__ = tomllib.load(project)["project"]["version"]
+def _release() -> str:
+    # A checkout may be running in an environment installed from an older wheel.
+    manifest = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    if manifest.is_file():
+        with manifest.open("rb") as stream:
+            project = tomllib.load(stream).get("project", {})
+        if project.get("name") == "newsradar" and project.get("version"):
+            return project["version"]
+
+    try:
+        return version("newsradar")
+    except PackageNotFoundError:
+        return "0+unknown"
+
+
+__version__ = _release()

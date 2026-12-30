@@ -1,81 +1,92 @@
-from __future__ import annotations
+"""Offline requests shared by the feed and article-reader tests."""
 
 import asyncio
-import json
-import sys
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import UTC, datetime
 
 import httpx
 import pytest
 
 
-ROOT = Path(__file__).resolve().parents[1]
+@pytest.fixture
+def run_offline():
+    """Run one operation with a short-lived client and an in-memory transport."""
+    def run(handler, operation, **client_options):
+        async def session():
+            async with httpx.AsyncClient(
+                transport=httpx.MockTransport(handler), trust_env=False, **client_options
+            ) as client:
+                return await operation(client)
 
-if str(ROOT) not in sys.path:
-    sys.path.insert(0, str(ROOT))
+        return asyncio.run(session())
+
+    return run
 
 
 @pytest.fixture
-def markdown_request():
-    """Capture the real POST and check that its timeout stays local to that request."""
-    def fetch(extractor, url, payload, expected_text, timeout):
-        requests = []
+def rss_document():
+    def channel(*items):
+        return (
+            '<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">'
+            '<channel><title>Observatory</title>'
+            + "".join(
+                "<item><pubDate>Mon, 03 Jun 2024 10:15:00</pubDate>"
+                + fragment + "</item>" for fragment in items
+            )
+            + "</channel></rss>"
+        )
 
-        def handler(request):
-            requests.append(request)
-            return httpx.Response(200, json=payload)
-
-        async def run():
-            async with httpx.AsyncClient(timeout=30, transport=httpx.MockTransport(handler)) as client:
-                assert await extractor.extract(url, client) == expected_text
-                await client.get(url)
-
-        asyncio.run(run())
-        scrape, other = requests
-        assert scrape.method == "POST"
-        assert scrape.extensions["timeout"]["read"] == timeout
-        assert other.extensions["timeout"]["read"] == 30
-        return scrape
-
-    return fetch
+    return channel
 
 
 @pytest.fixture
-def rss_article():
-    """Exercise a real RSS fetch with a single mocked extractor response."""
-    from src.extractors import ExtractorRegistry
+def read_rss(run_offline):
     from src.models import RSSSourceConfig
     from src.scrapers.rss import RSSScraper
 
-    feed = """<rss version="2.0"><channel><title>Test</title><item>
-      <guid>one</guid><title>Article</title><link>https://example.com/article</link>
-      <pubDate>Thu, 29 Oct 2026 12:00:00 GMT</pubDate>
-      <description>Useful feed text</description>
-    </item></channel></rss>"""
+    def read(body, *, registry=None, since=datetime(2024, 1, 1, tzinfo=UTC),
+             headers=None, url="https://bulletin.test/sky/feed.xml", **options):
+        source = RSSSourceConfig(name="Sky", url=url, **options)
 
-    def fetch(extractor, endpoint, payload):
+        def receive(request):
+            return httpx.Response(200, content=body, headers=headers)
+
+        return run_offline(
+            body if callable(body) else receive,
+            lambda client: RSSScraper([source], client, registry).fetch(since),
+            follow_redirects=True,
+        )
+
+    return read
+
+
+@pytest.fixture
+def article_exchange(monkeypatch, rss_document, read_rss):
+    """Return the parsed article and the extractor's single outgoing request."""
+    from src.extractors import ExtractorRegistry
+
+    monkeypatch.setenv("NEWSRADAR_OFFLINE_KEY", "fixture-value")
+    document = rss_document(
+        "<title>Evening</title><link>https://observatory.test/sky</link>"
+        "<description>Preview</description>"
+    )
+
+    def exchange(config, reply):
         calls = []
 
-        def handler(request):
-            if request.method == "GET":
-                return httpx.Response(200, text=feed)
-            calls.append((request.method, str(request.url)))
-            return httpx.Response(200, text=json.dumps(payload), headers={"Content-Type": "application/json"})
+        def respond(request):
+            if request.url.host == "bulletin.test":
+                return httpx.Response(200, content=document)
+            calls.append(request)
+            return httpx.Response(200, json=reply)
 
-        async def run():
-            source = RSSSourceConfig(
-                name="Test", url="https://example.com/feed.xml", content_extractor=extractor,
-            )
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                scraper = RSSScraper([source], client, extractors=ExtractorRegistry({}))
-                return await scraper.fetch(datetime(2026, 10, 29, tzinfo=timezone.utc))
+        result = read_rss(
+            respond, registry=ExtractorRegistry({"main": config}), content_extractor="main"
+        )
+        assert result.status == "success", result.failures
+        item, = result.items
+        request, = calls
+        assert request.method == "POST"
+        assert request.headers["authorization"] == "Bearer fixture-value"
+        return item, request
 
-        result = asyncio.run(run())
-        assert calls == [("POST", endpoint)]
-        assert result.status == "success"
-        assert not result.failures
-        assert len(result.items) == 1
-        return result.items[0]
-
-    return fetch
+    return exchange

@@ -1,554 +1,261 @@
+"""Selection by resolved profile, score, topic and publication budget."""
+
 import asyncio
 from datetime import datetime, timezone
-from pathlib import Path
-from types import SimpleNamespace
+from io import StringIO
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
 from rich.console import Console
 
+from src.ai.analyzer import ContentAnalyzer
 from src.ai.enricher import EnrichmentBatchResult
-from src.models import (
-    AIConfig,
-    CategoryGroupConfig,
-    ClassificationResult,
-    Comment,
-    Config,
-    ContentAnalysis,
-    ContentItem,
-    DigestConfig,
-    ProcessingConfig,
-    ProcessingResult,
-    ProfileSettingsConfig,
-    SourceType,
-    SourcesConfig,
-    TwitterConfig,
-)
+from src.cli.icons import get_icons
+from src.models import Config, ContentItem, DigestConfig, ProfileSettingsConfig
 from src.orchestrator import NewsRadarOrchestrator
-from src.processing import ProfileRegistry
+from src.processing import ProfileRegistry, selection
+from src.processing.filtering import apply_balanced_digest
 from src.scrapers.collector import FetchReport, SourceFetchOutcome
-from src.scrapers.twitter import TwitterScraper
+from src.services.publisher import DigestPublisher
 
 
-def make_item(
-    item_id: str,
-    score: float,
-    category: str | None,
-    profile: str = "tech-news",
-    resolved_profile: str | None = None,
-) -> ContentItem:
-    metadata = {"category": category} if category is not None else {}
+@pytest.fixture
+def config():
+    return Config(ai={"provider": "openai", "model": "test", "api_key_env": "UNUSED"}, sources={})
+
+
+def story(name, score, category=None, profile="tech-news", source="rss"):
     return ContentItem(
-        id=item_id,
-        source_type=SourceType.RSS,
-        title=item_id,
-        url=f"https://example.com/{item_id}",
-        published_at=datetime.now(timezone.utc),
-        metadata=metadata,
-        profile=profile,
-        processing=ProcessingResult(
-            classification=ClassificationResult(
-                profile=resolved_profile or profile, method="source_override"
-            ),
-            analysis=ContentAnalysis(
-                score=score, reason="test", summary=item_id
-            ),
-        ),
-    )
-
-
-def make_orchestrator(digest: DigestConfig) -> NewsRadarOrchestrator:
-    config = Config(
-        ai=AIConfig(provider="openai", model="test", api_key_env="TEST_API_KEY", languages=[]),
-        sources=SourcesConfig(),
-        digest=digest,
-        processing=ProcessingConfig(
-            profile_settings={
-                "tech-news": ProfileSettingsConfig(threshold=7.0),
-                "tech-blog": ProfileSettingsConfig(
-                    threshold=4.0, topic_dedup=False
-                ),
-                "finance-news": ProfileSettingsConfig(threshold=7.0),
-            }
-        ),
-    )
-    return NewsRadarOrchestrator(config, SimpleNamespace(), console=Console(record=True))
-
-
-def test_unconfigured_balanced_digest_preserves_old_behavior() -> None:
-    items = [make_item("lower", 7.0, "ai"), make_item("higher", 9.0, "finance")]
-    result = make_orchestrator(DigestConfig()).apply_balanced_digest(items)
-
-    assert result.enabled is False
-    assert result.items is items
-
-
-def test_category_groups_apply_limits_and_default_group_limit() -> None:
-    filtering = DigestConfig(
-        category_groups={
-            "ai": CategoryGroupConfig(limit=2, categories=["ai", "ml"]),
-            "finance": CategoryGroupConfig(limit=1, categories=["finance"]),
-        },
-        default_group_limit=1,
-    )
-    items = [
-        make_item("ai-low", 7.0, "ai"),
-        make_item("finance-low", 6.0, "finance"),
-        make_item("other-high", 9.5, "world"),
-        make_item("ai-high", 9.0, "ml"),
-        make_item("finance-high", 8.5, "finance"),
-        make_item("ai-mid", 8.0, "ai"),
-        make_item("other-low", 5.0, None),
-    ]
-
-    result = make_orchestrator(filtering).apply_balanced_digest(items)
-
-    assert [item.id for item in result.items] == [
-        "other-high",
-        "ai-high",
-        "finance-high",
-        "ai-mid",
-    ]
-    assert result.group_counts == {"other": 1, "ai": 2, "finance": 1}
-
-
-def test_shared_default_group_logs_only_the_effective_quota() -> None:
-    orchestrator = make_orchestrator(DigestConfig(
-        category_groups={"other": CategoryGroupConfig(limit=1, categories=["world"])},
-        default_group_limit=2,
-    ))
-    orchestrator.apply_balanced_digest([make_item("unmatched", 9.0, None)])
-
-    output = orchestrator.console.export_text()
-    assert output.count("other:") == 1
-    assert "other: 1/1" in output
-
-
-def test_max_items_applies_after_group_limits() -> None:
-    filtering = DigestConfig(
-        max_items=2,
-        category_groups={
-            "ai": CategoryGroupConfig(limit=2, categories=["ai"]),
-            "finance": CategoryGroupConfig(limit=2, categories=["finance"]),
+        id=name, title=name, url=f"https://field.test/{name}", source_type=source,
+        published_at=datetime(2024, 4, 1, tzinfo=timezone.utc),
+        metadata={"category": category} if category else {},
+        profile=["tech-news", "tech-blog", "science-news", "finance-news"],
+        processing={
+            "classification": {"profile": profile, "method": "ai_match"},
+            "analysis": {"score": score, "reason": "Survey", "summary": f"Report {name}"},
         },
     )
-    items = [
-        make_item("finance", 8.0, "finance"),
-        make_item("ai-top", 10.0, "ai"),
-        make_item("ai-second", 9.0, "ai"),
-    ]
-
-    result = make_orchestrator(filtering).apply_balanced_digest(items)
-
-    assert [item.id for item in result.items] == ["ai-top", "ai-second"]
-    assert result.group_counts == {"ai": 2}
 
 
-def test_group_by_profile_limits_by_resolved_profile_with_shared_quota() -> None:
-    filtering = DigestConfig(
-        max_items=4,
-        group_by="profile",
-        category_groups={
-            "tech": CategoryGroupConfig(limit=2, categories=["tech-news", "tech-blog"]),
-            "finance": CategoryGroupConfig(limit=1, categories=["finance-news"]),
-        },
-        default_group_limit=1,
-    )
-    items = [
-        make_item("news-top", 9.8, "finance", profile="tech-news"),
-        make_item("blog-top", 9.6, None, profile="tech-blog"),
-        make_item("news-second", 9.4, "tech-news", profile="tech-news"),
-        make_item(
-            "finance-top", 9.0, "tech-news", profile="tech-news", resolved_profile="finance-news"
-        ),
-        make_item("finance-second", 8.8, "finance-news", profile="finance-news"),
-        make_item("creator-top", 8.6, "tech-news", profile="ai-creator"),
-        make_item("creator-second", 8.4, "tech-news", profile="ai-creator"),
-    ]
-
-    result = make_orchestrator(filtering).apply_balanced_digest(items)
-
-    assert [item.id for item in result.items] == [
-        "news-top",
-        "blog-top",
-        "finance-top",
-        "creator-top",
-    ]
-    assert result.group_counts == {"tech": 2, "finance": 1, "other": 1}
-
-
-def test_group_by_profile_leaves_unmatched_profiles_uncapped_by_default() -> None:
-    filtering = DigestConfig(
-        group_by="profile",
-        category_groups={
-            "finance": CategoryGroupConfig(limit=1, categories=["finance-news"]),
-        },
-    )
-    items = [
-        make_item("news-1", 9.0, "finance-news", profile="tech-news"),
-        make_item("news-2", 8.0, "finance-news", profile="tech-news"),
-        make_item("news-3", 7.0, "finance-news", profile="tech-news"),
-    ]
-
-    result = make_orchestrator(filtering).apply_balanced_digest(items)
-
-    assert [item.id for item in result.items] == ["news-1", "news-2", "news-3"]
-    assert result.group_counts == {"other": 3}
-
-
-def test_max_items_works_without_category_groups() -> None:
-    filtering = DigestConfig(max_items=1)
-    items = [make_item("lower", 7.0, None), make_item("higher", 9.0, None)]
-
-    result = make_orchestrator(filtering).apply_balanced_digest(items)
-
-    assert [item.id for item in result.items] == ["higher"]
-
-
-def test_default_group_limit_works_without_category_groups() -> None:
-    filtering = DigestConfig(default_group_limit=1)
-    items = [make_item("lower", 7.0, None), make_item("higher", 9.0, None)]
-
-    result = make_orchestrator(filtering).apply_balanced_digest(items)
-
-    assert [item.id for item in result.items] == ["higher"]
-    assert result.group_counts == {"other": 1}
-
-
-def test_filter_items_skips_ai_topic_dedup_for_disabled_profile(monkeypatch) -> None:
-    factory = Mock()
-    monkeypatch.setattr("src.orchestrator.create_ai_client", factory)
-    orchestrator = make_orchestrator(DigestConfig(max_items=1))
-    items = [
-        make_item("first", 9.0, "blog", profile="tech-blog"),
-        make_item("second", 8.0, "blog", profile="tech-blog"),
-    ]
-
-    result = asyncio.run(
-        orchestrator.filter_items(items, topic_dedup=True, apply_balance=False, log=False)
-    )
-
-    factory.assert_not_called()
-    assert [item.id for item in result.items] == ["first", "second"]
-    assert result.eligible_count is None
-    assert not result.balanced_digest.enabled
-
-
-def test_topic_dedup_keeps_interleaved_score_ties_before_max_items() -> None:
-    orchestrator = make_orchestrator(DigestConfig(max_items=2))
-    orchestrator.ai_client = AsyncMock()
-    orchestrator.ai_client.complete.return_value = '{"duplicates": []}'
-    items = [
-        make_item("A1", 9, None),
-        make_item("B1", 9, None, resolved_profile="finance-news"),
-        make_item("A2", 9, None),
-    ]
-
-    result = asyncio.run(orchestrator.filter_items(items, log=False))
-
-    assert [item.id for item in result.items] == ["A1", "B1"]
-    assert result.topic_dedup_removed == 0
-
-
-def test_topic_merge_preserves_order_and_same_id_in_another_profile() -> None:
-    orchestrator = make_orchestrator(DigestConfig())
-    orchestrator.ai_client = AsyncMock()
-    orchestrator.ai_client.complete.return_value = '{"duplicates": [[0, 1]]}'
-    primary = make_item("A1", 9, None)
-    finance = make_item("shared", 9, None, resolved_profile="finance-news")
-    duplicate = make_item("shared", 9, None)
-    duplicate.content = "extra context"
-    other = make_item("A2", 9, None)
-
-    result = asyncio.run(orchestrator.filter_items(
-        [primary, finance, duplicate, other], apply_balance=False, log=False
-    ))
-
-    assert result.items == [primary, finance, other]
-    assert result.items[1] is finance
-    assert result.topic_dedup_removed == 1
-    assert "extra context" in primary.content
-
-
-def test_selection_deduplicates_only_within_resolved_profiles() -> None:
-    orchestrator = make_orchestrator(DigestConfig())
-    orchestrator.ai_client = AsyncMock()
-    orchestrator.ai_client.complete.return_value = '{"duplicates": [[0, 1]]}'
-    items = [
-        make_item("tech", 9, None),
-        make_item("finance", 10, None, resolved_profile="finance-news"),
-        make_item("blog", 7.5, None, profile="tech-blog"),
-        make_item("tech-dup", 8, None),
-        make_item("finance-dup", 7, None, resolved_profile="finance-news"),
-        make_item("other-blog", 6, None, profile="tech-blog"),
-        make_item("low", 5, None),
-    ]
-
-    result = asyncio.run(orchestrator.select_digest_items(items, log=False))
-
-    assert [item.id for item in result.items] == ["finance", "tech", "blog", "other-blog"]
-    assert result.threshold_count == 6
-    assert result.topic_dedup_removed == 2
-    assert result.topic_dedup_count == result.eligible_count == 4
-    assert orchestrator.ai_client.complete.await_count == 2
-
-
-def test_runtime_threshold_override_takes_priority() -> None:
-    orchestrator = make_orchestrator(DigestConfig())
-    item = make_item("item", 7.5, "ai")
-
-    assert orchestrator.passes_profile_filter(item)
-    assert not orchestrator.passes_profile_filter(item, threshold=8.0)
-
-
-def test_profile_without_threshold_bypasses_score_filter() -> None:
-    orchestrator = make_orchestrator(DigestConfig())
-    orchestrator.config.processing.profile_settings = {}
-
-    assert orchestrator.passes_profile_filter(make_item("item", 1.0, "ai"))
-
-
-@pytest.mark.parametrize("preloaded", [False, True])
-def test_rejects_settings_for_unknown_profile(preloaded) -> None:
-    config = Config(
-        ai=AIConfig(
-            provider="openai",
-            model="test",
-            api_key_env="TEST_API_KEY",
-        ),
-        sources=SourcesConfig(),
-        processing=ProcessingConfig(
-            profile_settings={
-                "missing": ProfileSettingsConfig(threshold=7.0)
-            }
-        ),
-    )
-
-    profiles = ProfileRegistry.load(Path("profiles"), "tech-news") if preloaded else None
-    with pytest.raises(ValueError, match="Unknown processing profile: missing"):
-        NewsRadarOrchestrator(config, SimpleNamespace(), profiles=profiles)
-
-
-def test_publisher_completes_profile_order_without_changing_config() -> None:
-    config = Config(
-        ai=AIConfig(
-            provider="openai",
-            model="test",
-            api_key_env="TEST_API_KEY",
-        ),
-        sources=SourcesConfig(),
-        digest=DigestConfig(profile_order=["tech-news", "tech-blog"]),
-    )
-
-    orchestrator = NewsRadarOrchestrator(config, SimpleNamespace())
-
-    assert config.digest.profile_order == ["tech-news", "tech-blog"]
-    assert orchestrator.publisher.summarizer.profile_order == [
-        "tech-news",
-        "tech-blog",
-        "ai-creator",
-        "finance-news",
-        "flightsim-news",
-        "science-news",
-        "social-trends",
+@pytest.fixture
+def candidates():
+    return [
+        story("lake", 5, "water"),
+        story("basalt", 10, "rock", "tech-blog"),
+        story("cloud", 7, "sky", "science-news"),
+        story("sand", 9, "rock"),
+        story("rain", 6, "water", "finance-news"),
+        story("orbit", None, None, "science-news"),
     ]
 
 
-def test_rejects_unknown_profile_order() -> None:
-    profile_order = ["tech-news", "tech-blog", "finance-news", "missing"]
-    config = Config(
-        ai=AIConfig(
-            provider="openai",
-            model="test",
-            api_key_env="TEST_API_KEY",
-        ),
-        sources=SourcesConfig(),
-        digest=DigestConfig(profile_order=profile_order),
-    )
-
-    with pytest.raises(ValueError, match="contains unknown profiles.*missing"):
-        NewsRadarOrchestrator(config, SimpleNamespace())
+def ids(rows):
+    return [row.id for row in rows]
 
 
-def make_grouped_config(group_by: str) -> Config:
-    return Config(
-        ai=AIConfig(
-            provider="openai",
-            model="test",
-            api_key_env="TEST_API_KEY",
-        ),
-        sources=SourcesConfig(),
-        digest=DigestConfig(
-            group_by=group_by,
-            category_groups={
-                "tech": CategoryGroupConfig(
-                    limit=1, categories=["tech-news", "missing-profile"]
-                )
-            },
-        ),
-    )
-
-
-def test_group_by_profile_rejects_unknown_profiles() -> None:
-    with pytest.raises(ValueError, match="unknown profiles.*missing-profile"):
-        NewsRadarOrchestrator(make_grouped_config("profile"), SimpleNamespace())
-
-
-def test_group_by_category_does_not_check_profile_ids() -> None:
-    NewsRadarOrchestrator(make_grouped_config("category"), SimpleNamespace())
-
-
-def test_duplicate_category_warns_and_first_group_wins() -> None:
-    filtering = DigestConfig(
-        category_groups={
-            "first": CategoryGroupConfig(name="[ml] News", limit=1, categories=["[/shared]"]),
-            "second": CategoryGroupConfig(limit=2, categories=["[/shared]"]),
-        }
-    )
-    orchestrator = make_orchestrator(filtering)
-
-    result = orchestrator.apply_balanced_digest(
-        [make_item("top", 9.0, "[/shared]"), make_item("second", 8.0, "[/shared]")]
-    )
-
-    assert [item.id for item in result.items] == ["top"]
-    assert result.duplicate_categories == ["[/shared]"]
-    output = orchestrator.console.export_text()
-    assert "using 'first'" in output and "'[/shared]'" in output
-    assert "[ml] News: 1/1" in output
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"max_items": 0},
-        {"default_group_limit": 0},
-        {"category_groups": {"ai": {"limit": 0, "categories": ["ai"]}}},
-        {"category_groups": {"ai": {"limit": 1, "categories": []}}},
-        {"group_by": "source"},
-        {"profile_order": ["tech-news", "tech-news"]},
-        {"profile_order": ["tech-news", ""]},
-    ],
-)
-def test_digest_config_rejects_invalid_values(kwargs) -> None:
+@pytest.mark.parametrize("policy", [
+    {"max_items": 0}, {"max_items": -1}, {"default_group_limit": 0},
+    {"default_group_limit": -1}, {"group_by": "feed"},
+    {"category_groups": {"x": {"limit": 0, "categories": ["sample"]}}},
+    {"category_groups": {"x": {"limit": 1, "categories": []}}},
+    {"profile_order": ["tech-blog", "tech-blog"]}, {"profile_order": ["  "]},
+])
+def test_reject_invalid_quotas_and_section_priorities(policy):
     with pytest.raises(ValidationError):
-        DigestConfig(**kwargs)
+        DigestConfig(**policy)
 
 
-def test_run_applies_balanced_digest_before_enrichment(tmp_path, monkeypatch) -> None:
-    config = Config(
-        ai=AIConfig(
-            provider="openai",
-            model="test",
-            api_key_env="TEST_API_KEY",
-            languages=[],
-        ),
-        sources=SourcesConfig(),
-        processing=ProcessingConfig(
-            profile_settings={
-                "tech-news": ProfileSettingsConfig(threshold=7.0)
-            }
-        ),
-        digest=DigestConfig(
-            max_items=1,
-            category_groups={
-                "ai": CategoryGroupConfig(limit=1, categories=["ai"]),
-                "finance": CategoryGroupConfig(limit=1, categories=["finance"]),
-            },
-        ),
+@pytest.mark.parametrize("priority", [[], ["science-news"]])
+def test_section_priority_alone_does_not_resort_or_truncate(candidates, priority):
+    report = apply_balanced_digest(candidates, DigestConfig(profile_order=priority))
+    assert report.items == candidates and not report.enabled
+    assert report.group_counts == report.group_limits == {}
+
+
+@pytest.mark.parametrize("options,expected", [
+    ({"max_items": 3}, ["basalt", "sand", "cloud"]),
+    ({"default_group_limit": 2}, ["basalt", "sand"]),
+    ({"max_items": 8, "default_group_limit": 4}, ["basalt", "sand", "cloud", "rain"]),
+])
+def test_single_budget_without_named_groups(candidates, options, expected):
+    report = apply_balanced_digest(candidates, DigestConfig(**options))
+    assert report.enabled and ids(report.items) == expected
+    assert report.group_counts == {"other": len(expected)}
+    assert report.group_limits == {"other": options.get("default_group_limit")}
+
+
+@pytest.mark.parametrize("limit,expected", [
+    (None, ["basalt", "cloud", "rain", "lake"]),
+    (3, ["basalt", "cloud", "rain"]),
+    (2, ["basalt", "cloud"]),
+])
+def test_skipped_items_do_not_consume_global_budget(candidates, limit, expected):
+    rules = DigestConfig(
+        category_groups={
+            "earth": {"categories": ["rock"], "limit": 1},
+            "river": {"categories": ["water"], "limit": 2},
+        },
+        default_group_limit=1, max_items=limit,
     )
-    storage = SimpleNamespace()
-    orchestrator = NewsRadarOrchestrator(config, storage)
-    items = [
-        make_item("ai", 9.0, "ai"),
-        make_item("finance", 8.0, "finance"),
-        make_item("below-threshold", 6.0, "ai"),
+    result = apply_balanced_digest(candidates, rules)
+    assert ids(result.items) == expected
+    assert result.group_limits == {"earth": 1, "river": 2, "other": 1}
+    assert sum(result.group_counts.values()) == len(expected)
+    assert result.group_counts["earth"] == result.group_counts["other"] == 1
+
+
+def test_first_declared_group_owns_an_ambiguous_category(candidates):
+    warnings = []
+    rules = DigestConfig(category_groups={
+        "earth": {"categories": ["rock"], "limit": 1},
+        "mine": {"categories": ["rock"], "limit": 5},
+    })
+    result = apply_balanced_digest(candidates, rules, warn=warnings.append)
+    assert result.duplicate_categories == ["rock"]
+    assert len(warnings) == 1 and "rock" in warnings[0] and "earth" in warnings[0]
+    assert result.group_counts == {"earth": 1, "other": 4}
+    assert "sand" not in ids(result.items)
+
+
+@pytest.mark.parametrize("cap,expected", [
+    (None, ["basalt", "cloud", "rain", "orbit"]),
+    (1, ["basalt", "cloud"]),
+])
+def test_profile_quota_pools_resolved_profiles_only(candidates, cap, config, expected):
+    config.digest = DigestConfig(
+        group_by="profile", default_group_limit=cap,
+        category_groups={"tech": {"categories": ["tech-news", "tech-blog"], "limit": 1}},
+    )
+    result = NewsRadarOrchestrator(config, Mock()).apply_balanced_digest(candidates, log=False)
+    assert ids(result.items) == expected
+    assert result.group_counts == {"tech": 1, "other": len(expected) - 1}
+
+
+def test_shared_default_group_has_one_effective_limit_in_logs(config, candidates):
+    config.digest = DigestConfig(
+        default_group="pool", default_group_limit=9,
+        category_groups={"pool": {"categories": ["rock"], "limit": 3}},
+    )
+    log = StringIO()
+    engine = NewsRadarOrchestrator(config, Mock(), console=Console(file=log))
+    report = engine.apply_balanced_digest(candidates)
+    assert ids(report.items) == ["basalt", "sand", "cloud"]
+    assert report.group_limits == report.group_counts == {"pool": 3}
+    assert log.getvalue().count("pool") == 1
+    assert "3/3" in log.getvalue() and "/9" not in log.getvalue()
+
+
+@pytest.mark.parametrize("preload", [False, True])
+@pytest.mark.parametrize("field", ["profile_order", "profile_settings", "profile_quota"])
+def test_profile_references_checked_even_with_preloaded_registry(config, preload, field):
+    registry = ProfileRegistry.from_config(config) if preload else None
+    if field == "profile_settings":
+        config.processing.profile_settings["fossils"] = ProfileSettingsConfig(threshold=6)
+    elif field == "profile_order":
+        config.digest = DigestConfig(profile_order=["fossils"])
+    else:
+        config.digest = DigestConfig(
+            group_by="profile", category_groups={"lab": {"limit": 2, "categories": ["fossils"]}},
+        )
+    with pytest.raises(ValueError, match="fossils"):
+        NewsRadarOrchestrator(config, Mock(), profiles=registry)
+
+
+def test_categories_are_independent_of_profile_directory(config):
+    config.digest = DigestConfig(category_groups={"lab": {"limit": 1, "categories": ["fossils"]}})
+    engine = NewsRadarOrchestrator(config, Mock())
+    result = engine.apply_balanced_digest([story("a", 5, "fossils"), story("b", 6, "fossils")], log=False)
+    assert ids(result.items) == ["b"]
+
+
+@pytest.mark.parametrize("priority", [[], ["tech-news", "science-news"]])
+def test_publisher_expands_explicit_priority_in_discovery_order(config, priority):
+    config.digest = DigestConfig(profile_order=priority)
+    registry = ProfileRegistry.from_config(config)
+    publisher = DigestPublisher(config, Mock(), registry, Console(), get_icons("ascii"))
+    remaining = [profile.id for profile in registry.profiles if profile.id not in priority]
+    assert publisher.summarizer.profile_order == (priority + remaining if priority else [])
+    assert config.digest.profile_order == priority
+
+
+@pytest.mark.parametrize("profile,score,override,passes", [
+    ("tech-news", None, None, False), ("tech-news", 7, None, True),
+    ("tech-news", 6, None, False), ("tech-news", 6, 4, True),
+    ("tech-blog", 0, None, True), ("tech-blog", None, None, True),
+    ("tech-blog", 6, 8, False), ("tech-news", 0, 0, True),
+])
+def test_runtime_override_and_optional_thresholds(config, profile, score, override, passes):
+    config.processing.profile_settings["tech-news"] = ProfileSettingsConfig(threshold=7)
+    engine = NewsRadarOrchestrator(config, Mock())
+    assert engine.passes_profile_filter(story("lime", score, profile=profile), override) is passes
+
+
+@pytest.mark.parametrize("enabled,expected_calls", [(False, 1), (True, 2)])
+def test_topic_calls_respect_resolved_profiles_and_disabled_policy(config, enabled, expected_calls):
+    config.processing.profile_settings["tech-blog"] = ProfileSettingsConfig(topic_dedup=enabled)
+    engine = NewsRadarOrchestrator(config, Mock())
+    complete = AsyncMock(return_value='{"duplicates":[[0,1]]}')
+    engine.analyzer = Mock(client=Mock(complete=complete))
+    rows = [
+        story("twin", 9), story("book", 9, profile="tech-blog"),
+        story("twin", 7, profile="tech-blog"), story("echo", 8),
     ]
-    enriched_ids: list[str] = []
-
-    report = FetchReport([SourceFetchOutcome("RSS Feeds", "success", items)])
-
-    async def analyze_content(input_items):  # type: ignore[no-untyped-def]
-        return input_items
-
-    async def enrich_important_items(input_items):  # type: ignore[no-untyped-def]
-        enriched_ids.extend(item.id for item in input_items)
-        return EnrichmentBatchResult(succeeded_ids=list(enriched_ids))
-
-    monkeypatch.setattr(orchestrator.collector, "fetch", AsyncMock(return_value=report))
-    monkeypatch.setattr(orchestrator, "analyze_items", analyze_content)
-    orchestrator.ai_client = AsyncMock()
-    orchestrator.ai_client.complete.return_value = '{"duplicates": []}'
-    monkeypatch.setattr(orchestrator, "enrich_items", enrich_important_items)
-    monkeypatch.chdir(tmp_path)
-
-    asyncio.run(orchestrator.run())
-
-    assert enriched_ids == ["ai"]
+    result = asyncio.run(engine.filter_items(rows, log=False))
+    assert complete.await_count == expected_calls
+    assert result.threshold_count == 4 and result.topic_dedup_removed == expected_calls
+    assert ids(result.items) == (["twin", "book"] if enabled else ["twin", "book", "twin"])
+    assert result.items[1].processing.classification.profile == "tech-blog"
 
 
-def test_run_balances_after_twitter_reanalysis(tmp_path, monkeypatch) -> None:
-    orchestrator = make_orchestrator(DigestConfig(max_items=1))
-    orchestrator.config.sources.twitter = TwitterConfig(fetch_reply_text=True)
-    items = [make_item("first", 9.0, "ai"), make_item("second", 8.0, "ai")]
-    for item in items:
-        item.source_type = SourceType.TWITTER
-    enriched_ids: list[str] = []
-
-    report = FetchReport([SourceFetchOutcome("Twitter", "success", items)])
-
-    async def analyze_content(input_items):  # type: ignore[no-untyped-def]
-        return input_items
-
-    async def reanalyze(input_items):
-        input_items[0].processing.analysis.score = 7.0
-        input_items[1].processing.analysis.score = 10.0
-
-    async def enrich_important_items(input_items):  # type: ignore[no-untyped-def]
-        enriched_ids.extend(item.id for item in input_items)
-        return EnrichmentBatchResult(succeeded_ids=list(enriched_ids))
-
-    monkeypatch.setattr(orchestrator.collector, "fetch", AsyncMock(return_value=report))
-    monkeypatch.setattr(orchestrator, "analyze_items", analyze_content)
-    orchestrator.analyzer = AsyncMock()
-    orchestrator.analyzer.client.complete.return_value = '{"duplicates": []}'
-    orchestrator.analyzer.analyze_batch.side_effect = reanalyze
-    monkeypatch.setattr(TwitterScraper, "fetch_replies_for_item", AsyncMock(return_value=[Comment(text="reply")]))
-    monkeypatch.setattr(orchestrator, "enrich_items", enrich_important_items)
-    monkeypatch.chdir(tmp_path)
-
-    asyncio.run(orchestrator.run())
-
-    orchestrator.analyzer.analyze_batch.assert_awaited_once()
-    assert enriched_ids == ["second"]
+def test_ties_keep_interleaving_before_final_cap(config):
+    config.digest = DigestConfig(max_items=2)
+    engine = NewsRadarOrchestrator(config, Mock())
+    engine.analyzer = Mock(client=Mock(complete=AsyncMock(return_value='{"duplicates":[]}')))
+    rows = [story("a", 7), story("b", 7, profile="tech-blog"), story("c", 7)]
+    report = asyncio.run(engine.filter_items(rows, log=False))
+    assert ids(report.items) == ["a", "b"]
+    assert report.balanced_digest_removed == 1
 
 
-@pytest.mark.parametrize("response", [RuntimeError("timeout"), "not json"])
-def test_failed_twitter_reanalysis_keeps_the_first_analysis(monkeypatch, response) -> None:
-    orchestrator = make_orchestrator(DigestConfig())
-    orchestrator.config.sources.twitter = TwitterConfig(fetch_reply_text=True)
+@pytest.mark.parametrize("reply", ["unreadable", "{}", '{"score":12,"summary":"Bad","reason":"Invalid"}'])
+def test_invalid_reanalysis_retains_initial_rating(config, monkeypatch, reply):
+    tweet = story("dune", 8, source="twitter")
+    original = tweet.processing.analysis.model_dump()
+    console = Console(file=StringIO())
+    engine = NewsRadarOrchestrator(config, Mock(), console=console)
+    client = Mock(complete=AsyncMock(return_value=reply))
+    engine.analyzer = ContentAnalyzer(client, ProfileRegistry.from_config(config), console=console)
+    monkeypatch.setattr(selection, "expand_twitter_discussions", AsyncMock(return_value=[tweet]))
+    result = asyncio.run(engine.select_digest_items([tweet], topic_dedup=False, log=False))
+    assert client.complete.await_count > 0
+    assert result.items[0].processing.analysis.model_dump() == original
+    assert result.reanalysis_removed == 0
 
-    class FailingClient:
-        async def complete(self, **kwargs):  # type: ignore[no-untyped-def]
-            if isinstance(response, Exception):
-                raise response
-            return response
 
-    async def fetch_replies(self, item):  # type: ignore[no-untyped-def]
-        return [Comment(text="a reply", author="someone", source_type=SourceType.TWITTER)]
+@pytest.mark.parametrize("expand,expected", [(False, "dune"), (True, "sediment")])
+def test_run_rechecks_reply_context_before_spending_enrichment_budget(config, monkeypatch, expand, expected):
+    config.digest = DigestConfig(max_items=1)
+    config.processing.profile_settings["tech-news"] = ProfileSettingsConfig(threshold=5, topic_dedup=False)
+    rows = [story("dune", 9, source="twitter"), story("sediment", 7)]
+    report = FetchReport([SourceFetchOutcome("twitter", "success", rows[:1]), SourceFetchOutcome("rss", "success", rows[1:])])
+    engine = NewsRadarOrchestrator(config, Mock(), console=Console(file=StringIO()))
+    engine.collect_for_digest = AsyncMock(return_value=(report, rows))
+    engine.analyze_items = AsyncMock(return_value=rows)
 
-    orchestrator.ai_client = FailingClient()
-    monkeypatch.setattr(TwitterScraper, "fetch_replies_for_item", fetch_replies)
-    # Skip the retry back-off.
-    monkeypatch.setattr("asyncio.sleep", AsyncMock())
-    item = make_item("tweet", 9.0, "ai")
-    item.source_type = SourceType.TWITTER
+    async def rerate(items):
+        assert ids(items) == ["dune"]
+        items[0].processing.analysis.score = 4
+        return items
 
-    result = asyncio.run(
-        orchestrator.select_digest_items([item], topic_dedup=False, log=False)
-    )
-
-    assert result.items == [item]
-    assert item.processing.analysis.score == 9.0
-    assert len(item.comments) == 1
+    engine.analyzer = Mock(analyze_batch=AsyncMock(side_effect=rerate))
+    monkeypatch.setattr(selection, "expand_twitter_discussions", AsyncMock(return_value=rows[:1] if expand else []))
+    engine.enrich_items = AsyncMock(return_value=EnrichmentBatchResult(succeeded_ids=[expected]))
+    publish = AsyncMock(return_value=[])
+    monkeypatch.setattr(DigestPublisher, "publish", publish)
+    asyncio.run(engine.run())
+    assert engine.analyzer.analyze_batch.await_count == int(expand)
+    engine.enrich_items.assert_awaited_once()
+    publish.assert_awaited_once()
+    assert ids(engine.enrich_items.await_args.args[0]) == [expected]
+    assert ids(publish.await_args.args[0]) == [expected]

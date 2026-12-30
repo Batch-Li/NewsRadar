@@ -1,0 +1,86 @@
+{%- assign lang = page.lang | default: 'en' -%}
+{%- if page.library -%}{%- assign lang = site.lang -%}{%- endif -%}
+{%- assign version = site.data.languages | where: 'code', lang | first -%}
+{%- assign fallback = site.data.languages | where: 'code', 'en' | first -%}
+{%- assign ui = version.home | default: fallback.home -%}
+{%- assign direction = version.dir | default: 'ltr' -%}
+{%- assign root_lang = lang | downcase | replace: '_', '-' | split: '-' | first -%}
+{%- if root_lang == 'ar' or root_lang == 'ur' or root_lang == 'he' or root_lang == 'fa' -%}
+  {%- assign direction = 'rtl' -%}
+{%- endif -%}
+{%- assign home = '/' | relative_url -%}
+{%- assign configured = site.data.languages | map: 'code' -%}
+{%- assign published = site.posts | map: 'lang' | compact -%}
+{%- assign editions = configured | concat: published | uniq -%}
+{%- if page.collection == 'posts' -%}
+  {%- assign translations = site.posts | where: 'date', page.date -%}
+  {%- assign series = site.posts | where: 'lang', lang -%}
+  {%- for issue in series -%}
+    {%- if issue.date < page.date -%}
+      {%- assign earlier = issue -%}
+      {%- break -%}
+    {%- elsif issue.date > page.date -%}
+      {%- assign later = issue -%}
+    {%- endif -%}
+  {%- endfor -%}
+{%- endif -%}
+<!doctype html>
+<html lang="{{ lang | escape }}" dir="{{ direction }}">
+<head>
+  <meta charset="utf-8">
+  <title>{{ page.title | default: site.title | escape }}{% unless page.library %} · {{ site.title | escape }}{% endunless %}</title>
+  {% include head-custom.html %}
+  {% for translation in translations %}
+    <link rel="alternate" hreflang="{{ translation.lang | escape }}" href="{{ translation.url | absolute_url | escape }}">
+  {% endfor %}
+</head>
+<body id="top" data-root="{{ home | escape }}">
+  <a class="skip" href="#main">{{ ui.jump | escape }}</a>
+  <header class="masthead frame">
+    <a class="wordmark" dir="ltr" href="{{ home | escape }}#{{ lang | escape }}"><span aria-hidden="true"></span>{{ site.title | escape }}</a>
+    <nav class="versions" aria-label="{{ ui.choose | escape }}">
+      {% for code in editions %}
+        {% assign option = site.data.languages | where: 'code', code | first %}
+        {% assign target = translations | where: 'lang', code | first %}
+        <a lang="{{ code | escape }}" dir="auto" hreflang="{{ code | escape }}" data-lang="{{ code | escape }}"
+           {% if target %}href="{{ target.url | relative_url | escape }}"{% else %}href="{{ home | escape }}#{{ code | escape }}"{% endif %}
+           {% if lang == code and page.collection == 'posts' %}aria-current="page"{% endif %}>
+           {{ option.switcher | default: code | escape }}
+        </a>
+      {% endfor %}
+    </nav>
+  </header>
+  <main id="main" class="frame" tabindex="-1">
+    {% if page.library %}
+      {{ content }}
+    {% elsif page.collection == 'posts' %}
+      <article class="reading" data-day="{{ page.date | date: '%F' }}">
+        <header class="issue-heading">
+          <div class="issue-actions">
+            <a href="{{ home | escape }}#{{ lang | escape }}">{{ ui.archive | escape }}</a>
+            {% if version.feed %}<a href="{{ version.feed | relative_url | escape }}">{% include rss-icon.html %} RSS</a>{% endif %}
+          </div>
+          <h1>{{ ui.digest | escape }} <time dir="ltr" datetime="{{ page.date | date: '%F' }}">{{ page.date | date: '%F' }}</time></h1>
+          <form class="date-jump" data-failure="{{ ui.failure | escape }}" hidden>
+            <label>{{ ui.day | escape }} <input type="date" value="{{ page.date | date: '%F' }}" required></label>
+            <button>{{ ui.go | escape }}</button>
+            <span role="status" hidden>{{ ui.none | escape }}</span>
+          </form>
+        </header>
+        <div class="story">{{ content }}</div>
+        <nav class="turn" aria-label="{{ ui.archive | escape }}">
+          {% if earlier %}<a href="{{ earlier.url | relative_url | escape }}" rel="prev">{{ ui.earlier | escape }} <bdi>{{ earlier.date | date: '%F' }}</bdi></a>{% endif %}
+          {% if later %}<a href="{{ later.url | relative_url | escape }}" rel="next">{{ ui.later | escape }} <bdi>{{ later.date | date: '%F' }}</bdi></a>{% endif %}
+        </nav>
+      </article>
+    {% else %}
+      <article class="reading manual-page">{{ content }}</article>
+    {% endif %}
+  </main>
+  <footer class="frame end">
+    <a href="#top">{{ ui.top | escape }}</a>
+    <a href="{{ '/feed.xml' | relative_url }}">Atom</a>
+    <a href="{{ site.github.repository_url | default: 'https://github.com/batch-li/NewsRadar' | escape }}">GitHub</a>
+  </footer>
+</body>
+</html>

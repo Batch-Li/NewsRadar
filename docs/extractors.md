@@ -1,158 +1,60 @@
----
-layout: default
-title: Content Extractors
----
-
 # Content Extractors
 
-Extractors fetch and parse the full text of a linked article, replacing the brief excerpt a feed normally provides. They are opt-in per RSS source via the `content_extractor` field.
+Use an extractor when an RSS or Atom feed contains only a teaser. If a feed already carries the full article, omit `content_extractor` to avoid an extra request per story.
 
 ## How it works
 
-1. The RSS scraper parses the feed as usual.
-2. For each entry whose source has `content_extractor` set, the scraper calls the named extractor with the entry's link URL. Relative links use the feed URL after redirects as the document base and respect inherited `xml:base` attributes.
-3. If the extractor returns text, it replaces the feed-provided content. If extraction fails for any reason, the feed content is used as a fallback.
+NewsRadar resolves the entry link against the feed URL and applicable base information. It looks up the feed's extractor by name and requests the linked article. A successful result replaces the feed body for analysis. A missing key, unreadable page or empty response leaves the feed text available. The [profile's character budgets](profiles.md#content-selection) still apply.
 
-Extractors are defined under the top-level `extractors` section of `config.json` and referenced by name from individual RSS sources.
+Remote extractors receive the article URL. Review subscription parameters and access restrictions before using them. Local extraction still contacts the article host.
 
 ## Configuration
+
+Set `content_extractor` on an individual `sources.rss` entry. All four built-in names work without a top-level declaration. To change options for one feed, create a separate name under `extractors`. Reusing a built-in name changes that name for every feed using it.
 
 ```json
 {
   "extractors": {
-    "full-text": {
-      "type": "trafilatura",
-      "favor_precision": true
-    }
+    "clean-articles": {"type": "trafilatura", "favor_precision": true},
+    "hosted": {"type": "firecrawl", "api_key_env": "ARTICLE_SERVICE_KEY"}
   },
   "sources": {
     "rss": [
       {
-        "name": "Simon Willison",
-        "url": "https://simonwillison.net/atom/everything/",
-        "content_extractor": "full-text"
+        "name": "Engineering notes",
+        "url": "https://example.org/engineering.atom",
+        "profile": "tech-blog",
+        "content_extractor": "clean-articles"
       }
     ]
   }
 }
 ```
 
-Each entry under `extractors` is a named extractor configuration. The `type` field determines the implementation. An RSS source references an extractor by its name via `content_extractor`.
-
-Using a type name directly (e.g. `"content_extractor": "trafilatura"`) also works — each type is pre-registered as a default extractor with default settings, so no explicit entry in `extractors` is required for the basic case.
+Merge this fragment with existing settings and supply a real feed URL. The optional hosted configuration is used only when a feed references `hosted`. Put the credential in the named environment variable.
 
 ## Extractor types
 
 ### `trafilatura`
 
-**File**: `src/extractors/trafilatura.py`
-
-Uses the [trafilatura](https://trafilatura.readthedocs.io/) library to extract main article text from HTML. It is included in the base install for both local and Docker deployments. Enable it per RSS source with `content_extractor`; no extra dependency is needed.
-
-**Config fields**:
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `type` | string | `"trafilatura"` | Extractor type identifier |
-| `favor_precision` | bool | `false` | Prefer fewer but more relevant results |
-| `favor_recall` | bool | `false` | Prefer more results, accepting some noise |
-
-`favor_precision` and `favor_recall` are mutually exclusive. Setting both has undefined behavior (trafilatura's own default applies).
-
-**Timeout and retry**: the extractor reuses the shared `httpx.AsyncClient` and inherits whatever timeout and connection settings are configured on it.
+The local parser ships with the standard installation. It downloads the article, decodes its character set and extracts text off the event loop. Downloads are capped at 5 MiB. Both options default to false. Try `favor_precision` if menus appear in the result or `favor_recall` if paragraphs disappear. Compare one option at a time.
 
 ### `firecrawl`
 
-**File**: `src/extractors/firecrawl.py`
-
-Uses the [Firecrawl](https://www.firecrawl.dev) scrape API (`POST https://api.firecrawl.dev/v2/scrape`) to fetch the page and return its main content as Markdown. Firecrawl renders JavaScript and handles pages that block plain HTTP clients, so it helps on sources where `trafilatura` gets an empty or blocked page. It needs a Firecrawl API key in the environment variable named by `api_key_env` (default `FIRECRAWL_API_KEY`); without one the extractor logs a warning and the feed content is used.
-
-```json
-{
-  "extractors": {
-    "firecrawl": {
-      "type": "firecrawl",
-      "api_key_env": "FIRECRAWL_API_KEY"
-    }
-  }
-}
-```
-
-**Config fields**:
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `type` | string | `"firecrawl"` | Extractor type identifier |
-| `api_key_env` | string | `"FIRECRAWL_API_KEY"` | Environment variable holding the Firecrawl API key |
-| `only_main_content` | bool | `true` | Strip navigation, headers and footers, keeping the article body |
-
-Each extracted entry is one scrape request and uses Firecrawl credits. Requests carry `"integration": "_newsradar"` so Firecrawl can attribute them to NewsRadar.
-
-**Timeout and retry**: the extractor reuses the shared `httpx.AsyncClient`, explicitly requests a 60-second Firecrawl scrape timeout, and sets a 65-second HTTP timeout for that request to allow time for the response. Other requests keep the shared client's timeout settings. No automatic retries are added. Any HTTP error, timeout, unsuccessful response, or missing, non-string, or blank Markdown falls back to the feed content.
+The client requests Markdown from `POST https://api.firecrawl.dev/v2/scrape`. It uses `FIRECRAWL_API_KEY` by default. Set `only_main_content` to false if the surrounding page carries relevant material.
 
 ### `outcrawl`
 
-**File**: `src/extractors/outcrawl.py`
-
-Uses the [Outcrawl](https://outcrawl.ai) scrape API (`POST https://api.outcrawl.ai/v1/scrape`) to load the page in a real browser and return its main content as Markdown. Like `firecrawl`, it helps on JavaScript-rendered pages where `trafilatura` gets an empty page. It needs an Outcrawl API key in the environment variable named by `api_key_env` (default `OUTCRAWL_API_KEY`); without one the extractor logs a warning and the feed content is used.
-
-```json
-{
-  "extractors": {
-    "outcrawl": {
-      "type": "outcrawl",
-      "api_key_env": "OUTCRAWL_API_KEY"
-    }
-  }
-}
-```
-
-**Config fields**:
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `type` | string | `"outcrawl"` | Extractor type identifier |
-| `api_key_env` | string | `"OUTCRAWL_API_KEY"` | Environment variable holding the Outcrawl API key |
-| `only_main_content` | bool | `true` | Strip navigation, headers and footers, keeping the article body |
-
-Each extracted entry is one scrape request and uses Outcrawl credits.
-
-**Timeout and retry**: the extractor reuses the shared `httpx.AsyncClient` and sets a 65-second HTTP timeout for the scrape request, since rendering a page can take longer than a plain fetch. Other requests keep the shared client's timeout settings. No automatic retries are added. Any HTTP error, timeout, unexpected response, or missing, non-string, or blank Markdown falls back to the feed content.
+This client requests Markdown from `POST https://api.outcrawl.ai/v1/scrape`. Its default variable is `OUTCRAWL_API_KEY`. As with Firecrawl, `only_main_content` defaults to true.
 
 ### `specstream`
 
-**File**: `src/extractors/specstream.py`
-
-Uses the [SpecStream](https://specstream.ai) Extract API (`POST https://api.specstream.ai/v1/extract`) to read the page and return its main text as Markdown, without menus, footers and ads. A page that refuses a plain read is tried again in a browser. It needs a SpecStream API key in the environment variable named by `api_key_env` (default `SPECSTREAM_API_KEY`); without one the extractor logs a warning and the feed content is used.
-
-```json
-{
-  "extractors": {
-    "specstream": {
-      "type": "specstream",
-      "api_key_env": "SPECSTREAM_API_KEY"
-    }
-  }
-}
-```
-
-**Config fields**:
-
-| Field | Type | Default | Description |
-|-------|------|---------|-------------|
-| `type` | string | `"specstream"` | Extractor type identifier |
-| `api_key_env` | string | `"SPECSTREAM_API_KEY"` | Environment variable holding the SpecStream API key |
-
-Each extracted entry is one Extract API page read. A page that gives no text is not charged.
-
-**Timeout and retry**: the extractor reuses the shared `httpx.AsyncClient` and sets a 35-second HTTP timeout for the extract request, since the Extract API gives each URL up to 30 seconds. Other requests keep the shared client's timeout settings. No automatic retries are added. Any HTTP error, timeout, page status other than `ok`, unexpected response, or missing, non-string, or blank text falls back to the feed content.
+This client sends a single article URL to `POST https://api.specstream.ai/v1/extract`. It expects readable text from a successful page result. Use `SPECSTREAM_API_KEY` or choose another variable with `api_key_env`.
 
 ## Adding a new extractor type
 
-1. Add an entry to `ExtractorType` in `src/models.py`.
-2. Add a config class (e.g. `MyExtractorConfig`) with `type: Literal[ExtractorType.MY_TYPE]`.
-3. Add the new config to the `ExtractorConfig` union in `src/models.py`.
-4. Implement the class in `src/extractors/my_extractor.py`, subclassing `BaseExtractor`.
-5. Export it from `src/extractors/__init__.py`.
-6. Add a `case MyExtractorConfig()` branch in `_build()` in `src/extractors/registry.py`.
-7. Add a default entry to `_DEFAULTS` in `src/extractors/registry.py`.
+1. Extend `ExtractorType` and the discriminated `ExtractorConfig` union in `src/models.py`. Use a distinct literal `type` and define defaults for optional settings.
+2. Implement `BaseExtractor.extract(self, url: str, client: httpx.AsyncClient) -> str | None` as an async method under `src/extractors/`. Reuse the supplied client, bound requests and respect the existing URL and size checks when fetching articles directly.
+3. Return useful text on success and `None` for an unavailable article. Keep tokens, response bodies and signed URLs out of diagnostics.
+4. Wire the configuration to the implementation in `src/extractors/registry.py`. Register a default name when appropriate and expose the intended package imports.
+5. Test name resolution, option overrides, success, timeout, missing credentials and malformed responses with offline HTTP fixtures. Verify that failure preserves the RSS body.

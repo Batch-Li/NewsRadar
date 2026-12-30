@@ -1,20 +1,34 @@
-"""Core data models for NewsRadar."""
+"""Public data contracts for news items, processing results and application settings."""
 
+import re
 from datetime import datetime, timezone
 from enum import Enum
-import re
-from typing import Annotated, Literal, Optional, List, Dict, Any, NamedTuple, Union
-from pydantic import BaseModel, ConfigDict, HttpUrl, Field, field_validator, model_validator
+from typing import Annotated, Any, Literal, NamedTuple, Self
+
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
+
+
+class _ClosedModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+ProfileRoute = str | list[str] | None
+
+
+def profile_route_key(profile: ProfileRoute) -> str | tuple[str, ...]:
+    """Keep explicit profile sequences ordered and distinct from single routes."""
+    if isinstance(profile, list):
+        return tuple(map(str.strip, profile))
+    return (profile or "").strip() or "auto"
 
 
 class SourceType(str, Enum):
-    """Supported information source types."""
-
     WEIBO = "weibo"
     ZHIHU = "zhihu"
     BILIBILI = "bilibili"
     DOUYIN = "douyin"
-    XIAOHONGSHU = "xiaohongshu"
+    BAIDU = "baidu"
+    TOUTIAO = "toutiao"
     GITHUB = "github"
     HACKERNEWS = "hackernews"
     RSS = "rss"
@@ -24,142 +38,108 @@ class SourceType(str, Enum):
     BLUESKY = "bluesky"
     MASTODON = "mastodon"
     OPENBB = "openbb"
-    # Retired: OSS Insight shut down on 2026-12-04. Kept so previously stored
-    # items with source_type="ossinsight" still deserialize.
     OSSINSIGHT = "ossinsight"
     GDELT = "gdelt"
     GOOGLE_NEWS = "google_news"
 
 
 class SourceDefinition(NamedTuple):
-    """How a top-level source is represented in SourcesConfig."""
-
     config_field: str
     config_is_list: bool = False
     item_fields: tuple[str, ...] = ()
 
 
-SOURCE_REGISTRY = {
-    SourceType.WEIBO.value: SourceDefinition("weibo"),
-    SourceType.ZHIHU.value: SourceDefinition("zhihu"),
-    SourceType.BILIBILI.value: SourceDefinition("bilibili"),
-    SourceType.DOUYIN.value: SourceDefinition("douyin"),
-    SourceType.XIAOHONGSHU.value: SourceDefinition("xiaohongshu"),
-    SourceType.GITHUB.value: SourceDefinition("github", config_is_list=True),
-    SourceType.HACKERNEWS.value: SourceDefinition("hackernews"),
-    SourceType.RSS.value: SourceDefinition("rss", config_is_list=True),
-    SourceType.REDDIT.value: SourceDefinition("reddit", item_fields=("subreddits", "users")),
-    SourceType.TELEGRAM.value: SourceDefinition("telegram", item_fields=("channels",)),
-    SourceType.TWITTER.value: SourceDefinition("twitter", item_fields=("users", "keywords")),
-    SourceType.BLUESKY.value: SourceDefinition("bluesky", item_fields=("users", "keywords")),
-    SourceType.MASTODON.value: SourceDefinition("mastodon", item_fields=("accounts", "hashtags")),
-    SourceType.OPENBB.value: SourceDefinition("openbb", item_fields=("watchlists",)),
-    SourceType.GDELT.value: SourceDefinition("gdelt"),
-    SourceType.GOOGLE_NEWS.value: SourceDefinition("google_news"),
-}
-
-# Source types that no longer have a working scraper and are excluded from
-# SOURCE_REGISTRY. Their config sections are still accepted but ignored.
+# Historical IDs remain valid in stored items even after collection stops.
 RETIRED_SOURCE_TYPES = frozenset({SourceType.OSSINSIGHT.value})
-
-ProfileRoute = Optional[Union[str, List[str]]]
-
-
-def profile_route_key(profile: ProfileRoute) -> str | tuple[str, ...]:
-    """Keep distinct editorial routes separate when deduplicating items."""
-    if isinstance(profile, list):
-        return tuple(name.strip() for name in profile)
-    return (profile or "auto").strip() or "auto"
+_NESTED_TARGETS = {
+    SourceType.REDDIT: ("subreddits", "users"),
+    SourceType.TELEGRAM: ("channels",),
+    SourceType.TWITTER: ("users", "keywords"),
+    SourceType.BLUESKY: ("users", "keywords"),
+    SourceType.MASTODON: ("accounts", "hashtags"),
+    SourceType.OPENBB: ("watchlists",),
+}
+SOURCE_REGISTRY = {
+    source.value: SourceDefinition(
+        config_field=source.value,
+        config_is_list=source in (SourceType.GITHUB, SourceType.RSS),
+        item_fields=_NESTED_TARGETS.get(source, ()),
+    )
+    for source in SourceType
+    if source.value not in RETIRED_SOURCE_TYPES
+}
 
 
 class ClassificationResult(BaseModel):
-    """Resolved processing profile for a content item."""
-
     profile: str
     method: Literal["source_override", "ai_match"]
-    confidence: Optional[float] = Field(default=None, ge=0, le=1)
-    reason: Optional[str] = None
+    confidence: float | None = Field(default=None, ge=0, le=1)
+    reason: str | None = None
 
 
 class ContentAnalysis(BaseModel):
-    """Profile-driven first-pass analysis."""
-
-    score: Optional[float] = Field(default=None, ge=0, le=10, allow_inf_nan=False)
+    score: float | None = Field(default=None, ge=0, le=10, allow_inf_nan=False)
     reason: str
     summary: str
-    tags: List[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
 
 
 class ArtifactSource(BaseModel):
-    """External source used while producing an artifact."""
-
     id: str
     title: str
     url: str
 
 
 class ContentBlock(BaseModel):
-    """A renderable section produced by an enrichment profile."""
-
     id: str
     type: Literal["section"] = "section"
     title: str
     content: str
-    source_refs: List[str] = Field(default_factory=list)
+    source_refs: list[str] = Field(default_factory=list)
     primary: bool = False
 
 
 class ContentArtifact(BaseModel):
-    """Localized, profile-defined enriched content."""
-
     language: str
     title: str
-    blocks: List[ContentBlock] = Field(default_factory=list)
-    sources: List[ArtifactSource] = Field(default_factory=list)
+    blocks: list[ContentBlock] = Field(default_factory=list)
+    sources: list[ArtifactSource] = Field(default_factory=list)
 
 
 class ProcessingResult(BaseModel):
-    """All AI processing state for a content item."""
-
     classification: ClassificationResult
-    analysis: Optional[ContentAnalysis] = None
-    artifacts: Dict[str, ContentArtifact] = Field(default_factory=dict)
+    analysis: ContentAnalysis | None = None
+    artifacts: dict[str, ContentArtifact] = Field(default_factory=dict)
 
 
-class Comment(BaseModel):
-    """A community comment attached to a content item."""
-
-    model_config = ConfigDict(extra="forbid")
-
+class Comment(_ClosedModel):
     text: str
-    author: Optional[str] = None
-    score: Optional[int] = None
-    replies: Optional[int] = None
-    source_type: Optional[SourceType] = None
+    author: str | None = None
+    score: int | None = None
+    replies: int | None = None
+    source_type: SourceType | None = None
 
 
-class ContentItem(BaseModel):
-    """Unified content item model from any source."""
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
 
-    model_config = ConfigDict(extra="forbid")
 
-    id: str  # Format: {source}:{subtype}:{native_id}
+class ContentItem(_ClosedModel):
+    id: str
     source_type: SourceType
     title: str
     url: HttpUrl
-    content: Optional[str] = None
-    comments: List[Comment] = Field(default_factory=list)
-    author: Optional[str] = None
+    content: str | None = None
+    comments: list[Comment] = Field(default_factory=list)
+    author: str | None = None
     published_at: datetime
-    fetched_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    metadata: Dict[str, Any] = Field(default_factory=dict)
+    fetched_at: datetime = Field(default_factory=_utc_now)
+    metadata: dict[str, Any] = Field(default_factory=dict)
     profile: ProfileRoute = None
-    processing: Optional[ProcessingResult] = None
+    processing: ProcessingResult | None = None
 
 
 class AIProvider(str, Enum):
-    """Supported AI providers."""
-
     ANTHROPIC = "anthropic"
     OPENAI = "openai"
     OPENAI_CHATGPT = "openai-chatgpt"
@@ -174,106 +154,71 @@ class AIProvider(str, Enum):
     LITELLM = "litellm"
 
 
-# Provider-specific defaults used by setup and provider-chain expansion.
+def _provider_options(
+    model: str, key: str, url: str | None = None, **extra: str
+) -> dict[str, str | None]:
+    return dict(model=model, api_key_env=key, base_url=url, **extra)
+
+
 AI_PROVIDER_DEFAULTS = {
-    AIProvider.ANTHROPIC: {
-        "model": "claude-sonnet-5-5",
-        "api_key_env": "ANTHROPIC_API_KEY",
-        "base_url": None,
-    },
-    AIProvider.OPENAI: {
-        "model": "gpt-5.6-sol",
-        "api_key_env": "OPENAI_API_KEY",
-        "base_url": None,
-    },
-    AIProvider.OPENAI_CHATGPT: {
-        "model": "",  # Selected from the signed-in account's model catalog.
-        "api_key_env": "",
-        "base_url": None,
-    },
-    AIProvider.AZURE: {
-        "model": "gpt-4",
-        "api_key_env": "AZURE_OPENAI_API_KEY",
-        "base_url": None,
-        "azure_endpoint_env": "AZURE_OPENAI_ENDPOINT",
-        "api_version": "2024-10-21",
-    },
-    AIProvider.ALI: {
-        "model": "qwen-plus",
-        "api_key_env": "DASHSCOPE_API_KEY",
-        "base_url": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-    },
-    AIProvider.GEMINI: {
-        "model": "gemini-3.6-flash",
-        "api_key_env": "GOOGLE_API_KEY",
-        "base_url": None,
-    },
-    AIProvider.DOUBAO: {
-        "model": "doubao-pro-32k",
-        "api_key_env": "DOUBAO_API_KEY",
-        "base_url": "https://ark.cn-beijing.volces.com/api/v3",
-    },
-    AIProvider.MINIMAX: {
-        "model": "MiniMax-M3.1-Flash",
-        "api_key_env": "MINIMAX_API_KEY",
-        "base_url": "https://api.minimax.io/v1",
-    },
-    AIProvider.DEEPSEEK: {
-        "model": "deepseek-chat",
-        "api_key_env": "DEEPSEEK_API_KEY",
-        "base_url": "https://api.deepseek.com",
-    },
-    AIProvider.ATLASCLOUD: {
-        "model": "deepseek-ai/deepseek-v4-flash",
-        "api_key_env": "ATLASCLOUD_API_KEY",
-        "base_url": "https://api.atlascloud.ai/v1",
-    },
-    AIProvider.OLLAMA: {
-        "model": "llama3.1",
-        "api_key_env": "",
-        "base_url": "http://localhost:11434/v1",
-    },
-    # The model string picks the upstream (anthropic/..., bedrock/..., vertex_ai/...).
-    # Without a base_url LiteLLM calls the provider directly with its own env
-    # vars; with one, requests go through a LiteLLM proxy.
-    AIProvider.LITELLM: {
-        "model": "openai/gpt-4.1-mini",
-        "api_key_env": "LITELLM_API_KEY",
-        "base_url": None,
-    },
+    AIProvider.ANTHROPIC: _provider_options("claude-sonnet-5-5", "ANTHROPIC_API_KEY"),
+    AIProvider.OPENAI: _provider_options("gpt-5.6-sol", "OPENAI_API_KEY"),
+    AIProvider.OPENAI_CHATGPT: _provider_options("", ""),
+    AIProvider.AZURE: _provider_options(
+        "gpt-4",
+        "AZURE_OPENAI_API_KEY",
+        azure_endpoint_env="AZURE_OPENAI_ENDPOINT",
+        api_version="2024-10-21",
+    ),
+    AIProvider.ALI: _provider_options(
+        "qwen-plus", "DASHSCOPE_API_KEY", "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    ),
+    AIProvider.GEMINI: _provider_options("gemini-3.6-flash", "GOOGLE_API_KEY"),
+    AIProvider.DOUBAO: _provider_options(
+        "doubao-pro-32k", "DOUBAO_API_KEY", "https://ark.cn-beijing.volces.com/api/v3"
+    ),
+    AIProvider.MINIMAX: _provider_options(
+        "MiniMax-M3.1-Flash", "MINIMAX_API_KEY", "https://api.minimax.io/v1"
+    ),
+    AIProvider.DEEPSEEK: _provider_options(
+        "deepseek-chat", "DEEPSEEK_API_KEY", "https://api.deepseek.com"
+    ),
+    AIProvider.ATLASCLOUD: _provider_options(
+        "deepseek-ai/deepseek-v4-flash", "ATLASCLOUD_API_KEY", "https://api.atlascloud.ai/v1"
+    ),
+    AIProvider.OLLAMA: _provider_options("llama3.1", "", "http://localhost:11434/v1"),
+    AIProvider.LITELLM: _provider_options("openai/gpt-4.1-mini", "LITELLM_API_KEY"),
 }
 
 
-class AIModelConfig(BaseModel):
-    """Connection and request options for one model."""
-
-    model_config = ConfigDict(extra="forbid")
+class AIModelConfig(_ClosedModel):
+    """Credentials and request parameters scoped to one model."""
 
     provider: AIProvider
     model: str
-    base_url: Optional[str] = None
+    base_url: str | None = None
     api_key_env: str
-    chatgpt_account: Optional[str] = None
-    extra_body: Optional[Dict[str, Any]] = None
-    # Azure OpenAI specific; required when provider == AZURE
-    azure_endpoint_env: Optional[str] = None
-    api_version: Optional[str] = None
+    chatgpt_account: str | None = None
+    extra_body: dict[str, Any] | None = None
+    azure_endpoint_env: str | None = None
+    api_version: str | None = None
 
     @model_validator(mode="before")
     @classmethod
     def default_chatgpt_credentials(cls, value: Any) -> Any:
         if isinstance(value, dict) and value.get("provider") == AIProvider.OPENAI_CHATGPT:
-            value = dict(value)
-            value.setdefault("api_key_env", "")
+            return {"api_key_env": "", **value}
         return value
 
     @model_validator(mode="after")
-    def validate_chatgpt_settings(self) -> "AIConfig":
+    def validate_chatgpt_settings(self) -> Self:
         if self.provider == AIProvider.OPENAI_CHATGPT:
             if not self.model.strip():
                 raise ValueError("Choose a ChatGPT model using newsradar-chatgpt models")
             if self.base_url and self.base_url.rstrip("/") != "https://api.openai.com/v1":
-                raise ValueError("openai-chatgpt uses https://api.openai.com/v1; custom base_url is not supported")
+                raise ValueError(
+                    "openai-chatgpt uses https://api.openai.com/v1; custom base_url is not supported"
+                )
             if self.extra_body:
                 raise ValueError("ai.extra_body is not supported for openai-chatgpt preview requests")
             if self.api_key_env:
@@ -281,97 +226,66 @@ class AIModelConfig(BaseModel):
         return self
 
 
+_LANGUAGE_CODE = re.compile(r"[A-Za-z]{2,8}(?:[-_][0-9A-Za-z]{1,8})*")
+
+
 class AISettings(BaseModel):
+    """Settings shared by all clients used for one run."""
+
     temperature: float = 0.3
     max_tokens: int = 4096
     throttle_sec: float = 0.0
     analysis_concurrency: int = 1
     enrichment_concurrency: int = 1
-    languages: List[str] = Field(default_factory=lambda: ["en"])
+    languages: list[str] = Field(default_factory=lambda: ["en"])
 
     @field_validator("languages")
     @classmethod
-    def validate_languages(cls, languages: List[str]) -> List[str]:
-        """Allow conventional language tags while excluding path syntax."""
-        language_tag = re.compile(r"^[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{1,8})*$")
-        invalid = [language for language in languages if not language_tag.fullmatch(language)]
-        if invalid:
-            raise ValueError(f"invalid language code: {invalid[0]!r}")
-        language_keys = [language.replace("_", "-").casefold() for language in languages]
-        if len(language_keys) != len(set(language_keys)):
+    def validate_languages(cls, languages: list[str]) -> list[str]:
+        codes = set()
+        for language in languages:
+            if not _LANGUAGE_CODE.fullmatch(language):
+                raise ValueError(f"invalid language code: {language!r}")
+            codes.add(language.lower().replace("_", "-"))
+        if len(codes) < len(languages):
             raise ValueError("output languages must be unique")
         return languages
 
 
 class AIConfig(AISettings, AIModelConfig):
-    """Single model, optionally with the legacy provider chain."""
-
     model_config = ConfigDict(extra="ignore")
-    provider_chain: Optional[str] = None
+    provider_chain: str | None = None
 
     @model_validator(mode="after")
-    def validate_chatgpt_chain(self):
-        chain = [name.strip() for name in (self.provider_chain or "").split(",")]
-        if "openai-chatgpt" in chain and self.provider != AIProvider.OPENAI_CHATGPT:
-            raise ValueError("ChatGPT in provider_chain requires ai.provider=openai-chatgpt and its account-specific model")
+    def validate_chatgpt_chain(self) -> Self:
+        if self.provider != AIProvider.OPENAI_CHATGPT and self.provider_chain:
+            members = map(str.strip, self.provider_chain.split(","))
+            if AIProvider.OPENAI_CHATGPT.value in members:
+                raise ValueError(
+                    "ChatGPT in provider_chain requires ai.provider=openai-chatgpt "
+                    "and its account-specific model"
+                )
         return self
 
 
 class AIModelList(AISettings):
-    """Ordered alternatives sharing the same generation settings."""
-
     model_config = ConfigDict(extra="forbid")
-    models: List[AIModelConfig] = Field(min_length=1)
+    models: list[AIModelConfig] = Field(min_length=1)
 
     @field_validator("models")
     @classmethod
-    def validate_models(cls, models: List[AIModelConfig]) -> List[AIModelConfig]:
-        if any(not entry.model.strip() for entry in models):
+    def validate_models(cls, models: list[AIModelConfig]) -> list[AIModelConfig]:
+        if not all(entry.model.strip() for entry in models):
             raise ValueError("Each ai.models entry needs a non-empty model name")
         return models
 
-    def client_configs(self) -> List[AIConfig]:
+    def client_configs(self) -> list[AIConfig]:
         shared = self.model_dump(exclude={"models"})
-        return [AIConfig(**shared, **entry.model_dump()) for entry in self.models]
+        return [AIConfig.model_validate(entry.model_dump() | shared) for entry in self.models]
 
 
-def configured_models(ai: AIConfig | AIModelList) -> List[AIModelConfig]:
+def configured_models(ai: AIConfig | AIModelList) -> list[AIModelConfig]:
     return ai.models if isinstance(ai, AIModelList) else [ai]
-
-
-class GitHubSourceConfig(BaseModel):
-    """GitHub source configuration."""
-
-    type: str  # "user_events", "repo_releases", "trending", etc.
-    username: Optional[str] = None
-    owner: Optional[str] = None
-    repo: Optional[str] = None
-    since: Optional[str] = None  # trending chart: "daily" (default), "weekly", "monthly"
-    language: Optional[str] = None  # trending: programming language filter
-    spoken_language: Optional[str] = None  # trending: mapped to spoken_language_code
-    enabled: bool = True
-    category: Optional[str] = None
-    profile: ProfileRoute = None
-
-    def trending_filters(self) -> tuple[str, str, str]:
-        """Return the effective chart filters for both fetching and deduplication."""
-        period = (self.since or "").strip().lower()
-        if period not in {"daily", "weekly", "monthly"}:
-            period = "daily"
-        language = (self.language or "").strip().lower().replace(" ", "-")
-        spoken = (self.spoken_language or "").strip().lower()
-        return period, language, spoken
-
-
-class HackerNewsConfig(BaseModel):
-    """Hacker News configuration."""
-
-    enabled: bool = True
-    front_page: bool = False
-    fetch_top_stories: int = Field(default=30, ge=0)
-    min_score: int = 100
-    category: Optional[str] = None
-    profile: ProfileRoute = None
 
 
 class ExtractorType(str, Enum):
@@ -405,83 +319,127 @@ class SpecStreamExtractorConfig(BaseModel):
 
 
 ExtractorConfig = Annotated[
-    Union[
-        TrafilaturaExtractorConfig,
-        FirecrawlExtractorConfig,
-        OutcrawlExtractorConfig,
-        SpecStreamExtractorConfig,
-    ],
+    TrafilaturaExtractorConfig
+    | FirecrawlExtractorConfig
+    | OutcrawlExtractorConfig
+    | SpecStreamExtractorConfig,
     Field(discriminator="type"),
 ]
 
 
-class RSSSourceConfig(BaseModel):
-    """RSS feed source configuration."""
+CHART_FETCH_LIMIT = 30
+CHART_DIGEST_LIMIT = 6
 
+
+class TrendConfig(BaseModel):
+    enabled: bool = False
+    fetch_limit: int = Field(default=10, strict=True, ge=1, le=100)
+    fetch_comments: int = Field(default=0, strict=True, ge=0, le=20)
+    comment_item_limit: int = Field(default=3, strict=True, ge=1, le=10)
+    comment_provider: Literal["public", "opencli"] = "public"
+    category: str | None = None
+    profile: ProfileRoute = None
+
+
+class GitHubSourceConfig(BaseModel):
+    type: str
+    username: str | None = None
+    owner: str | None = None
+    repo: str | None = None
+    since: str | None = None
+    language: str | None = None
+    spoken_language: str | None = None
+    enabled: bool = True
+    category: str | None = None
+    profile: ProfileRoute = None
+
+    def trending_filters(self) -> tuple[str, str, str]:
+        interval, code, spoken = (
+            (option or "").strip().lower()
+            for option in (self.since, self.language, self.spoken_language)
+        )
+        period = interval if interval in {"weekly", "monthly"} else "daily"
+        return period, code.replace(" ", "-"), spoken
+
+
+class HackerNewsConfig(BaseModel):
+    enabled: bool = True
+    front_page: bool = False
+    fetch_top_stories: int = Field(default=30, ge=0)
+    min_score: int = 100
+    category: str | None = None
+    profile: ProfileRoute = None
+
+
+class RSSSourceConfig(BaseModel):
     name: str
     url: HttpUrl
     enabled: bool = True
-    category: Optional[str] = None
-    content_extractor: Optional[str] = None
+    category: str | None = None
+    content_extractor: str | None = None
     profile: ProfileRoute = None
 
 
 class RedditSubredditConfig(BaseModel):
-    """Configuration for monitoring a specific subreddit."""
-
     subreddit: str
     enabled: bool = True
-    sort: str = "hot"  # hot, new, top, rising
-    time_filter: str = (
-        "day"  # hour, day, week, month, year, all (only for top/controversial)
-    )
+    sort: str = "hot"
+    time_filter: str = "day"
     fetch_limit: int = 25
     min_score: int = 10
-    category: Optional[str] = None
+    category: str | None = None
     profile: ProfileRoute = None
 
 
 class RedditUserConfig(BaseModel):
-    """Configuration for monitoring a specific Reddit user."""
-
-    username: str  # without u/ prefix
+    username: str
     enabled: bool = True
     sort: str = "new"
     fetch_limit: int = 10
-    category: Optional[str] = None
+    category: str | None = None
     profile: ProfileRoute = None
 
 
 class RedditConfig(BaseModel):
-    """Reddit source configuration."""
-
     enabled: bool = True
     public_hot: bool = False
-    subreddits: List[RedditSubredditConfig] = Field(default_factory=list)
-    users: List[RedditUserConfig] = Field(default_factory=list)
-    fetch_comments: int = 5  # top comments per post, 0 to disable
+    subreddits: list[RedditSubredditConfig] = Field(default_factory=list)
+    users: list[RedditUserConfig] = Field(default_factory=list)
+    fetch_comments: int = 5
 
 
 class TelegramChannelConfig(BaseModel):
-    """Configuration for monitoring a specific Telegram channel."""
-
-    channel: str  # channel username, e.g. "zaihuapd"
+    channel: str
     enabled: bool = True
     fetch_limit: int = Field(default=20, gt=0)
-    category: Optional[str] = None
+    category: str | None = None
     profile: ProfileRoute = None
 
 
 class TelegramConfig(BaseModel):
-    """Telegram source configuration."""
-
     enabled: bool = True
-    channels: List[TelegramChannelConfig] = Field(default_factory=list)
+    channels: list[TelegramChannelConfig] = Field(default_factory=list)
+
+
+class TwitterConfig(BaseModel):
+    enabled: bool = True
+    mode: Literal["apify", "playwright", "trends"] = "apify"
+    users: list[str] = Field(default_factory=list)
+    keywords: list[str] = Field(default_factory=list)
+    fetch_limit: int = 10
+    category: str | None = None
+    profile: ProfileRoute = None
+    fetch_reply_text: bool = False
+    max_replies_per_tweet: int = 3
+    max_tweets_to_expand: int = 10
+    reply_min_likes: int = 0
+    apify_token_env: str = "APIFY_TOKEN"
+    actor_id: str = "altimis~scweet"
+    cookie_dir: str = "data"
+    cookie_file_pattern: str = "x_cookies_*.json"
 
 
 class BlueskyUserConfig(BaseModel):
-    """Configuration for monitoring a Bluesky account's public posts."""
-
     handle: str
     enabled: bool = True
     fetch_limit: int = 30
@@ -497,29 +455,20 @@ class BlueskyUserConfig(BaseModel):
 
 
 class BlueskyKeywordConfig(BaseModel):
-    """Configuration for a Bluesky public post search query."""
-
     query: str
     enabled: bool = True
     fetch_limit: int = 30
     min_likes: int = 0
-    lang: Optional[str] = None
+    lang: str | None = None
     sort: Literal["latest", "top"] = "latest"
     profile: ProfileRoute = None
 
 
 class BlueskyConfig(BaseModel):
-    """Bluesky public AppView source configuration.
-
-    Uses the unauthenticated ATProto AppView HTTP API, so no session or
-    app password is required. Author feeds and keyword searches are
-    independent targets, deduplicated by AT URI within each profile route.
-    """
-
     enabled: bool = False
     api_base: str = "https://public.api.bsky.app"
-    users: List[BlueskyUserConfig] = Field(default_factory=list)
-    keywords: List[BlueskyKeywordConfig] = Field(default_factory=list)
+    users: list[BlueskyUserConfig] = Field(default_factory=list)
+    keywords: list[BlueskyKeywordConfig] = Field(default_factory=list)
     profile: ProfileRoute = None
 
 
@@ -528,44 +477,37 @@ _MASTODON_HOST = re.compile(rf"^{_MASTODON_LABEL}(?:\.{_MASTODON_LABEL})*$")
 
 
 def normalize_mastodon_instance(value: str) -> str:
-    """Strip a URL scheme and slashes; keep a hostname, optionally with a port."""
-    host = re.sub(r"^https?://", "", value.strip(), flags=re.IGNORECASE).strip().strip("/")
-    if not host or any(char in host for char in "/?#@ "):
-        raise ValueError("invalid Mastodon instance hostname")
-    hostname, separator, port = host.rstrip(".").partition(":")
-    hostname = hostname.rstrip(".").lower()
-    if not hostname or len(hostname) > 253 or not _MASTODON_HOST.fullmatch(hostname):
+    """Return a DNS name and optional port suitable for the API authority."""
+    authority = re.sub(r"^https?://", "", value.strip().lower())
+    authority = authority.strip().strip("/").rstrip(".")
+    domain, separator, port = authority.partition(":")
+    domain = domain.rstrip(".")
+    if len(domain) > 253 or not _MASTODON_HOST.fullmatch(domain):
         raise ValueError("invalid Mastodon instance hostname")
     if not separator:
-        return hostname
+        return domain
     if not port.isdigit() or not 1 <= int(port) <= 65535:
         raise ValueError("invalid Mastodon instance hostname")
-    return f"{hostname}:{int(port)}"
+    return f"{domain}:{int(port)}"
 
 
 class MastodonTargetConfig(BaseModel):
-    """Filters shared by Mastodon accounts and hashtags."""
-
-    instance: Optional[str] = None
+    instance: str | None = None
     fetch_limit: int = Field(default=40, ge=1, le=40)
     min_favourites: int = Field(default=0, ge=0)
     exclude_replies: bool = True
-    language: Optional[str] = None
-    category: Optional[str] = None
+    language: str | None = None
+    category: str | None = None
     profile: ProfileRoute = None
     enabled: bool = True
 
     @field_validator("instance")
     @classmethod
-    def normalize_instance(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        return normalize_mastodon_instance(value)
+    def normalize_instance(cls, value: str | None) -> str | None:
+        return None if value is None else normalize_mastodon_instance(value)
 
 
 class MastodonAccountConfig(MastodonTargetConfig):
-    """Configuration for monitoring a public Mastodon account."""
-
     acct: str
     exclude_reblogs: bool = True
 
@@ -575,19 +517,17 @@ class MastodonAccountConfig(MastodonTargetConfig):
         return value.strip().lstrip("@")
 
     @model_validator(mode="after")
-    def split_embedded_instance(self) -> "MastodonAccountConfig":
-        if "@" not in self.acct:
-            return self
-        username, embedded = self.acct.rsplit("@", 1)
-        self.acct = username.replace("@", "").strip()
-        if not self.acct or not embedded.strip():
-            return self
-        host = normalize_mastodon_instance(embedded)
-        if self.instance is None:
-            self.instance = host
-        elif self.instance != host:
-            # The selected instance knows this remote account only by its full address.
-            self.acct = f"{self.acct}@{host}"
+    def split_embedded_instance(self) -> Self:
+        name, delimiter, host = self.acct.rpartition("@")
+        if delimiter:
+            self.acct = name.replace("@", "").strip()
+            if self.acct and host:
+                origin = normalize_mastodon_instance(host)
+                # A lookup on a different server requires the fully qualified account.
+                if self.instance is None:
+                    self.instance = origin
+                elif self.instance != origin:
+                    self.acct = f"{self.acct}@{origin}"
         return self
 
     def resolve(self, default_instance: str) -> tuple[str, str]:
@@ -595,8 +535,6 @@ class MastodonAccountConfig(MastodonTargetConfig):
 
 
 class MastodonHashtagConfig(MastodonTargetConfig):
-    """Configuration for monitoring a public Mastodon hashtag timeline."""
-
     tag: str
     local: bool = False
 
@@ -607,17 +545,10 @@ class MastodonHashtagConfig(MastodonTargetConfig):
 
 
 class MastodonConfig(BaseModel):
-    """Mastodon public API source configuration.
-
-    Uses the unauthenticated Mastodon REST API, so no login or app token is
-    required. Account feeds and hashtag timelines are independent targets,
-    deduplicated by status ID within each profile route.
-    """
-
     enabled: bool = False
     default_instance: str = "mastodon.social"
-    accounts: List[MastodonAccountConfig] = Field(default_factory=list)
-    hashtags: List[MastodonHashtagConfig] = Field(default_factory=list)
+    accounts: list[MastodonAccountConfig] = Field(default_factory=list)
+    hashtags: list[MastodonHashtagConfig] = Field(default_factory=list)
 
     @field_validator("default_instance")
     @classmethod
@@ -625,236 +556,141 @@ class MastodonConfig(BaseModel):
         return normalize_mastodon_instance(value)
 
 
-class TwitterConfig(BaseModel):
-    """Twitter source configuration.
-
-    - "trends": read the public global chart without account credentials
-    - "apify": Use Apify scweet actor (requires APIFY_TOKEN, more reliable)
-    - "playwright": Use Playwright + browser cookies (free, no token needed)
-
-    `keywords` uses Apify search mode. Playwright logs a warning and skips them.
-    """
-
-    enabled: bool = True
-    mode: Literal["apify", "playwright", "trends"] = "apify"
-    users: List[str] = Field(default_factory=list)
-    keywords: List[str] = Field(default_factory=list)
-    fetch_limit: int = 10
-    category: Optional[str] = None
-    profile: ProfileRoute = None
-    fetch_reply_text: bool = False
-    max_replies_per_tweet: int = 3
-    max_tweets_to_expand: int = 10
-    reply_min_likes: int = 0
-    # Apify settings (used when mode == "apify")
-    apify_token_env: str = "APIFY_TOKEN"
-    actor_id: str = "altimis~scweet"
-    # Playwright settings (used when mode == "playwright")
-    cookie_dir: str = "data"
-    cookie_file_pattern: str = "x_cookies_*.json"
-
-
 class OpenBBWatchlist(BaseModel):
-    """A named watchlist of tickers fetched from one OpenBB provider.
-
-    Each watchlist produces one news.company() call per run, so group
-    symbols by provider rather than creating one watchlist per symbol.
-    """
-
     name: str
-    symbols: List[str] = Field(default_factory=list)
+    symbols: list[str] = Field(default_factory=list)
     enabled: bool = True
     provider: str = "yfinance"
     fetch_limit: int = 20
-    category: Optional[str] = None
+    category: str | None = None
     profile: ProfileRoute = None
 
 
 class OpenBBConfig(BaseModel):
-    """OpenBB Platform source configuration.
-
-    Uses the installed `openbb` SDK to fetch news and filings for a set of
-    tickers. The SDK is an optional dependency; if it is not installed the
-    scraper reports a source failure while other sources can still run.
-
-    Provider credentials (FMP, Benzinga, Polygon, Intrinio, Tiingo, etc.)
-    are resolved by openbb from environment variables / its own user
-    settings file, so NewsRadar does not need to pass them explicitly.
-    """
-
     enabled: bool = True
-    watchlists: List[OpenBBWatchlist] = Field(default_factory=list)
+    watchlists: list[OpenBBWatchlist] = Field(default_factory=list)
     fetch_filings: bool = False
     filings_provider: str = "sec"
 
 
 class OSSInsightConfig(BaseModel):
-    """Deprecated OSS Insight source configuration.
-
-    OSS Insight shut down on 2026-12-04 and api.ossinsight.io now returns
-    410 Gone. This model is kept only so existing configs containing a
-    `sources.ossinsight` section still load; the section is ignored and a
-    warning is printed when `enabled` is true.
-    """
-
     enabled: bool = False
-    period: str = "past_24_hours"  # past_24_hours, past_28_days
-    languages: List[str] = Field(
-        default_factory=lambda: ["All", "Python", "TypeScript"]
-    )
-    keywords: List[str] = Field(default_factory=list)
+    period: str = "past_24_hours"
+    languages: list[str] = Field(default_factory=lambda: ["All", "Python", "TypeScript"])
+    keywords: list[str] = Field(default_factory=list)
     min_stars: int = 5
     max_items: int = 30
-    category: Optional[str] = None
+    category: str | None = None
     profile: ProfileRoute = None
 
 
 class GDELTConfig(BaseModel):
-    """GDELT 2.0 DOC API source configuration.
-
-    Queries the key-less GDELT DOC API
-    (https://api.gdeltproject.org/api/v2/doc/doc) for recent news articles
-    matching a search query and emits them as ContentItems. No API key is
-    required. The DOC API caps results at 250 records per request, so keep
-    `max_records` modest.
-    """
-
     enabled: bool = False
     query: str = "artificial intelligence"
     mode: str = "ArtList"
-    max_records: int = 75  # GDELT DOC API caps at 250; keep modest
-    timespan: Optional[str] = None  # e.g. "24h"; overrides since-derived window
-    language: Optional[str] = None  # sourcelang filter, e.g. "english"; None = no filter
-    country: Optional[str] = None  # sourcecountry filter; None = no filter
-    category: Optional[str] = None  # NewsRadar category label for downstream grouping
+    max_records: int = 75
+    timespan: str | None = None
+    language: str | None = None
+    country: str | None = None
+    category: str | None = None
     profile: ProfileRoute = None
 
 
 class GoogleNewsConfig(BaseModel):
-    """Google News RSS search source configuration.
-
-    Builds Google News RSS search URLs
-    (https://news.google.com/rss/search) for a query and parses the
-    resulting feed via feedparser. No API key is required.
-    """
-
     enabled: bool = False
     query: str = "artificial intelligence"
-    language: str = "en"  # hl
-    country: str = "US"  # gl
-    ceid: Optional[str] = None  # when None scraper derives it as "{country}:{language}"
-    max_results: int = 100  # cap ~100
-    category: Optional[str] = None
+    language: str = "en"
+    country: str = "US"
+    ceid: str | None = None
+    max_results: int = 100
+    category: str | None = None
     profile: ProfileRoute = None
 
 
-# New subscriptions use the same budgets in the wizard and desktop reader.
-CHART_FETCH_LIMIT = 30
-CHART_DIGEST_LIMIT = 6
+def _active_target(target: Any) -> bool:
+    if isinstance(target, str):
+        return bool(target.strip())
+    if isinstance(target, OpenBBWatchlist) and not target.symbols:
+        return False
+    return target.enabled
 
 
-class TrendConfig(BaseModel):
-    """Settings for one public ranking, applied after skipping invalid entries."""
-
-    enabled: bool = False
-    fetch_limit: int = Field(default=10, ge=1, le=100, strict=True)
-    fetch_comments: int = Field(default=0, ge=0, le=20, strict=True)
-    comment_item_limit: int = Field(default=3, ge=1, le=10, strict=True)
-    comment_provider: Literal["public", "opencli"] = "public"
-    category: Optional[str] = None
-    profile: ProfileRoute = None
+def _target_count(definition: SourceDefinition, settings: Any) -> int:
+    if definition.config_is_list:
+        return sum(map(_active_target, settings))
+    if settings is None or not settings.enabled:
+        return 0
+    if isinstance(settings, TwitterConfig) and settings.mode == "trends":
+        return 1
+    if isinstance(settings, (GDELTConfig, GoogleNewsConfig)):
+        return int(bool(settings.query.strip()))
+    if not definition.item_fields:
+        return 1
+    return sum(
+        _active_target(target)
+        for field in definition.item_fields
+        for target in getattr(settings, field)
+    )
 
 
 class SourcesConfig(BaseModel):
-    """All sources configuration."""
-
     weibo: TrendConfig = Field(default_factory=TrendConfig)
     zhihu: TrendConfig = Field(default_factory=TrendConfig)
     bilibili: TrendConfig = Field(default_factory=TrendConfig)
     douyin: TrendConfig = Field(default_factory=TrendConfig)
-    xiaohongshu: TrendConfig = Field(default_factory=TrendConfig)
-    github: List[GitHubSourceConfig] = Field(default_factory=list)
+    baidu: TrendConfig = Field(default_factory=TrendConfig)
+    toutiao: TrendConfig = Field(default_factory=TrendConfig)
+    github: list[GitHubSourceConfig] = Field(default_factory=list)
     hackernews: HackerNewsConfig = Field(default_factory=HackerNewsConfig)
-    rss: List[RSSSourceConfig] = Field(default_factory=list)
+    rss: list[RSSSourceConfig] = Field(default_factory=list)
     reddit: RedditConfig = Field(default_factory=RedditConfig)
     telegram: TelegramConfig = Field(default_factory=TelegramConfig)
-    twitter: Optional[TwitterConfig] = None
+    twitter: TwitterConfig | None = None
     bluesky: BlueskyConfig = Field(default_factory=BlueskyConfig)
     mastodon: MastodonConfig = Field(default_factory=MastodonConfig)
-    openbb: Optional[OpenBBConfig] = None
+    openbb: OpenBBConfig | None = None
     ossinsight: OSSInsightConfig = Field(default_factory=OSSInsightConfig)
-    gdelt: Optional[GDELTConfig] = None
-    google_news: Optional[GoogleNewsConfig] = None
+    gdelt: GDELTConfig | None = None
+    google_news: GoogleNewsConfig | None = None
 
     def enabled_target_counts(self) -> dict[str, int]:
-        """Count configured targets, not empty source sections or fetched stories."""
         counts = {}
-        for name, definition in SOURCE_REGISTRY.items():
-            source = getattr(self, definition.config_field)
-            if definition.config_is_list:
-                count = sum(item.enabled for item in source)
-            elif source is None or not source.enabled:
-                continue
-            elif isinstance(source, TwitterConfig):
-                count = 1 if source.mode == "trends" else sum(bool(value.strip()) for value in (*source.users, *source.keywords))
-            elif isinstance(source, OpenBBConfig):
-                count = sum(w.enabled and bool(w.symbols) for w in source.watchlists)
-            elif isinstance(source, (GDELTConfig, GoogleNewsConfig)):
-                count = int(bool(source.query.strip()))
-            elif definition.item_fields:
-                count = sum(
-                    item.enabled for field in definition.item_fields for item in getattr(source, field)
-                )
-            else:
-                count = 1
-            if count:
-                counts[name] = count
+        for key, definition in SOURCE_REGISTRY.items():
+            size = _target_count(definition, getattr(self, definition.config_field))
+            if size:
+                counts[key] = size
         return counts
 
 
 class WebhookConfig(BaseModel):
-    """Webhook notification configuration."""
-
-    url_env: Optional[str] = (
-        None  # Environment variable name containing the webhook URL
-    )
-    request_body: Optional[Union[str, dict, list]] = (
-        None  # POST body: real JSON object or string with #{key} placeholders; if empty, will use GET
-    )
-    headers: Optional[str] = None  # Custom headers, "Key: Value" per line
+    url_env: str | None = None
+    request_body: str | dict | list | None = None
+    headers: str | None = None
     delivery: Literal["summary", "summary_and_items"] = "summary"
     overview_position: Literal["first", "last"] = "first"
-    platform: Literal["generic", "feishu", "lark", "dingtalk", "slack", "discord", "wecom"] = "generic"
+    platform: Literal[
+        "generic", "feishu", "lark", "dingtalk", "slack", "discord", "wecom"
+    ] = "generic"
     layout: Literal["markdown", "collapsible"] = "markdown"
-    fallback_layout: Literal["markdown", "collapsible"] = (
-        "markdown"  # Layout to use when the requested layout is unsupported
-    )
-    languages: Optional[List[str]] = (
-        None  # Optional language filter for webhook delivery; defaults to all AI languages
-    )
-    published_url: Optional[str] = (
-        None  # Optional published digest URL template; #{date}, #{language} placeholders
-    )
+    fallback_layout: Literal["markdown", "collapsible"] = "markdown"
+    languages: list[str] | None = None
+    published_url: str | None = None
     enabled: bool = False
 
 
 class WeChatConfig(BaseModel):
-    """Optional iLink delivery; credentials live in the data directory's session file."""
-
     enabled: bool = False
-    languages: Optional[List[str]] = None
+    languages: list[str] | None = None
     chunk_size: int = Field(default=4000, gt=0, le=4000)
 
 
 class EmailConfig(BaseModel):
-    """Email configuration for updates/subscriptions."""
-
     imap_server: str
     imap_port: int = 993
     imap_enabled: bool = True
     smtp_server: str
     smtp_port: int = 465
-    smtp_username: Optional[str] = None
+    smtp_username: str | None = None
     email_address: str
     password_env: str = "EMAIL_PASSWORD"
     sender_name: str = "NewsRadar Daily"
@@ -863,104 +699,74 @@ class EmailConfig(BaseModel):
     enabled: bool = False
 
 
-class CategoryGroupConfig(BaseModel):
-    """A quota group containing one or more source categories."""
-
-    name: Optional[str] = None
-    limit: int = Field(gt=0)
-    categories: List[str] = Field(min_length=1)
-
-
-class ProfileSettingsConfig(BaseModel):
-    """User preferences applied to a processing profile at runtime."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    threshold: Optional[float] = Field(default=None, ge=0, le=10)
+class ProfileSettingsConfig(_ClosedModel):
+    threshold: float | None = Field(default=None, ge=0, le=10)
     topic_dedup: bool = True
 
 
-class ProcessingConfig(BaseModel):
-    """Profile discovery and fallback settings."""
-
-    model_config = ConfigDict(extra="forbid")
-
+class ProcessingConfig(_ClosedModel):
     profiles_dir: str = "profiles"
     default_profile: str = "tech-news"
-    profile_settings: Dict[str, ProfileSettingsConfig] = Field(default_factory=dict)
+    profile_settings: dict[str, ProfileSettingsConfig] = Field(default_factory=dict)
 
 
-class DisplayConfig(BaseModel):
-    """Controls terminal output presentation."""
-
-    model_config = ConfigDict(extra="forbid")
-
+class DisplayConfig(_ClosedModel):
     icon_style: Literal["emoji", "nerd", "ascii"] = "emoji"
 
 
-class CollectionConfig(BaseModel):
-    """Controls which source items are fetched."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    # Positivity is collection_hours(), applied once before a run. This field
-    # stores the configured number and does not check it again.
+class CollectionConfig(_ClosedModel):
     time_window_hours: int = 24
 
     @field_validator("time_window_hours", mode="before")
     @classmethod
     def reject_boolean_time_window(cls, value: Any) -> Any:
-        # Pydantic's lax int conversion accepts bool as 0/1, so reject it before
-        # collection_hours() can only see the coerced integer.
-        if isinstance(value, bool):
+        if type(value) is bool:
             raise ValueError("time_window_hours must be an integer, not a boolean")
         return value
 
 
-class DigestConfig(BaseModel):
-    """Controls grouping and limits in the final digest."""
+class CategoryGroupConfig(BaseModel):
+    name: str | None = None
+    limit: int = Field(gt=0)
+    categories: list[str] = Field(min_length=1)
 
-    model_config = ConfigDict(extra="forbid")
 
-    max_items: Optional[int] = Field(default=None, gt=0)
-    category_groups: Dict[str, CategoryGroupConfig] = Field(default_factory=dict)
+class DigestConfig(_ClosedModel):
+    max_items: int | None = Field(default=None, gt=0)
+    category_groups: dict[str, CategoryGroupConfig] = Field(default_factory=dict)
     group_by: Literal["category", "profile"] = "category"
     default_group: str = "other"
-    default_group_limit: Optional[int] = Field(default=None, gt=0)
-    profile_order: List[str] = Field(default_factory=list)
+    default_group_limit: int | None = Field(default=None, gt=0)
+    profile_order: list[str] = Field(default_factory=list)
 
     @field_validator("profile_order")
     @classmethod
-    def validate_profile_order(cls, value: List[str]) -> List[str]:
-        if any(not profile_id.strip() for profile_id in value):
+    def validate_profile_order(cls, value: list[str]) -> list[str]:
+        if not all(map(str.strip, value)):
             raise ValueError("digest.profile_order entries must be non-empty strings")
-        if len(value) != len(set(value)):
+        if len(set(value)) < len(value):
             raise ValueError("digest.profile_order entries must be unique")
         return value
 
 
-class Config(BaseModel):
-    """Main configuration model."""
-
-    model_config = ConfigDict(extra="forbid")
-
+class Config(_ClosedModel):
     ai: AIConfig | AIModelList
-
     sources: SourcesConfig
     collection: CollectionConfig = Field(default_factory=CollectionConfig)
     digest: DigestConfig = Field(default_factory=DigestConfig)
     processing: ProcessingConfig = Field(default_factory=ProcessingConfig)
     display: DisplayConfig = Field(default_factory=DisplayConfig)
-    extractors: Dict[str, ExtractorConfig] = Field(default_factory=dict)
-    email: Optional[EmailConfig] = None
-    webhook: Optional[WebhookConfig] = None
-    wechat: Optional[WeChatConfig] = None
+    extractors: dict[str, ExtractorConfig] = Field(default_factory=dict)
+    email: EmailConfig | None = None
+    webhook: WebhookConfig | None = None
+    wechat: WeChatConfig | None = None
 
     @field_validator("ai", mode="before")
     @classmethod
     def parse_ai(cls, value: Any) -> Any:
-        # Do not let the permissive legacy parser silently discard a model list.
-        if isinstance(value, dict):
-            schema = AIModelList if "models" in value else AIConfig
-            return schema.model_validate(value)
-        return value
+        # A list declaration must not fall back to permissive single-model parsing.
+        if not isinstance(value, dict):
+            return value
+        if "models" in value:
+            return AIModelList.model_validate(value)
+        return AIConfig.model_validate(value)

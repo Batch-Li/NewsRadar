@@ -1,11 +1,11 @@
 // The public reader stores only the last usable public board for each source.
 (() => {
   'use strict';
-  const publishedSources=['weibo','zhihu','bilibili','douyin','xiaohongshu'];
-  const sources=[...publishedSources,'twitter','reddit','github','hackernews'];
+  const defaults=window.newsDefaultCharts=Object.freeze(['weibo','zhihu','bilibili','douyin','baidu','toutiao']);
+  const sources=[...defaults,'twitter','reddit','github','hackernews'];
   const domains={
     weibo:['s.weibo.com'],zhihu:['www.zhihu.com'],bilibili:['www.bilibili.com','search.bilibili.com'],
-    douyin:['www.douyin.com'],xiaohongshu:['www.xiaohongshu.com'],
+    douyin:['www.douyin.com'],baidu:['www.baidu.com'],toutiao:['www.toutiao.com'],
     twitter:['x.com'],reddit:['www.reddit.com'],github:['github.com'],hackernews:['news.ycombinator.com']
   };
   const key='newsradar.public.v1';
@@ -19,12 +19,14 @@
     if(!entry||typeof entry.title!=='string'||!entry.title.trim()||!Number.isInteger(entry.rank)||entry.rank<1)return false;
     try{
       const url=new URL(entry.url);
-      return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&domains[platform].includes(url.hostname);
+      if(url.protocol!=='https:'||url.username||url.password||url.port||!domains[platform].includes(url.hostname))return false;
+      if(platform==='baidu')return url.pathname==='/s'&&!!url.searchParams.get('wd')?.trim()&&!url.hash;
+      if(platform==='toutiao')return /^\/(?:trending|article)\/\d{1,24}\/?$/.test(url.pathname)&&!url.search&&!url.hash;
+      return true;
     }catch{return false;}
   }
   function expiresAt(board) {
     let hours=12;
-    if(board.platform==='xiaohongshu')hours=board.snapshot?24:2;
     if(board.platform==='reddit'&&board.snapshot)hours=48;
     return Date.parse(board.time)+hours*3600000;
   }
@@ -45,8 +47,7 @@
     if(request){
       try{native=usable(await request.load());}catch{}
     }
-    const needsPublished=id=>publishedSources.includes(id)&&!native.some(b=>
-      b.platform===id&&!b.snapshot&&(id!=='xiaohongshu'||Date.now()-Date.parse(b.time)<30*60000));
+    const needsPublished=id=>defaults.includes(id)&&!native.some(b=>b.platform===id&&!b.snapshot);
     if(!cacheOnly&&(!request||request.sources.some(needsPublished))){
       const controller=new AbortController();
       const covered=request?.sources.every(id=>native.some(b=>b.platform===id));
@@ -57,9 +58,9 @@
       }catch{}finally{clearTimeout(timeout);}
     }
     const saved=usable(previous);
-    const current=usable(data).filter(b=>publishedSources.includes(b.platform));
+    const current=usable(data).filter(b=>defaults.includes(b.platform));
     const items=[],boards=[],health={};
-    for(const platform of window.Reader?sources:publishedSources){
+    for(const platform of window.Reader?sources:defaults){
       const direct=native.find(b=>b.platform===platform);
       const published=current.find(b=>b.platform===platform);
       const fresh=direct&&(!published||direct.time>=published.time)?direct:published;
@@ -75,7 +76,7 @@
         snapshot,expiresAt:expiresAt(board)};
       for(const {title,rank,url,detail} of board.entries){
         const relative=rank<=size?{place:rank,total:size,basis:`原榜第 ${rank} 名 · 参照前 ${size} 条`}:null;
-        const provider=snapshot?'okdata.online':({xiaohongshu:'hot-search-crawler',twitter:'Trends24',reddit:'Reddit Popular',github:'GitHub Trending',hackernews:'Hacker News'})[platform];
+        const provider=snapshot?'okdata.online':({twitter:'Trends24',reddit:'Reddit Popular',github:'GitHub Trending',hackernews:'Hacker News'})[platform];
         items.push({
           author:provider||'',...(typeof detail==='string'?{detail:detail.slice(0,600)}:{}),
           title,platform,rank,url,relative,comments:[],timestamp:Date.parse(time)/1000,
@@ -93,7 +94,7 @@
     return {items,updated:stamp(updated),health,offline};
   }
   window.chartApi=async (action,request)=>{
-    if(action==='state')return {prefs:{sources:publishedSources,limit:6}};
+    if(action==='state')return {prefs:{sources:defaults,limit:6}};
     if(action==='cached')return refresh(true);
     if(action==='refresh')return refresh(false,request);
   };

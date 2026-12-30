@@ -1,90 +1,41 @@
-"""Terminal icon sets used by NewsRadar's console output."""
+"""Map terminal events to glyphs, one row per event across all styles."""
 
 from typing import Literal
 
-
 IconStyle = Literal["emoji", "nerd", "ascii"]
 
+_GLYPHS = {
+    "start": ("🌅", "\uf04b", ">"),
+    "date": ("📅", "\uf073", "#"),
+    "fetch": ("🔍", "\uf002", ">"),
+    "fetched": ("📥", "\uf019", "v"),
+    "ai": ("🤖", "\uf544", "*"),
+    "discussion": ("💬", "\uf086", ":"),
+    "merge": ("🔗", "\uf0c1", ">"),
+    "filter": ("⭐️", "\uf005", "*"),
+    "balance": ("⚖️", "\uf24e", "="),
+    "enrich": ("📚", "\uf518", "+"),
+    "summary": ("📝", "\uf044", "="),
+    "save": ("💾", "\uf0c7", ">"),
+    "document": ("📄", "\uf15c", "#"),
+    "email": ("📧", "\uf0e0", "@"),
+    "webhook": ("🔔", "\uf0f3", "@"),
+    "webhook_skip": ("🔕", "\uf1f6", "-"),
+    "wechat": ("💚", "\uf1d7", "W"),
+    "cleanup": ("🧹", "\uf51a", "-"),
+    "tokens": ("🧮", "\uf1ec", "#"),
+    "detail": ("•", "\uf444", "-"),
+    "success": ("✅", "\uf058", "+"),
+    "warning": ("⚠️", "\uf071", "!"),
+    "error": ("❌", "\uf057", "x"),
+}
 
+_STYLES: tuple[IconStyle, ...] = ("emoji", "nerd", "ascii")
 ICON_SETS: dict[IconStyle, dict[str, str]] = {
-    "emoji": {
-        "start": "🌅",
-        "email": "📧",
-        "date": "📅",
-        "fetch": "🔍",
-        "fetched": "📥",
-        "merge": "🔗",
-        "ai": "🤖",
-        "filter": "⭐️",
-        "cleanup": "🧹",
-        "balance": "⚖️",
-        "discussion": "💬",
-        "enrich": "📚",
-        "summary": "📝",
-        "save": "💾",
-        "document": "📄",
-        "webhook": "🔔",
-        "webhook_skip": "🔕",
-        "wechat": "💚",
-        "tokens": "🧮",
-        "success": "✅",
-        "warning": "⚠️",
-        "error": "❌",
-        "detail": "•",
-    },
-    "nerd": {
-        "start": "\uf04b",
-        "email": "\uf0e0",
-        "date": "\uf073",
-        "fetch": "\uf002",
-        "fetched": "\uf019",
-        "merge": "\uf0c1",
-        "ai": "\uf544",
-        "filter": "\uf005",
-        "cleanup": "\uf51a",
-        "balance": "\uf24e",
-        "discussion": "\uf086",
-        "enrich": "\uf518",
-        "summary": "\uf044",
-        "save": "\uf0c7",
-        "document": "\uf15c",
-        "webhook": "\uf0f3",
-        "webhook_skip": "\uf1f6",
-        "wechat": "\uf1d7",
-        "tokens": "\uf1ec",
-        "success": "\uf058",
-        "warning": "\uf071",
-        "error": "\uf057",
-        "detail": "\uf444",
-    },
-    "ascii": {
-        "start": ">",
-        "email": "@",
-        "date": "#",
-        "fetch": ">",
-        "fetched": "v",
-        "merge": ">",
-        "ai": "*",
-        "filter": "*",
-        "cleanup": "-",
-        "balance": "=",
-        "discussion": ":",
-        "enrich": "+",
-        "summary": "=",
-        "save": ">",
-        "document": "#",
-        "webhook": "@",
-        "webhook_skip": "-",
-        "wechat": "W",
-        "tokens": "#",
-        "success": "+",
-        "warning": "!",
-        "error": "x",
-        "detail": "-",
-    },
+    style: {event: row[index] for event, row in _GLYPHS.items()}
+    for index, style in enumerate(_STYLES)
 }
 
 
 def get_icons(style: IconStyle = "emoji") -> dict[str, str]:
-    """Return the icon set for a configured terminal style."""
     return ICON_SETS[style]

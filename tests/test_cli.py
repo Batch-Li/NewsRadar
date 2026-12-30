@@ -1,3 +1,5 @@
+"""Command parsers shared by the wizard and the daily run."""
+
 import argparse
 
 import pytest
@@ -5,48 +7,37 @@ import pytest
 from src.cli.arguments import add_data_dir_arguments, add_log_level_argument
 
 
-def _parser(*builders) -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser()
-    for builder in builders:
-        builder(parser)
-    return parser
+@pytest.fixture
+def parser():
+    command = argparse.ArgumentParser()
+    add_log_level_argument(command)
+    add_data_dir_arguments(command)
+    return command
 
 
-@pytest.mark.parametrize(
-    "args, expected",
-    [([], "WARNING"), (["-l", "info"], "INFO"), (["--log-level", "dEbUg"], "DEBUG")],
-)
-def test_log_level(args, expected):
-    assert _parser(add_log_level_argument).parse_args(args).log_level == expected
+def test_default_destination_has_no_explicit_config(parser):
+    opts = parser.parse_args([])
+    assert (opts.config, opts.data_dir, opts.log_level) == (None, "data", "WARNING")
 
 
-def test_log_level_rejects_unknown_value():
-    with pytest.raises(SystemExit):
-        _parser(add_log_level_argument).parse_args(["--log-level", "NOPE"])
+@pytest.mark.parametrize("flags", [("-l", "-d", "-c"), ("--log-level", "--data-dir", "--config")])
+def test_paths_remain_literal_and_level_is_normalized(parser, flags):
+    log, data, config = flags
+    opts = parser.parse_args([data, "run [archive]", log, "dEbUg", config, "./reports/一.json"])
+    assert opts.data_dir == "run [archive]"
+    assert opts.config == "./reports/一.json"
+    assert opts.log_level == "DEBUG"
 
 
-@pytest.mark.parametrize(
-    ("flags", "expected_data_dir", "expected_config"),
-    [
-        ([], "data", None),
-        (["-d", "/tmp/custom"], "/tmp/custom", None),
-        (["--data-dir", "/tmp/custom"], "/tmp/custom", None),
-        (["-c", "/tmp/custom.json"], "data", "/tmp/custom.json"),
-        (["--config", "/tmp/custom.json"], "data", "/tmp/custom.json"),
-    ],
-)
-def test_data_dir_arguments(flags, expected_data_dir, expected_config):
-    args = _parser(add_data_dir_arguments).parse_args(flags)
-
-    assert args.data_dir == expected_data_dir
-    assert args.config == expected_config
+def test_caller_can_choose_a_quieter_default():
+    command = argparse.ArgumentParser()
+    add_log_level_argument(command, default="ERROR")
+    assert command.parse_args([]).log_level == "ERROR"
+    assert command.parse_args(["-l", "info"]).log_level == "INFO"
 
 
-def test_both_helpers_can_be_combined_on_one_parser():
-    args = _parser(add_data_dir_arguments, add_log_level_argument).parse_args(
-        ["-d", "/tmp/custom", "-c", "/tmp/custom.json", "-l", "error"]
-    )
-
-    assert args.data_dir == "/tmp/custom"
-    assert args.config == "/tmp/custom.json"
-    assert args.log_level == "ERROR"
+def test_bad_level_is_a_usage_error(parser, capsys):
+    with pytest.raises(SystemExit) as stopped:
+        parser.parse_args(["--log-level", "NOT-A-LEVEL"])
+    assert stopped.value.code == 2
+    assert "NOT-A-LEVEL" in capsys.readouterr().err

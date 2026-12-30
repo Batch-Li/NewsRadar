@@ -1,407 +1,202 @@
-from __future__ import annotations
-
 import asyncio
 import gzip
-from unittest.mock import AsyncMock, MagicMock, patch
+import socket
 
 import httpx
 import pytest
 
-from src.common.url_security import (
-    ResponseTooLargeError,
-    UnsafeURLError,
-    safe_request,
-    validate_public_http_url,
-)
-
-_RESOLVER = "src.common.url_security._resolve_hostname"
+from src.common import url_security as safety
 
 
-def _run(coro):
-    return asyncio.run(coro)
+ORIGIN = "https://paper.test/start"
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://127.0.0.1/",
-        "http://10.0.0.1/",
-        "http://169.254.169.254/",
-        "http://0.0.0.0/",
-        "http://224.0.0.1/",
-        "http://192.0.2.1/",
-        "http://[::1]/",
-        "http://[fc00::1]/",
-        "http://[fe80::1]/",
-        "http://[::]/",
-        "http://[ff02::1]/",
-        "http://[2001:db8::1]/",
-    ],
-)
-def test_rejects_non_public_ip_destinations(url):
-    with pytest.raises(UnsafeURLError, match="non-public"):
-        _run(validate_public_http_url(url))
+@pytest.mark.parametrize("url", [
+    "file:///etc/hosts", "data:text/plain,x", "//paper.test/start", "https:///news",
+    "https://reader:sample@paper.test", "http://localhost", "https://a.localhost/",
+    "https://[broken", "http://paper.test:0", "http://paper.test:65536",
+    "http://paper.test:notaport",
+])
+def test_invalid_destinations_fail_before_resolution(url):
+    with pytest.raises(safety.UnsafeURLError):
+        safety.validate_http_url(url)
 
 
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://localhost/",
-        "https://service.localhost./hook",
-        "ftp://example.com/file",
-        "https://user:secret@example.com/hook",
-    ],
-)
-def test_rejects_unsafe_url_forms(url):
-    with pytest.raises(UnsafeURLError):
-        _run(validate_public_http_url(url))
+@pytest.mark.parametrize("host", [
+    "0.0.0.0", "127.0.0.5", "10.8.0.1", "172.21.1.2", "192.168.7.4",
+    "169.254.169.254", "224.0.0.1", "[::1]", "[fe80::1]", "[fd00::1]",
+    "[::ffff:127.0.0.1]",
+])
+def test_literal_must_be_public(host):
+    with pytest.raises(safety.UnsafeURLError):
+        asyncio.run(safety.validate_public_http_url(f"http://{host}/article"))
 
 
-def test_rejects_hostname_when_any_resolved_ip_is_private():
-    with patch(
-        _RESOLVER,
-        new=AsyncMock(return_value={"93.184.216.34", "10.0.0.2"}),
-    ):
-        with pytest.raises(UnsafeURLError, match="10.0.0.2"):
-            _run(validate_public_http_url("https://example.com/hook"))
+@pytest.mark.parametrize(("answers", "permitted"), [
+    ([], False),
+    (["8.8.8.8", "192.168.1.1"], False),
+    (["8.8.8.8", "2001:4860:4860::8888"], True),
+])
+def test_all_dns_answers_are_checked(monkeypatch, answers, permitted):
+    def lookup(host, port, *args, **kwargs):
+        assert host == "paper.test"
+        assert port == 443
+        return [
+            (socket.AF_INET6 if ":" in address else socket.AF_INET, socket.SOCK_STREAM,
+             6, "", (address, port)) for address in answers
+        ]
 
-
-def test_accepts_public_ipv4_and_ipv6_dns_answers():
-    with patch(
-        _RESOLVER,
-        new=AsyncMock(return_value={"93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"}),
-    ):
-        assert _run(validate_public_http_url("https://example.com/hook"))
-
-
-def test_redirect_is_validated_before_second_request():
-    seen_urls = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_urls.append(str(request.url))
-        return httpx.Response(302, headers={"location": "http://127.0.0.1/admin"})
-
-    async def run():
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(side_effect=[{"93.184.216.34"}, {"127.0.0.1"}]),
-        ):
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler)
-            ) as client:
-                with pytest.raises(UnsafeURLError, match="non-public"):
-                    await safe_request(client, "GET", "https://example.com/start")
-
-    _run(run())
-    assert seen_urls == ["https://example.com/start"]
-
-
-def test_public_relative_redirect_is_followed():
-    seen_urls = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_urls.append(str(request.url))
-        if request.url.path == "/start":
-            return httpx.Response(301, headers={"location": "/next"})
-        return httpx.Response(200, content=b"done")
-
-    async def run():
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(return_value={"93.184.216.34"}),
-        ):
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler)
-            ) as client:
-                response = await safe_request(
-                    client, "GET", "https://example.com/start"
-                )
-                assert response.status_code == 200
-                assert response.text == "done"
-
-    _run(run())
-    assert seen_urls == [
-        "https://example.com/start",
-        "https://example.com/next",
-    ]
-
-
-def test_max_bytes_rejects_non_positive_values():
-    client = MagicMock()
-    for bad in (0, -1):
-        with pytest.raises(ValueError, match="positive"):
-            _run(safe_request(client, "GET", "https://example.com/article", max_bytes=bad))
-
-
-def test_max_bytes_allows_exact_boundary_and_rejects_oversize():
-    async def run():
-        def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/exact":
-                return httpx.Response(200, content=b"12345", headers={"Content-Length": "5"})
-            return httpx.Response(200, content=b"123456", headers={"Content-Length": "6"})
-
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(return_value={"93.184.216.34"}),
-        ):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                ok = await safe_request(
-                    client, "GET", "https://example.com/exact", max_bytes=5
-                )
-                assert ok.content == b"12345"
-                assert ok.text == "12345"
-                with pytest.raises(ResponseTooLargeError):
-                    await safe_request(
-                        client, "GET", "https://example.com/over", max_bytes=5
-                    )
-
-    _run(run())
-
-
-def test_max_bytes_fast_rejects_oversize_content_length_without_reading_stream():
-    chunks_yielded = 0
-
-    class CountingStream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            nonlocal chunks_yielded
-            chunks_yielded += 1
-            yield b"payload"
-
-    async def run():
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                200,
-                headers={"Content-Length": "9999"},
-                stream=CountingStream(),
-            )
-
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(return_value={"93.184.216.34"}),
-        ):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                with pytest.raises(ResponseTooLargeError, match="Content-Length"):
-                    await safe_request(
-                        client, "GET", "https://example.com/big", max_bytes=16
-                    )
-
-    _run(run())
-    assert chunks_yielded == 0
-
-
-def test_max_bytes_aborts_chunked_stream_early():
-    chunks_yielded = 0
-
-    class InfiniteLikeStream(httpx.AsyncByteStream):
-        async def __aiter__(self):
-            nonlocal chunks_yielded
-            for _ in range(10):
-                chunks_yielded += 1
-                yield b"abcd"
-
-    async def run():
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(200, stream=InfiniteLikeStream())
-
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(return_value={"93.184.216.34"}),
-        ):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                with pytest.raises(ResponseTooLargeError):
-                    await safe_request(
-                        client, "GET", "https://example.com/chunked", max_bytes=6
-                    )
-
-    _run(run())
-    assert chunks_yielded == 2
-
-
-def test_max_bytes_enforces_decompressed_gzip_size_and_preserves_small_gzip():
-    small_body = b"<html><body>Hello NewsRadar</body></html>"
-    small_gz = gzip.compress(small_body)
-    big_gz = gzip.compress(b"A" * 512)
-
-    async def run():
-        def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/small":
-                return httpx.Response(
-                    200,
-                    headers={
-                        "Content-Encoding": "gzip",
-                        "Content-Length": str(len(small_gz)),
-                    },
-                    content=small_gz,
-                )
-            return httpx.Response(
-                200,
-                headers={
-                    "Content-Encoding": "gzip",
-                    "Content-Length": str(len(big_gz)),
-                },
-                content=big_gz,
-            )
-
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(return_value={"93.184.216.34"}),
-        ):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                ok = await safe_request(
-                    client, "GET", "https://example.com/small", max_bytes=64
-                )
-                assert ok.text == small_body.decode("utf-8")
-                with pytest.raises(ResponseTooLargeError):
-                    await safe_request(
-                        client, "GET", "https://example.com/bomb", max_bytes=64
-                    )
-
-    _run(run())
-
-
-def test_max_bytes_ignores_non_integer_content_length_and_bounds_stream():
-    async def run():
-        def handler(request: httpx.Request) -> httpx.Response:
-            return httpx.Response(
-                200,
-                headers={"Content-Length": "not-a-number"},
-                content=b"1234567890",
-            )
-
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(return_value={"93.184.216.34"}),
-        ):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                with pytest.raises(ResponseTooLargeError):
-                    await safe_request(
-                        client, "GET", "https://example.com/bad-cl", max_bytes=5
-                    )
-
-    _run(run())
-
-
-def test_max_bytes_validates_redirects_and_caps_final_response():
-    async def run():
-        def handler(request: httpx.Request) -> httpx.Response:
-            if request.url.path == "/to-private":
-                return httpx.Response(302, headers={"location": "http://127.0.0.1/admin"})
-            if request.url.path == "/to-big":
-                return httpx.Response(301, headers={"location": "/final-big"})
-            return httpx.Response(200, content=b"1234567890")
-
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(side_effect=[{"93.184.216.34"}, {"127.0.0.1"}]),
-        ):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                with pytest.raises(UnsafeURLError, match="non-public"):
-                    await safe_request(
-                        client, "GET", "https://example.com/to-private", max_bytes=64
-                    )
-
-        with patch(
-            _RESOLVER,
-            new=AsyncMock(return_value={"93.184.216.34"}),
-        ):
-            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-                with pytest.raises(ResponseTooLargeError):
-                    await safe_request(
-                        client, "GET", "https://example.com/to-big", max_bytes=5
-                    )
-
-    _run(run())
-
-
-def _follow_redirect(location, *, start="https://example.com/start", status=302, auth=None,
-                     method="GET", **kwargs):
-    """Exercise httpx redirect handling offline and return both outgoing requests."""
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        if len(requests) == 1:
-            return httpx.Response(status, headers={"Location": location})
-        return httpx.Response(200, content=b"ok")
-
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler), auth=auth) as client:
-            return await safe_request(client, method, start, **kwargs)
-
-    with patch(_RESOLVER, new=AsyncMock(return_value={"93.184.216.34"})):
-        assert _run(run()).text == "ok"
-    first, second = requests
-    return first, second
-
-
-@pytest.mark.parametrize("max_bytes", [None, 10], ids=["regular", "bounded"])
-@pytest.mark.parametrize("start, location, status, keep_auth", [
-    ("https://example.com/start", "https://other.example/next", 302, False),
-    ("https://example.com/start", "https://example.com:8443/next", 301, False),
-    ("https://example.com/start", "/next", 302, True),
-    ("http://example.com/start", "https://example.com/next", 301, True),
-], ids=["different-host", "different-port", "same-origin", "https-upgrade"])
-def test_redirect_headers(start, location, status, keep_auth, max_bytes):
-    headers = {"Authorization": "Bearer secret", "Cookie": "sid=1", "X-Custom": "keep"}
-    first, second = _follow_redirect(
-        location, start=start, status=status, headers=headers, max_bytes=max_bytes,
-    )
-    assert first.headers["authorization"] == "Bearer secret"
-    assert first.headers["cookie"] == "sid=1"
-    assert second.headers["x-custom"] == "keep"
-    expected = httpx.URL(start).join(location)
-    assert second.url == expected
-    assert second.headers["host"] == expected.netloc.decode("ascii")
-    if keep_auth:
-        assert second.headers["authorization"] == "Bearer secret"
+    monkeypatch.setattr(socket, "getaddrinfo", lookup)
+    check = safety.validate_public_http_url(ORIGIN)
+    if permitted:
+        assert asyncio.run(check) == ORIGIN
     else:
-        assert "authorization" not in second.headers
-        assert "cookie" not in second.headers
+        with pytest.raises(safety.UnsafeURLError):
+            asyncio.run(check)
 
 
-def test_client_level_auth_is_not_reapplied_after_cross_origin_redirect():
-    first, second = _follow_redirect("https://other.example/next", auth=("user", "pass"))
-    assert first.headers["authorization"] == "Basic dXNlcjpwYXNz"
-    assert "authorization" not in second.headers
+@pytest.fixture
+def request_page(monkeypatch, run_offline):
+    async def resolve(hostname, port):
+        return {"10.1.1.1"} if hostname == "private.test" else {"8.8.8.8"}
+
+    monkeypatch.setattr(safety, "_resolve_hostname", resolve)
+
+    def fetch(handler, *, method="GET", start=ORIGIN, client_auth=None, **options):
+        return run_offline(
+            handler, lambda client: safety.safe_request(client, method, start, **options),
+            follow_redirects=True, auth=client_auth,
+        )
+
+    return fetch
 
 
-def test_post_redirect_to_get_drops_body_and_body_headers():
-    first, second = _follow_redirect(
-        "/result", method="POST", content=b"payload",
-        headers={"Content-Type": "application/json", "Authorization": "Bearer secret"},
+@pytest.mark.parametrize("limit", [None, 30])
+def test_unsafe_second_hop_never_reaches_transport(request_page, limit):
+    seen = []
+
+    def redirect(request):
+        seen.append(request.url)
+        return httpx.Response(302, headers={"Location": "//private.test/inside"})
+
+    with pytest.raises(safety.UnsafeURLError):
+        request_page(redirect, max_bytes=limit)
+    assert seen == [httpx.URL(ORIGIN)]
+
+
+@pytest.mark.parametrize("limit", [None, 30])
+@pytest.mark.parametrize(("start", "location", "keep_auth"), [
+    (ORIGIN, "/news", True),
+    (ORIGIN, "https://paper.test:443/next", True),
+    ("http://paper.test/a", "https://paper.test/b", True),
+    (ORIGIN, "http://paper.test/news", False),
+    (ORIGIN, "https://paper.test:9000/news", False),
+    (ORIGIN, "//second.test/news", False),
+])
+def test_redirects_enforce_auth_scope(request_page, start, location, keep_auth, limit):
+    chain = []
+
+    def serve(request):
+        chain.append(request)
+        if len(chain) == 1:
+            return httpx.Response(307, headers={"Location": location})
+        return httpx.Response(200, content=b"published")
+
+    response = request_page(
+        serve, method="POST", start=start, max_bytes=limit, content=b"form",
+        headers={"Authorization": "Bearer fixture", "Cookie": "mode=test", "X-Trace": "42"},
     )
-    assert first.method == "POST" and first.content == b"payload"
-    assert first.headers["content-length"] == "7"
-    assert first.headers["content-type"] == "application/json"
-    assert second.method == "GET" and not second.content
-    assert str(second.url) == "https://example.com/result"
-    assert "content-length" not in second.headers
-    assert "transfer-encoding" not in second.headers
-    assert second.headers["content-type"] == "application/json"
-    assert second.headers["authorization"] == "Bearer secret"
+    first, final = chain
+    assert response.content == b"published"
+    assert final.url == first.url.join(location)
+    assert final.headers["host"] == final.url.netloc.decode()
+    assert final.headers["x-trace"] == "42"
+    assert final.method == "POST" and final.content == b"form"
+    assert "cookie" not in final.headers
+    assert final.headers.get("authorization") == ("Bearer fixture" if keep_auth else None)
 
 
-@pytest.mark.parametrize("max_bytes", [None, 64])
-def test_redirect_limit_is_enforced(max_bytes):
-    seen_urls = []
+def test_client_auth_is_not_reintroduced_after_redirect(request_page):
+    chain = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        seen_urls.append(str(request.url))
-        return httpx.Response(302, headers={"location": "/loop"})
+    def serve(request):
+        chain.append(request)
+        if len(chain) == 1:
+            return httpx.Response(303, headers={"location": "https://external.test/news"})
+        return httpx.Response(200)
 
-    async def run():
-        with patch(_RESOLVER, new=AsyncMock(return_value={"93.184.216.34"})):
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler)
-            ) as client:
-                with pytest.raises(UnsafeURLError, match="Too many redirects"):
-                    await safe_request(
-                        client,
-                        "GET",
-                        "https://example.com/loop",
-                        max_redirects=2,
-                        max_bytes=max_bytes,
-                    )
+    request_page(serve, method="POST", client_auth=("offline", "example"), content=b"q=4")
+    before, after = chain
+    assert "authorization" in before.headers
+    assert "authorization" not in after.headers
+    assert after.method == "GET" and after.content == b""
+    assert not {"content-length", "transfer-encoding"}.intersection(after.headers)
 
-    _run(run())
-    assert len(seen_urls) == 3
+
+@pytest.mark.parametrize("limit", [None, 10])
+def test_redirect_budget_stops_cycle(request_page, limit):
+    history = []
+
+    def repeat(request):
+        history.append(request.url)
+        return httpx.Response(301, headers={"location": "/loop"})
+
+    with pytest.raises(safety.UnsafeURLError):
+        request_page(repeat, max_bytes=limit, max_redirects=2)
+    assert len(history) == 3
+
+
+class Chunks(httpx.AsyncByteStream):
+    def __init__(self, *parts):
+        self.parts = parts
+        self.reads = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        for part in self.parts:
+            self.reads += 1
+            yield part
+
+    async def aclose(self):
+        self.closed = True
+
+
+@pytest.mark.parametrize("cap", [0, -10])
+def test_size_limit_is_positive(request_page, cap):
+    with pytest.raises(ValueError, match="max_bytes"):
+        request_page(lambda request: pytest.fail("unexpected I/O"), max_bytes=cap)
+
+
+@pytest.mark.parametrize(("headers", "reads"), [
+    ({"Content-Length": "14"}, 0),
+    ({"Content-Length": "unknown"}, 2),
+    ({"Transfer-Encoding": "chunked"}, 2),
+    ({}, 2),
+])
+def test_stops_on_first_evidence_of_overflow(request_page, headers, reads):
+    stream = Chunks(b"1234", b"56", b"unneeded")
+    with pytest.raises(safety.ResponseTooLargeError):
+        request_page(lambda r: httpx.Response(200, headers=headers, stream=stream), max_bytes=5)
+    assert stream.reads == reads
+    assert stream.closed
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+@pytest.mark.parametrize("length", [256, 257])
+def test_final_decoded_size_controls_redirected_response(request_page, compressed, length):
+    data = b"a" * length
+
+    def publish(request):
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"Location": "story"})
+        headers = {"Content-Encoding": "gzip"} if compressed else {}
+        wire = gzip.compress(data) if compressed else data
+        return httpx.Response(200, stream=Chunks(wire[:10], wire[10:]), headers=headers)
+
+    if length > 256:
+        with pytest.raises(safety.ResponseTooLargeError):
+            request_page(publish, max_bytes=256)
+    else:
+        response = request_page(publish, max_bytes=256)
+        assert response.content == data
+        assert response.url.path == "/story"

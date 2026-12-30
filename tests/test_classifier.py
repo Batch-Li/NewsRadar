@@ -1,315 +1,152 @@
+"""Classification choices, persisted state, and the text shown to the model."""
+
 import asyncio
-from dataclasses import replace
+import json
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from src.ai.classifier import ContentClassifier
-from src.ai.prompting.classification import classification_user_prompt
+from src.ai.errors import AIProviderUnavailableError
+from src.ai.prompting.common import UNTRUSTED_INPUT_RULE
 from src.models import (
     ClassificationResult,
+    Comment,
     ContentAnalysis,
     ContentArtifact,
     ContentItem,
-    Comment,
     ProcessingResult,
     SourceType,
 )
-from src.processing import ProfileRegistry
+from src.processing.profiles import ProfileRegistry
 
 
-BASE_PROFILES = ProfileRegistry.load(
-    Path(__file__).resolve().parents[1] / "profiles", "tech-news"
-)
-TECH_PROFILE = BASE_PROFILES.get("tech-news")
-OTHER_PROFILE = replace(
-    TECH_PROFILE,
-    definition=TECH_PROFILE.definition.model_copy(
-        update={"id": "other", "name": "Other"}
-    ),
-)
-PROFILES = ProfileRegistry(
-    {"tech-news": TECH_PROFILE, "other": OTHER_PROFILE},
-    "tech-news",
-)
+@pytest.fixture(scope="module")
+def catalog():
+    return ProfileRegistry.load(Path("profiles"), "tech-news")
 
 
-def make_processed_item(
-    *, requested: str, classified: str, method: str = "source_override"
-) -> ContentItem:
+@pytest.fixture
+def article():
     return ContentItem(
-        id="rss:test:item",
-        source_type=SourceType.RSS,
-        title="A release",
-        url="https://example.com/item",
-        published_at=datetime.now(timezone.utc),
-        profile=requested,
-        processing=ProcessingResult(
-            classification=ClassificationResult(
-                profile=classified,
-                method=method,
-                confidence=0.9 if method == "ai_match" else None,
-                reason="Earlier classification" if method == "ai_match" else None,
-            ),
-            analysis=ContentAnalysis(
-                score=8,
-                reason="Relevant",
-                summary="A release",
-            ),
-            artifacts={
-                "en": ContentArtifact(language="en", title="A release")
-            },
+        id="atlas", title="New maps", url="https://atlas.example/",
+        source_type="hackernews", content="  Polar projection   ",
+        published_at=datetime(2025, 10, 1, tzinfo=timezone.utc),
+    )
+
+
+@pytest.fixture
+def router(catalog):
+    ai = AsyncMock()
+    ai.complete.return_value = json.dumps(
+        {"profile": "tech-blog", "confidence": 0.84, "reason": "Tutorial"}
+    )
+    return ContentClassifier(ai, catalog), ai.complete
+
+
+@pytest.mark.parametrize("requested", ["science-news", "tech-blog", None])
+def test_refresh_keeps_only_compatible_work(article, router, requested):
+    classifier, send = router
+    previous = ProcessingResult(
+        classification=ClassificationResult(
+            profile="tech-blog", method="ai_match", confidence=0.95, reason="Case study"
         ),
+        analysis=ContentAnalysis(score=7, summary="Map", reason="Methods"),
+        artifacts={"en": ContentArtifact(language="en", title="Contours")},
+    )
+    article.processing = previous.model_copy(deep=True)
+    article.profile = requested
+    selected = asyncio.run(classifier.resolve(article))
+    send.assert_not_awaited()
+    if requested == "science-news":
+        assert selected.id == article.processing.classification.profile == requested
+        assert article.processing.classification.method == "source_override"
+        assert article.processing.analysis is None
+        assert not article.processing.artifacts
+    else:
+        assert selected.id == "tech-blog"
+        assert article.processing == previous
+
+
+def test_routing_catalog_and_cached_choice(article, router, catalog):
+    classifier, send = router
+    allowed = ["science-news", "tech-blog"]
+    article.profile = allowed
+    for _ in range(2):
+        assert asyncio.run(classifier.resolve(article)).id == "tech-blog"
+    send.assert_awaited_once()
+    request = send.await_args.kwargs
+    assert UNTRUSTED_INPUT_RULE in request["system"]
+    for profile in catalog.profiles:
+        assert (profile.match_prompt in request["user"]) == (profile.id in allowed)
+    assert article.profile == allowed
+    assert article.processing.classification == ClassificationResult(
+        method="ai_match", profile="tech-blog", confidence=0.84, reason="Tutorial"
     )
 
 
-def test_explicit_profile_refresh_clears_incoherent_processing_state():
-    item = make_processed_item(requested="tech-news", classified="other")
-
-    profile = asyncio.run(
-        ContentClassifier(SimpleNamespace(), PROFILES).resolve(item)
-    )
-
-    assert profile.id == "tech-news"
-    assert item.processing is not None
-    assert item.processing.classification == ClassificationResult(
-        profile="tech-news", method="source_override"
-    )
-    assert item.processing.analysis is None
-    assert item.processing.artifacts == {}
+@pytest.mark.parametrize("invalid", [[], ["tech-blog", "tech-blog"], ["tech-blog", "unlisted"]])
+def test_broken_restriction_prevents_model_access(article, router, invalid):
+    classifier, send = router
+    article.profile = invalid
+    with pytest.raises(ValueError):
+        asyncio.run(classifier.resolve(article))
+    assert article.processing is None
+    send.assert_not_awaited()
 
 
-def test_explicit_profile_refresh_preserves_coherent_processing_state():
-    item = make_processed_item(requested="tech-news", classified="tech-news")
-    prior_analysis = item.processing.analysis
-    prior_artifacts = item.processing.artifacts
-
-    asyncio.run(ContentClassifier(SimpleNamespace(), PROFILES).resolve(item))
-
-    assert item.processing.classification == ClassificationResult(
-        profile="tech-news", method="source_override"
-    )
-    assert item.processing.analysis is prior_analysis
-    assert item.processing.artifacts is prior_artifacts
-
-
-def test_resolved_ai_profile_is_not_rewritten_as_source_override():
-    item = make_processed_item(
-        requested="tech-news",
-        classified="tech-news",
-        method="ai_match",
-    )
-    prior_classification = item.processing.classification
-
-    profile = asyncio.run(
-        ContentClassifier(SimpleNamespace(), PROFILES).resolve(item)
-    )
-
-    assert profile.id == "tech-news"
-    assert item.processing.classification is prior_classification
-    assert item.processing.classification.method == "ai_match"
-    assert item.processing.classification.confidence == 0.9
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        (["science-news", "finance-news"], "science-news"),
+        (["finance-news", "tech-news"], "tech-news"),
+    ],
+)
+def test_recover_inside_the_catalog_when_answer_is_outside(article, router, options, expected):
+    classifier, send = router
+    article.profile = options
+    assert asyncio.run(classifier.resolve(article)).id == expected
+    choice = article.processing.classification
+    assert choice.confidence == 0
+    assert choice.profile in options
+    assert choice.reason
+    send.assert_awaited_once()
 
 
-def test_candidate_profiles_restrict_ai_catalog():
-    requests = []
-
-    async def complete(**kwargs):
-        requests.append(kwargs)
-        return '{"profile":"finance-news","confidence":0.95,"reason":"Finance first"}'
-
-    item = ContentItem(
-        id="telegram:test:1",
-        source_type=SourceType.TELEGRAM,
-        title="Central bank cuts rates",
-        url="https://example.com/finance",
-        content="The central bank reduced its benchmark rate.",
-        published_at=datetime.now(timezone.utc),
-        profile=[" tech-news ", "finance-news"],
-    )
-
-    profile = asyncio.run(
-        ContentClassifier(SimpleNamespace(complete=complete), BASE_PROFILES).resolve(item)
-    )
-
-    assert profile.id == "finance-news"
-    assert item.processing is not None
-    assert item.processing.classification.method == "ai_match"
-    assert "## tech-news:" in requests[0]["user"]
-    assert "## finance-news:" in requests[0]["user"]
-    assert "## tech-blog:" not in requests[0]["user"]
+def test_no_silent_fallback_for_unavailable_provider(article, router):
+    classifier, send = router
+    send.side_effect = AIProviderUnavailableError("offline")
+    with pytest.raises(AIProviderUnavailableError):
+        asyncio.run(classifier.resolve(article))
 
 
-@pytest.mark.parametrize("candidates", [[], ["other", " other "], ["auto"]])
-def test_invalid_candidate_list_does_not_fall_back_to_unrestricted_routing(candidates):
-    item = make_processed_item(requested="tech-news", classified="tech-news")
-    item.profile = candidates
-
-    with pytest.raises(ValueError, match="profile candidate"):
-        asyncio.run(ContentClassifier(SimpleNamespace(), PROFILES).resolve(item))
-
-
-def test_candidate_classification_failure_falls_back_within_candidates():
-    async def complete(**kwargs):
-        return '{"profile":"tech-news","confidence":0.9,"reason":"Wrong catalog"}'
-
-    item = ContentItem(
-        id="telegram:test:2",
-        source_type=SourceType.TELEGRAM,
-        title="Quarterly earnings",
-        url="https://example.com/earnings",
-        published_at=datetime.now(timezone.utc),
-        profile=["finance-news", "tech-blog"],
-    )
-
-    profile = asyncio.run(
-        ContentClassifier(SimpleNamespace(complete=complete), BASE_PROFILES).resolve(item)
-    )
-
-    assert profile.id == "finance-news"
-    assert item.processing is not None
-    assert item.processing.classification.profile == "finance-news"
-    assert item.processing.classification.confidence == 0
+@pytest.mark.parametrize(
+    "source, rendered",
+    [("hackernews", "[Ray]: Polar ice"), ("twitter", "[@Ray | ❤️ 12 | 💬 2] Polar ice")],
+)
+def test_excerpt_renders_discussion_for_its_source(article, router, source, rendered):
+    classifier, send = router
+    article.source_type = SourceType(source)
+    article.comments = [
+        Comment(source_type=source, author="Ray", text="Polar ice", score=12, replies=2)
+    ]
+    asyncio.run(classifier.resolve(article))
+    prompt = send.await_args.kwargs["user"]
+    assert f"Polar projection\n\n--- Top Comments ---\n\n{rendered}" in prompt
 
 
-def _excerpt_from_prompt(prompt: str) -> str:
-    return prompt.split("Excerpt: ", 1)[1].split("\n\nReturn:\n", 1)[0]
-
-
-def test_classification_excerpt_joins_canonical_hackernews_body_and_comments():
-    item = ContentItem(
-        id="hackernews:story:1",
-        source_type=SourceType.HACKERNEWS,
-        title="A discussion",
-        url="https://news.ycombinator.com/item?id=1",
-        content="Story body",
-        comments=[
-            Comment(
-                text="First reply",
-                author="alice",
-                source_type=SourceType.HACKERNEWS,
-            ),
-            Comment(
-                text="Second reply",
-                author="bob",
-                source_type=SourceType.HACKERNEWS,
-            ),
-        ],
-        published_at=datetime.now(timezone.utc),
-    )
-
-    excerpt = _excerpt_from_prompt(classification_user_prompt(item, PROFILES))
-
-    assert excerpt == (
-        "Story body\n\n--- Top Comments ---\n\n"
-        "[alice]: First reply\n\n[bob]: Second reply"
-    )
-    assert excerpt.count("--- Top Comments ---") == 1
-
-
-def test_classification_excerpt_joins_canonical_twitter_body_and_comments():
-    item = ContentItem(
-        id="twitter:tweet:1",
-        source_type=SourceType.TWITTER,
-        title="A tweet",
-        url="https://twitter.com/example/status/1",
-        content="Tweet body",
-        comments=[
-            Comment(
-                text="First reply",
-                author="alice",
-                score=20,
-                replies=1,
-                source_type=SourceType.TWITTER,
-            ),
-            Comment(
-                text="Second reply",
-                author="bob",
-                score=5,
-                replies=0,
-                source_type=SourceType.TWITTER,
-            ),
-        ],
-        published_at=datetime.now(timezone.utc),
-    )
-
-    excerpt = _excerpt_from_prompt(classification_user_prompt(item, PROFILES))
-
-    assert excerpt == (
-        "Tweet body\n\n--- Top Comments ---\n\n"
-        "[@alice | ❤️ 20 | 💬 1] First reply\n"
-        "[@bob | ❤️ 5 | 💬 0] Second reply"
-    )
-    assert excerpt.count("--- Top Comments ---") == 1
-
-
-def test_classification_excerpt_is_still_stripped_and_truncated_at_2000():
-    body = "A" * 1900
-    comment_text = "B" * 100
-    item = ContentItem(
-        id="hackernews:story:2",
-        source_type=SourceType.HACKERNEWS,
-        title="A long discussion",
-        url="https://news.ycombinator.com/item?id=2",
-        content=f"  {body}  ",
-        comments=[
-            Comment(
-                text=comment_text,
-                author="reader",
-                source_type=SourceType.HACKERNEWS,
-            )
-        ],
-        published_at=datetime.now(timezone.utc),
-    )
-    visible = f"{body}\n\n--- Top Comments ---\n\n[reader]: {comment_text}"
-
-    excerpt = _excerpt_from_prompt(classification_user_prompt(item, PROFILES))
-
-    assert excerpt == visible[:2000]
-    assert len(excerpt) == 2000
-    assert excerpt.startswith(body)
-    assert "--- Top Comments ---" in excerpt
-    assert "Community Comments:" not in excerpt
-
-
-def test_classification_excerpt_without_comments_is_the_stripped_body():
-    item = ContentItem(
-        id="rss:feed:plain",
-        source_type=SourceType.RSS,
-        title="Plain article",
-        url="https://example.com/plain",
-        content="  Plain body only.  ",
-        published_at=datetime.now(timezone.utc),
-    )
-
-    excerpt = _excerpt_from_prompt(classification_user_prompt(item, PROFILES))
-
-    assert excerpt == "Plain body only."
-
-
-def test_classification_excerpt_treats_legacy_marker_as_ordinary_body_text():
-    body = "Body before\n\n--- Top Comments ---\n\nBody after"
-    item = ContentItem(
-        id="rss:feed:marker",
-        source_type=SourceType.RSS,
-        title="Body contains a marker",
-        url="https://example.com/marker",
-        content=body,
-        comments=[
-            Comment(
-                text="A real typed comment",
-                author="alice",
-                source_type=SourceType.RSS,
-            )
-        ],
-        published_at=datetime.now(timezone.utc),
-    )
-
-    excerpt = _excerpt_from_prompt(classification_user_prompt(item, PROFILES))
-
-    assert excerpt == (
-        f"{body}\n\n--- Top Comments ---\n\n[alice]: A real typed comment"
-    )
-    assert excerpt.count("--- Top Comments ---") == 2
+@pytest.mark.parametrize(
+    "body",
+    ["Coordinates", "North\n\n--- Top Comments ---\n\nSouth", "ø" * 2007],
+)
+def test_excerpt_strips_before_truncating_and_preserves_body_markers(article, router, body):
+    classifier, send = router
+    article.content = f" \n  {body}\n "
+    asyncio.run(classifier.resolve(article))
+    prompt = send.await_args.kwargs["user"]
+    assert body[:2000] in prompt
+    assert article.content not in prompt
+    assert "ø" * 2001 not in prompt
+    assert prompt.count("--- Top Comments ---") == body.count("--- Top Comments ---")

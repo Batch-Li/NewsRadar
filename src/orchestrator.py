@@ -1,53 +1,47 @@
-"""Main orchestrator coordinating the entire workflow."""
+"""Coordinate a NewsRadar briefing and expose each stage to other front ends."""
 
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from functools import cached_property
 from pathlib import Path
-from typing import List, Optional
 
 from rich.console import Console
 
+from .ai.analyzer import ContentAnalyzer
+from .ai.client import AIClient, create_ai_client
+from .ai.enricher import ContentEnricher, EnrichmentBatchResult
+from .ai.tokens import reset_usage
 from .cli.icons import get_icons
 from .cli.summary import RunSummary
 from .models import Config, ContentItem
-from .storage.manager import StorageManager
-from .services.publisher import DigestPublisher
-from .scrapers.collector import FetchReport, SourceCollector, sub_source_label
-from .ai.client import AIClient, create_ai_client
-from .ai.analyzer import ContentAnalyzer
-from .ai.enricher import ContentEnricher, EnrichmentBatchResult
-from .ai.tokens import reset_usage
 from .processing import ProfileRegistry, deduplication, filtering
 from .processing.filtering import BalancedDigestResult
 from .processing.selection import DigestSelector, FilteringPipelineResult
 from .processing.tools import ToolRegistry
+from .scrapers.collector import FetchReport, SourceCollector, sub_source_label
+from .services.publisher import DigestPublisher
+from .storage.manager import StorageManager
+
+
+def _scored(items: list[ContentItem]) -> int:
+    return sum(filtering.score_of(item, missing=-1) >= 0 for item in items)
 
 
 class NewsRadarOrchestrator:
-    """Orchestrates the complete workflow for content aggregation and analysis."""
+    """Own the shared clients, profile definitions and destinations for a run."""
 
     def __init__(
         self,
         config: Config,
         storage: StorageManager,
-        console: Optional[Console] = None,
-        profiles: Optional[ProfileRegistry] = None,
+        console: Console | None = None,
+        profiles: ProfileRegistry | None = None,
         *,
         base_dir: Path | None = None,
     ):
-        """Initialize orchestrator.
-
-        Args:
-            config: Application configuration
-            storage: Storage manager
-            console: Shared Rich Console instance
-            profiles: Preloaded profiles, if supplied by the caller
-            base_dir: Workspace for relative profile paths when loading profiles
-        """
         self.config = config
         self.storage = storage
-        self.console = console or Console(stderr=True)
+        self.console = console if console is not None else Console()
         self.icons = get_icons(config.display.icon_style)
         if profiles is None:
             profiles = ProfileRegistry.from_config(config, base_dir=base_dir)
@@ -55,133 +49,142 @@ class NewsRadarOrchestrator:
             profiles.validate_config(config)
         self.profiles = profiles
         self.collector = SourceCollector(config, self.console, self.icons)
-        self.selector = DigestSelector(config, self.console, self.icons, get_analyzer=lambda: self.analyzer)
-        self.publisher = DigestPublisher(config, storage, self.profiles, self.console, self.icons)
+        self.selector = DigestSelector(
+            config, self.console, self.icons, get_analyzer=lambda: self.analyzer
+        )
+        self.publisher = DigestPublisher(config, storage, profiles, self.console, self.icons)
 
     @cached_property
     def ai_client(self) -> AIClient:
-        """Share one client and account selection across the run's AI stages."""
+        # A collection-only request can run without initializing any model.
         return create_ai_client(self.config.ai)
 
     @cached_property
     def analyzer(self) -> ContentAnalyzer:
+        settings = self.config.ai
         return ContentAnalyzer(
             self.ai_client, self.profiles, console=self.console,
-            concurrency=self.config.ai.analysis_concurrency,
-            throttle_sec=self.config.ai.throttle_sec,
+            concurrency=settings.analysis_concurrency, throttle_sec=settings.throttle_sec,
         )
 
-    async def run(self, force_hours: Optional[int] = None, *, export_pages: bool = False) -> None:
-        """Execute the complete workflow.
-
-        Args:
-            force_hours: Hours already returned by collection_hours(). This
-                method does not check the window again.
-            export_pages: Write a local Jekyll copy of the digest when requested.
-        """
+    async def run(self, force_hours: int | None = None, *, export_pages: bool = False) -> None:
         reset_usage()
         summary = RunSummary(self.console, self.icons)
-        self.console.print(
-            f"[bold cyan]{self.icons['start']} NewsRadar - Starting aggregation...[/bold cyan]\n"
-        )
-
-        self.publisher.check_subscriptions()
-
         try:
+            self._progress("start", "NewsRadar - Starting aggregation...")
+            self.publisher.check_subscriptions()
             since = self._determine_time_window(force_hours)
-            self.console.print(
-                f"{self.icons['date']} Fetching content since: "
-                f"{since.strftime('%Y-%m-%d %H:%M:%S')}\n"
-            )
-
-            report, merged_items = await self.collect_for_digest(since)
-            summary.collection(report, len(merged_items))
-            if report.status == "failure":
+            self._progress("date", f"Fetching content since: {since:%Y-%m-%d %H:%M:%S} UTC")
+            report, candidates = await self.collect_for_digest(since)
+            summary.collection(report, len(candidates))
+            if report.all_failed:
                 raise RuntimeError(report.failure_message())
-
-            if not merged_items:
-                summary.finish()
-                return
-
-            analyzed_items = await self.analyze_items(merged_items)
-            scored = sum(filtering.score_of(item) >= 0 for item in analyzed_items)
-            summary.batch("Analysis", scored, len(merged_items))
-
-            selected = await self.select_digest_items(analyzed_items)
-            summary.add("Selection", f"{len(selected.items):,} selected")
-            self._print_selection(selected.items)
-            enrichment = await self.enrich_items(selected.items)
-            summary.batch("Enrichment", enrichment.succeeded_count, len(selected.items))
-            if enrichment.status == "failure":
-                raise RuntimeError(
-                    f"Enrichment failed for all {len(selected.items)} selected items: "
-                    + ", ".join(enrichment.failed_ids)
-                )
-
-            published = await self.publisher.publish(
-                selected.items,
-                total_fetched=report.total_fetched,
-                date=datetime.now(timezone.utc).date().isoformat(),
-                copy_for_pages=export_pages,
-            )
-            summary.publication(published)
-        except Exception as exc:
-            summary.finish(error=exc)
-            await self.publisher.notify_failure(exc)
+            if candidates:
+                await self._briefing(candidates, report.total_fetched, export_pages, summary)
+        except Exception as error:
+            summary.finish(error)
+            try:
+                await self.publisher.notify_failure(error)
+            except Exception as notification_error:
+                self._progress("warning", f"Could not send failure notice: {notification_error}")
             raise
-
         summary.finish()
 
-    def _print_selection(self, items: List[ContentItem]) -> None:
-        counts = Counter(f"{item.source_type.value}/{sub_source_label(item)}" for item in items)
-        for source, count in sorted(counts.items()):
-            self.console.print(f"      {self.icons['detail']} {source}: {count}", markup=False)
-        self.console.print("")
+    async def _briefing(
+        self,
+        candidates: list[ContentItem],
+        fetched: int,
+        export_pages: bool,
+        summary: RunSummary,
+    ) -> None:
+        analyzed = await self.analyze_items(candidates)
+        summary.batch("Analysis", _scored(analyzed), len(candidates))
+        selection = await self.select_digest_items(analyzed)
+        chosen = selection.items
+        summary.add("Selection", f"{len(chosen)} selected")
+        self._print_selection(chosen)
 
-    def _determine_time_window(self, force_hours: Optional[int] = None) -> datetime:
-        hours = force_hours if force_hours is not None else self.config.collection.time_window_hours
+        batch = await self.enrich_items(chosen)
+        summary.batch("Enrichment", batch.succeeded_count, len(chosen))
+        if batch.status == "failure":
+            raise RuntimeError(
+                f"Enrichment failed for all {len(chosen)} selected items: {', '.join(batch.failed_ids)}"
+            )
+
+        # IDs may recur in different profiles. The publisher selects each
+        # language by the artifact on the specific item, preserving those routes.
+        published = await self.publisher.publish(
+            chosen,
+            total_fetched=fetched,
+            date=datetime.now(timezone.utc).date().isoformat(),
+            copy_for_pages=export_pages,
+        )
+        summary.publication(published)
+
+    def _progress(self, event: str, message: str) -> None:
+        self.console.print(f"{self.icons[event]} {message}", markup=False, highlight=False)
+
+    def _print_selection(self, items: list[ContentItem]) -> None:
+        counts = Counter(f"{i.source_type.value}/{sub_source_label(i)}" for i in items)
+        for source, total in sorted(counts.items()):
+            self.console.print(
+                f"      {self.icons['detail']} {source}: {total}", markup=False, highlight=False
+            )
+
+    def _determine_time_window(self, force_hours: int | None = None) -> datetime:
+        hours = self.config.collection.time_window_hours if force_hours is None else force_hours
         return datetime.now(timezone.utc) - timedelta(hours=hours)
 
-    async def fetch_all_sources(self, since: datetime) -> List[ContentItem]:
-        """List-only API for integrations. Use collector.fetch() for diagnostics."""
-        return (await self.collector.fetch(since)).items
+    async def fetch_all_sources(self, since: datetime) -> list[ContentItem]:
+        fetched = await self.collector.fetch(since)
+        return fetched.items
 
-    async def collect_for_digest(self, since: datetime) -> tuple[FetchReport, list[ContentItem]]:
-        """Keep source diagnostics and pre-merge counts alongside the items to score."""
+    async def collect_for_digest(
+        self, since: datetime
+    ) -> tuple[FetchReport, list[ContentItem]]:
         report = await self.collector.fetch(since)
-        total = report.total_fetched
-        self.console.print(f"{self.icons['fetched']} Fetched {total} items from all sources\n")
-        merged = self.merge_cross_source_duplicates(report.items)
-        if len(merged) < total:
-            self.console.print(
-                f"{self.icons['merge']} Merged {total - len(merged)} cross-source duplicates "
-                f"→ {len(merged)} unique items\n"
+        self._progress("fetched", f"Fetched {report.total_fetched} items from all sources")
+        candidates = self.merge_cross_source_duplicates(report.items)
+        removed = report.total_fetched - len(candidates)
+        if removed:
+            self._progress(
+                "merge", f"Merged {removed} cross-source duplicates → {len(candidates)} unique items"
             )
-        return report, merged
+        return report, candidates
 
-    def merge_cross_source_duplicates(self, items: List[ContentItem]) -> List[ContentItem]:
-        """Merge same-URL items using the same content policy as topic dedup."""
+    def merge_cross_source_duplicates(self, items: list[ContentItem]) -> list[ContentItem]:
         return deduplication.merge_cross_source_duplicates(items)
 
+    async def analyze_items(self, items: list[ContentItem]) -> list[ContentItem]:
+        self._progress("ai", "Analyzing content with AI...")
+        scored = await self.analyzer.analyze_batch(items)
+        if items and not _scored(scored):
+            raise RuntimeError(f"AI analysis failed for all {len(items)} items: no valid scores returned.")
+        return scored
+
     async def merge_topic_duplicates(
-        self,
-        items: List[ContentItem],
-        *,
-        log: bool = True,
-    ) -> List[ContentItem]:
-        """Merge one profile's topic duplicates into their highest-scored items."""
+        self, items: list[ContentItem], *, log: bool = True
+    ) -> list[ContentItem]:
         return await self.selector.merge_topic_duplicates(items, log=log)
+
+    def passes_profile_filter(self, item: ContentItem, threshold: float | None = None) -> bool:
+        return self.selector.passes_profile_filter(item, threshold)
+
+    def apply_balanced_digest(
+        self, items: list[ContentItem], *, log: bool = True
+    ) -> BalancedDigestResult:
+        return self.selector.balance(items, log=log)
 
     async def filter_items(
         self,
-        items: List[ContentItem],
+        items: list[ContentItem],
         *,
-        threshold: Optional[float] = None,
+        threshold: float | None = None,
         topic_dedup: bool = True,
         apply_balance: bool = True,
         log: bool = True,
     ) -> FilteringPipelineResult:
-        """Filter existing scores without fetching discussions or re-analyzing."""
+        """Filter previously scored items without retrieving new discussions."""
         return await self.selector.select(
             items, threshold=threshold, topic_dedup=topic_dedup,
             expand_discussions=False, apply_balance=apply_balance, log=log,
@@ -189,85 +192,37 @@ class NewsRadarOrchestrator:
 
     async def select_digest_items(
         self,
-        items: List[ContentItem],
+        items: list[ContentItem],
         *,
-        threshold: Optional[float] = None,
+        threshold: float | None = None,
         topic_dedup: bool = True,
         log: bool = True,
     ) -> FilteringPipelineResult:
-        """Run the full selection stage shared by the CLI and MCP."""
+        """Use full selection, including discussion updates before applying limits."""
         return await self.selector.select(
-            items, threshold=threshold, topic_dedup=topic_dedup, log=log,
+            items, threshold=threshold, topic_dedup=topic_dedup, log=log
         )
 
-    def passes_profile_filter(
-        self,
-        item: ContentItem,
-        threshold: Optional[float] = None,
-    ) -> bool:
-        return self.selector.passes_profile_filter(item, threshold)
-
-    def apply_balanced_digest(
-        self,
-        items: List[ContentItem],
-        *,
-        log: bool = True,
-    ) -> BalancedDigestResult:
-        """Apply category or profile quotas and the final item cap."""
-        return self.selector.balance(items, log=log)
-
-    async def enrich_items(self, items: List[ContentItem]) -> EnrichmentBatchResult:
-        """Enrich items with background knowledge (2nd AI pass).
-
-        For each item that passed the score threshold, call AI to generate
-        background knowledge based on the item's actual content.
-
-        Args:
-            items: Important items to enrich (modified in-place)
-        """
+    async def enrich_items(self, items: list[ContentItem]) -> EnrichmentBatchResult:
         if not items:
             return EnrichmentBatchResult()
 
-        self.console.print(
-            f"{self.icons['enrich']} Enriching with background knowledge..."
-        )
-        ai_client = self.ai_client
+        self._progress("enrich", "Enriching with background knowledge...")
+        settings = self.config.ai
         enricher = ContentEnricher(
-            ai_client,
+            self.ai_client,
             self.profiles,
-            self.config.ai.languages,
+            settings.languages,
             console=self.console,
             tools=ToolRegistry(self.storage.summaries_dir),
-            concurrency=self.config.ai.enrichment_concurrency,
+            concurrency=settings.enrichment_concurrency,
         )
-        result = await enricher.enrich_batch(items)
-        self.console.print(
-            f"   Enriched {result.succeeded_count}/{len(items)} items"
-        )
-        if result.failed_count:
-            self.console.print(
-                f"   Skipped {result.failed_count} items after enrichment "
-                f"failed: {', '.join(result.failed_ids)}",
-                style="yellow", markup=False,
+        outcome = await enricher.enrich_batch(items)
+        self._progress("detail", f"Enriched {outcome.succeeded_count}/{len(items)} items")
+        if outcome.failed_count:
+            self._progress(
+                "warning",
+                f"Skipped {outcome.failed_count} items after enrichment failed: "
+                + ", ".join(outcome.failed_ids),
             )
-        self.console.print("")
-        return result
-
-    async def analyze_items(self, items: List[ContentItem]) -> List[ContentItem]:
-        """Analyze content items with AI.
-
-        Args:
-            items: Items to analyze
-
-        Returns:
-            List[ContentItem]: Analyzed items
-        """
-        self.console.print(f"{self.icons['ai']} Analyzing content with AI...")
-
-        analyzed = await self.analyzer.analyze_batch(items)
-        # Zero is a valid score; only missing scores indicate failed analysis.
-        if items and not any(filtering.score_of(item) >= 0 for item in analyzed):
-            raise RuntimeError(
-                f"AI analysis failed for all {len(items)} items: no valid scores returned."
-            )
-        return analyzed
+        return outcome

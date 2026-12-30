@@ -1,48 +1,19 @@
-# Python
-__pycache__/
-*.py[cod]
-*$py.class
-*.so
-.Python
-.venv/
-venv/
-ENV/
-env/
-
-# Git
-.git/
-.github/
-.gitignore
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-.DS_Store
-
-# Documentation
-docs/
-*.md
+# Only the Python runtime, packaging metadata, licenses and sample settings
+# belong in the build context. Private state comes from runtime mounts.
+**
+!pyproject.toml
+!uv.lock
 !README.md
-!profiles/**/*.md
-
-# Local configuration, data, and runtime secrets
-.env
-.env.*
-!.env.example
-data/*
+!COPYRIGHT.md
+!third_party/licenses/*.txt
+!third_party/licenses/*.md
+!src/**/*.py
+!src/**/*.md
+!profiles/*/profile.json
+!profiles/*/analysis.md
+!profiles/*/match.md
+!profiles/*/enrichment.md
 !data/config.example.json
+!data/config.github.json
 !data/config.cn.json
 !data/presets.json
-
-# Build artifacts
-*.egg-info/
-dist/
-build/
-
-# Misc
-todo.txt
-*.svg
-*.tsx
-.claude/

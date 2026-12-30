@@ -14,7 +14,8 @@
       "comment_provider": "public", "fetch_comments": 3, "comment_item_limit": 3
     },
     "douyin": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
-    "xiaohongshu": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
+    "baidu": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
+    "toutiao": {"enabled": true, "fetch_limit": 30, "profile": "social-trends"},
     "hackernews": {"enabled": false}
   },
   "processing": {
@@ -29,7 +30,8 @@
       "zhihu": {"categories": ["zhihu"], "limit": 6},
       "bilibili": {"categories": ["bilibili"], "limit": 6},
       "douyin": {"categories": ["douyin"], "limit": 6},
-      "xiaohongshu": {"categories": ["xiaohongshu"], "limit": 6}
+      "baidu": {"categories": ["baidu"], "limit": 6},
+      "toutiao": {"categories": ["toutiao"], "limit": 6}
     }
   }
 }

@@ -1,31 +1,42 @@
-import feedparser
 import pytest
 
-from src.common.html import feed_field, html_to_text
+from src.common.html import feed_field, feed_text, html_to_text
 
 
-@pytest.mark.parametrize("html, expected", [
-    ("<p>A</p>\n<p>B</p>", "A\n\nB"),
-    ("<div>A</div>   <p>B</p>", "A\n\nB"),
-    ("<p>A</p>\n  <pre>  x\n\n    y</pre>", "A\n\n  x\n\n    y"),
-    ("<pre><code>    indented\n    second</code></pre>", "    indented\n    second"),
-    ("<p>Example<br>next line</p><pre>def f():\n    return 1</pre>", "Example\nnext line\n\ndef f():\n    return 1"),
-    ("<b>News</b> from AT&T", "News from AT&T"),
-    ("/search?a=1&lang", "/search?a=1&lang"),
+@pytest.mark.parametrize(("markup", "text"), [
+    ("", ""),
+    ("东<span>北</span><b>方</b>向", "东北方向"),
+    ("<div>One<p>Two</p>Three</div>", "One\n\nTwo\n\nThree"),
+    ("<p>Heat<br>map</p>\n<p>Scale</p>", "Heat\nmap\n\nScale"),
+    ("<ol><li>甲</li><li>乙</li></ol>", "甲\n\n乙"),
+    ("<p>&lt;tag&gt;&nbsp;&amp; &#9733;</p>", "<tag> & ★"),
+    ("<pre>6\n   9</pre>", "6\n   9"),
+    ("x<style>body{}</style><!-- note --><script>hide()</script>y", "xy"),
 ])
-def test_html_to_text(html, expected):
-    assert html_to_text(html) == expected
+def test_readable_markup(markup, text):
+    assert html_to_text(markup) == text
 
 
-@pytest.mark.parametrize("media_type, expected", [
-    ("html", "Read the docs"),
-    ("text", "<p>Read <b>the</b> docs</p>"),
+@pytest.mark.parametrize(("kind", "render"), [
+    ("html", True), ("XHTML", True), ("text/html; charset=UTF-8", True),
+    ("application/xhtml+xml", True), ("text/plain", False),
+    ("text/markdown", False), (None, False),
 ])
-def test_summary_copied_from_content_keeps_its_type(media_type, expected):
-    entry = feedparser.parse(
-        '<feed xmlns="http://www.w3.org/2005/Atom"><entry>'
-        f'<content type="{media_type}">&lt;p&gt;Read &lt;b&gt;the&lt;/b&gt; docs&lt;/p&gt;</content>'
-        "</entry></feed>"
-    ).entries[0]
-
+def test_copied_summary_inherits_matching_media_type(kind, render):
+    value = "Look <em>up</em> &amp; east"
+    expected = "Look up & east" if render else value
+    entry = {"summary": value, "content": [{"type": kind, "value": value}]}
+    assert feed_text(value, kind) == expected
     assert feed_field(entry, "summary") == expected
+
+
+def test_explicit_type_wins_and_unrelated_content_is_ignored():
+    entry = {
+        "title": "<b>Map</b>", "title_detail": {"type": "text/plain"},
+        "summary": "<i>Coordinates</i>",
+        "content": [{"type": "text/html", "value": "<b>Map</b>"}],
+    }
+    assert feed_field(entry, "title") == entry["title"]
+    assert feed_field(entry, "summary") == entry["summary"]
+    assert feed_field(entry, "missing") == ""
+    assert feed_text(["bad"], "text/html") == ""

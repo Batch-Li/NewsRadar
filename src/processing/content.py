@@ -1,62 +1,41 @@
-"""Select bounded source content and render community comments for prompts."""
+"""Render a story and its discussion for the analysis and enrichment stages."""
 
-from typing import Iterable, Literal
+from collections.abc import Iterable
+from itertools import groupby
+from typing import Literal
 
 from ..models import Comment, SourceType
 
 
-def comment_identity(
-    comment: Comment,
-) -> tuple[SourceType | None, str | None, str]:
-    """Return the stable first-version identity used when merging comments."""
-    return (comment.source_type, comment.author, comment.text)
+def comment_identity(comment: Comment) -> tuple[SourceType | None, str | None, str]:
+    """Votes and reply counts can change between two reads of a discussion."""
+    return comment.source_type, comment.author, comment.text
 
 
 def _format_comment(comment: Comment) -> str:
-    """Render one comment in the style its source used in prompts."""
-    if comment.source_type == SourceType.REDDIT:
-        score = comment.score if comment.score is not None else 0
-        return f"[{comment.author or 'anon'} ({score} pts)]: {comment.text}"
     if comment.source_type == SourceType.TWITTER:
-        handle = (comment.author or "unknown").lstrip("@") or "unknown"
-        likes = comment.score if comment.score is not None else 0
-        replies = comment.replies if comment.replies is not None else 0
-        return f"[@{handle} | ❤️ {likes} | 💬 {replies}] {comment.text}"
-    return f"[{comment.author or 'anon'}]: {comment.text}"
+        handle = (comment.author or "unknown").lstrip("@")
+        stats = f"❤️ {comment.score or 0} | 💬 {comment.replies or 0}"
+        return f"[@{handle} | {stats}] {comment.text}"
+
+    label = comment.author or "anon"
+    if comment.source_type == SourceType.REDDIT:
+        label += f" ({comment.score or 0} pts)"
+    return f"[{label}]: {comment.text}"
 
 
 def render_comments(
-    comments: Iterable[Comment],
-    primary_source_type: SourceType | None = None,
+    comments: Iterable[Comment], primary_source_type: SourceType | None = None
 ) -> str:
-    """Render typed comments as the prompt text that used to be stored inline.
-
-    Consecutive comments from the same source keep that source's original line
-    style. A source header is inserted when the source changes, including when
-    the first comments came from a duplicate with a different source type.
-    """
-    items = list(comments)
-    if not items:
-        return ""
-
-    groups: list[tuple[SourceType | None, list[Comment]]] = []
-    for comment in items:
-        if groups and groups[-1][0] == comment.source_type:
-            groups[-1][1].append(comment)
-        else:
-            groups.append((comment.source_type, [comment]))
-
     sections: list[str] = []
-    active_source = primary_source_type
-    for source, group in groups:
-        separator = "\n" if source == SourceType.TWITTER else "\n\n"
-        section = separator.join(_format_comment(comment) for comment in group)
+    last_named = primary_source_type
+    for source, replies in groupby(comments, key=lambda reply: reply.source_type):
+        spacing = "\n" if source == SourceType.TWITTER else "\n\n"
+        section = spacing.join(map(_format_comment, replies))
         if source is not None:
-            if active_source is None:
-                active_source = source
-            elif source != active_source:
+            if last_named is not None and last_named != source:
                 section = f"--- From {source.value} ---\n{section}"
-                active_source = source
+            last_named = source
         sections.append(section)
     return "\n\n".join(sections)
 
@@ -66,57 +45,36 @@ def render_visible_content(
     comments: Iterable[Comment],
     primary_source_type: SourceType | None = None,
 ) -> str:
-    """Render body text and comments as canonical visible text.
-
-    Comments are introduced by the visible ``--- Top Comments ---`` heading
-    with one blank line on either side. This is for callers that intentionally
-    show both, such as profile classification; it is not a storage format or
-    a parsing protocol.
-    """
     body = (content or "").strip()
-    rendered_comments = render_comments(comments, primary_source_type)
-    if not rendered_comments:
+    discussion = render_comments(comments, primary_source_type)
+    if not discussion:
         return body
-    parts = [body] if body else []
-    parts.extend(["--- Top Comments ---", rendered_comments])
-    return "\n\n".join(parts)
+    parts = [body, "--- Top Comments ---", discussion]
+    return "\n\n".join(part for part in parts if part)
+
+
+_EXCERPTS = (
+    "[Opening excerpt]\n",
+    "\n\n[Middle excerpt]\n",
+    "\n\n[Closing excerpt]\n",
+)
+_HEADER_COST = sum(map(len, _EXCERPTS))
 
 
 def select_content(
-    content: str,
-    max_chars: int,
-    sampling: Literal["prefix", "head-middle-tail"],
+    content: str, max_chars: int, sampling: Literal["prefix", "head-middle-tail"]
 ) -> str:
-    """Return a bounded excerpt while preserving a long article's conclusion."""
     text = content.strip()
-    if len(text) <= max_chars:
-        return text
-    if sampling == "prefix":
-        return text[:max_chars].rstrip()
+    available = max_chars - _HEADER_COST
+    if sampling == "prefix" or len(text) <= max_chars or available < 4:
+        return text[:max(0, max_chars)]
 
-    markers = (
-        "[Opening excerpt]\n",
-        "\n\n[Middle excerpt]\n",
-        "\n\n[Closing excerpt]\n",
-    )
-    available = max_chars - sum(len(marker) for marker in markers)
-    opening_size = int(available * 0.4)
-    middle_size = int(available * 0.3)
-    closing_size = available - opening_size - middle_size
-    midpoint = len(text) // 2
-    middle_start = min(
-        max(opening_size, midpoint - middle_size // 2),
-        len(text) - closing_size - middle_size,
-    )
-
-    opening = text[:opening_size].rstrip()
-    middle = text[middle_start : middle_start + middle_size].strip()
-    closing = text[-closing_size:].lstrip()
-    return (
-        markers[0]
-        + opening
-        + markers[1]
-        + middle
-        + markers[2]
-        + closing
-    )
+    # Allocate the rounding remainder to the conclusion. Clamp the center
+    # window to the gap, even when the source barely exceeds the budget.
+    opening = available * 4 // 10
+    middle = available * 3 // 10
+    closing_start = len(text) - (available - opening - middle)
+    center = len(text) // 2 - middle // 2
+    start = min(closing_start - middle, max(opening, center))
+    selections = (text[:opening], text[start:start + middle], text[closing_start:])
+    return "".join(label + piece for label, piece in zip(_EXCERPTS, selections))

@@ -1,151 +1,83 @@
-"""OpenBB Platform scraper.
-
-Pulls company news (and optionally filings) from the OpenBB SDK and maps
-them into ContentItem instances so the rest of the NewsRadar pipeline
-(deduplication, AI scoring, enrichment, summarization) treats them the
-same way as RSS or Hacker News items.
-
-The `openbb` package is declared as an optional dependency in
-pyproject.toml. If it is not installed the scraper reports a source failure;
-other sources can still contribute to the digest.
-
-Design notes:
-
-* One ``news.company()`` call per watchlist. Grouping tickers by provider
-  keeps request counts low (the OpenBB multi-symbol form does the
-  fan-out internally for providers that support it).
-* Filings fetches are optional and off by default; SEC filings are free
-  but noisy for non-investors.
-* ``obb`` is synchronous, so we wrap calls in ``asyncio.to_thread`` to
-  keep the orchestrator's event loop responsive.
-* Provider credentials (FMP/Benzinga/Polygon/Intrinio/...) are read by
-  the OpenBB SDK from its own settings/environment and are not passed
-  through NewsRadar.
-"""
+"""Company news and optional regulatory filings from the OpenBB SDK."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import date, datetime, time, timezone
-from typing import Any, Iterable, List, Optional
+from datetime import UTC, date, datetime, time
+from typing import Any
 
 import httpx
 from pydantic import ValidationError
 
 from ..common.datetime import ensure_utc, parse_timestamp
-from ..models import (
-    ContentItem,
-    OpenBBConfig,
-    OpenBBWatchlist,
-    SourceType,
-    profile_route_key,
-)
+from ..models import ContentItem, OpenBBConfig, OpenBBWatchlist, SourceType, profile_route_key
 from .base import BaseScraper, FetchResult
 
 logger = logging.getLogger(__name__)
 
 
 class OpenBBScraper(BaseScraper):
-    """Scraper backed by the OpenBB Platform Python SDK."""
-
     SOURCE_TYPE = SourceType.OPENBB
 
     def __init__(self, config: OpenBBConfig, http_client: httpx.AsyncClient):
-        """Initialize the scraper.
-
-        Args:
-            config: OpenBB source configuration.
-            http_client: Shared httpx client (unused here; kept for the
-                BaseScraper contract).
-        """
-        super().__init__({"openbb": config}, http_client)
+        super().__init__({self.SOURCE_TYPE.value: config}, http_client)
         self.openbb_config = config
         self._obb = self._try_import_obb()
 
     @staticmethod
-    def _try_import_obb() -> Optional[Any]:
-        """Try to import the OpenBB App, returning None if not installed.
-
-        Importing ``openbb`` is expensive (loads every registered
-        extension), so we do it once at construction time. If the user
-        did not install the ``openbb`` optional extra, fetch() reports the
-        missing dependency in its result.
-        """
+    def _try_import_obb() -> Any | None:
         try:
             from openbb import obb
-            return obb
         except ImportError:
-            logger.warning(
-                "OpenBB source is enabled but the 'openbb' package is not "
-                "installed. Install it with: "
-                "uv pip install --only-binary=:all: openbb"
-            )
             return None
+        return obb
 
     async def fetch(self, since: datetime) -> FetchResult:
-        """Fetch items from all enabled OpenBB watchlists.
-
-        Args:
-            since: Only return items published strictly after this time.
-
-        Returns:
-            Deduplicated items and per-watchlist failures.
-        """
         result = FetchResult()
-        if not self.openbb_config.enabled:
+        cfg = self.openbb_config
+        if not cfg.enabled:
             return result
-        if not self._obb:
+        if self._obb is None:
             result.fail("openbb", ImportError("Install the openbb extra to enable this source"))
             return result
 
-        since_utc = ensure_utc(since)
-        seen_urls: set[tuple[str, object]] = set()
-        for watchlist in self.openbb_config.watchlists:
-            if not watchlist.enabled or not watchlist.symbols:
+        cutoff = ensure_utc(since)
+        for watchlist in cfg.watchlists:
+            if not (watchlist.enabled and watchlist.symbols):
                 continue
-            await result.collect(watchlist.name, self._fetch_watchlist(watchlist, since_utc))
-            if self.openbb_config.fetch_filings:
-                # The filings endpoint takes one symbol. Keep failures independent
-                # so a missing ticker cannot discard news or another ticker's filings.
-                for symbol in self._parse_symbols(watchlist.symbols):
+            await result.collect(watchlist.name, self._fetch_watchlist(watchlist, cutoff))
+            if cfg.fetch_filings:
+                for ticker in self._parse_symbols(watchlist.symbols):
                     await result.collect(
-                        f"{watchlist.name}/filings/{symbol}",
-                        self._fetch_filings(watchlist, symbol, since_utc),
+                        f"{watchlist.name}/filings/{ticker}",
+                        self._fetch_filings(watchlist, ticker, cutoff),
                     )
-        unique = []
+
+        # Preserve the first watchlist's attribution for each URL and profile route.
+        distinct = {}
         for item in result.items:
-            url_key = (str(item.url), profile_route_key(item.profile))
-            if url_key not in seen_urls:
-                seen_urls.add(url_key)
-                unique.append(item)
-        result.items = unique
+            key = (str(item.url), profile_route_key(item.profile))
+            distinct.setdefault(key, item)
+        result.items = list(distinct.values())
         return result
 
     async def _fetch_watchlist(
-        self,
-        watchlist: OpenBBWatchlist,
-        since_utc: datetime,
-    ) -> List[ContentItem]:
-        """Fetch news for one watchlist via ``obb.news.company()``."""
-        symbols_param = ",".join(watchlist.symbols)
+        self, watchlist: OpenBBWatchlist, since_utc: datetime
+    ) -> list[ContentItem]:
         response = await asyncio.to_thread(
             self._obb.news.company,
-            symbol=symbols_param,
-            limit=watchlist.fetch_limit,
+            symbol=",".join(watchlist.symbols),
             provider=watchlist.provider,
+            limit=watchlist.fetch_limit,
         )
-        results = getattr(response, "results", None) or []
-        items: List[ContentItem] = []
-        for raw in results:
-            item = self._raw_to_item(raw, watchlist, since_utc)
-            if item is not None:
-                items.append(item)
-        return items
+        rows = getattr(response, "results", None) or ()
+        news = (self._raw_to_item(row, watchlist, since_utc) for row in rows)
+        return [item for item in news if item is not None]
 
     async def _fetch_filings(
         self, watchlist: OpenBBWatchlist, symbol: str, since_utc: datetime
-    ) -> List[ContentItem]:
+    ) -> list[ContentItem]:
         provider = self.openbb_config.filings_provider
         response = await asyncio.to_thread(
             self._obb.equity.fundamental.filings,
@@ -153,139 +85,128 @@ class OpenBBScraper(BaseScraper):
             provider=provider,
             limit=watchlist.fetch_limit,
         )
-        items = []
-        for row in getattr(response, "results", None) or []:
-            url = self._coerce_url(getattr(row, "report_url", None))
+        filings = []
+        for row in getattr(response, "results", None) or ():
             published = self._filing_time(getattr(row, "filing_date", None), since_utc)
-            if not url or published is None:
+            link = self._coerce_url(getattr(row, "report_url", None))
+            if published is None or not link:
                 continue
             form = getattr(row, "report_type", None) or "filing"
-            metadata = {"watchlist": watchlist.name, "provider": provider, "symbols": [symbol]}
-            if watchlist.category is not None:
-                metadata["category"] = watchlist.category
-            try:
-                items.append(ContentItem(
-                    id=self._generate_id("openbb", "filing", self._derive_native_id(url, published)),
-                    source_type=self.SOURCE_TYPE,
-                    title=f"{symbol} {form} ({published.date()})",
-                    url=url,
-                    content=self._filing_content(row),
-                    author=symbol,
-                    published_at=published,
-                    profile=watchlist.profile,
-                    metadata=metadata,
-                ))
-            except ValidationError as exc:
-                logger.warning("Skipping invalid OpenBB filing %s: %s", url, exc)
-        return items
+            item = self._make_item(
+                watchlist,
+                subtype="filing",
+                provider=provider,
+                symbols=[symbol],
+                published=published,
+                url=link,
+                title=f"{symbol} {form} ({published.date()})",
+                content=self._filing_content(row),
+                author=symbol,
+            )
+            if item is not None:
+                filings.append(item)
+        return filings
 
     @staticmethod
-    def _filing_time(filed: Any, since: datetime) -> Optional[datetime]:
-        """Keep overlapping filing days; midnight is for display and stable IDs only."""
+    def _filing_time(filed: Any, since: datetime) -> datetime | None:
+        # A date describes an entire UTC day. Midnight with an explicit time
+        # is instead an exact instant and must pass the ordinary timestamp test.
         if isinstance(filed, str):
             try:
                 filed = date.fromisoformat(filed)
             except ValueError:
-                pass  # May be a full timestamp.
+                pass
         if isinstance(filed, date) and not isinstance(filed, datetime):
             if filed < since.date():
                 return None
-            return datetime.combine(filed, time.min, tzinfo=timezone.utc)
-        published = parse_timestamp(filed)
-        return published if published and published > since else None
+            return datetime.combine(filed, time.min, tzinfo=UTC)
+        instant = parse_timestamp(filed)
+        return instant if instant is not None and instant > since else None
 
     @staticmethod
-    def _filing_content(row: Any) -> Optional[str]:
-        parts = []
-        if description := getattr(row, "primary_doc_description", None):
-            parts.append(str(description))
-        # The fiscal period end is context, not the publication date.
-        if period := getattr(row, "report_date", None):
-            parts.append(f"Reporting period end: {period}")
-        if items := getattr(row, "items", None):
-            parts.append(f"Filing items: {items}")
-        return "\n".join(parts) or None
+    def _filing_content(row: Any) -> str | None:
+        fields = (
+            ("primary_doc_description", ""),
+            ("report_date", "Reporting period end: "),
+            ("items", "Filing items: "),
+        )
+        lines = [
+            f"{label}{value}"
+            for field, label in fields
+            if (value := getattr(row, field, None))
+        ]
+        return "\n".join(lines) or None
 
     def _raw_to_item(
-        self,
-        raw: Any,
-        watchlist: OpenBBWatchlist,
-        since_utc: datetime,
-    ) -> Optional[ContentItem]:
-        """Map one OpenBB news record into a ContentItem.
-
-        Returns None when the record is too old, has no URL, or fails
-        validation. OpenBB returns Pydantic models, so we read attributes
-        directly and defensively.
-        """
-        url = self._coerce_url(getattr(raw, "url", None))
-        if not url:
-            return None
-
-        published = parse_timestamp(getattr(raw, "date", None))
-        if published is None or published <= since_utc:
-            return None
-
+        self, raw: Any, watchlist: OpenBBWatchlist, since_utc: datetime
+    ) -> ContentItem | None:
         title = getattr(raw, "title", None)
         if not isinstance(title, str) or not title.strip():
             return None
-        title = title.strip()
+        published = parse_timestamp(getattr(raw, "date", None))
+        link = self._coerce_url(getattr(raw, "url", None))
+        if not link or published is None or published <= since_utc:
+            return None
 
-        body = getattr(raw, "body", None) or getattr(raw, "excerpt", None)
-        author = getattr(raw, "author", None)
-        raw_symbols = getattr(raw, "symbols", None) or ""
-        symbols = self._parse_symbols(raw_symbols) or list(watchlist.symbols)
+        symbols = self._parse_symbols(getattr(raw, "symbols", None)) or watchlist.symbols
+        return self._make_item(
+            watchlist,
+            subtype="news",
+            provider=watchlist.provider,
+            symbols=symbols,
+            published=published,
+            url=link,
+            title=title.strip(),
+            content=getattr(raw, "body", None) or getattr(raw, "excerpt", None),
+            author=getattr(raw, "author", None) or (symbols[0] if symbols else None),
+        )
 
+    def _make_item(
+        self,
+        watchlist: OpenBBWatchlist,
+        *,
+        subtype: str,
+        provider: str,
+        symbols: list[str],
+        published: datetime,
+        url: str,
+        title: str,
+        content: str | None,
+        author: str | None,
+    ) -> ContentItem | None:
+        metadata = {"watchlist": watchlist.name, "provider": provider, "symbols": symbols}
+        if watchlist.category:
+            metadata["category"] = watchlist.category
         native_id = self._derive_native_id(url, published)
-        meta = {
-            "watchlist": watchlist.name,
-            "provider": watchlist.provider,
-            "symbols": symbols,
-            "category": watchlist.category,
-        }
-
         try:
             return ContentItem(
-                id=self._generate_id("openbb", "news", native_id),
+                id=self._generate_id(self.SOURCE_TYPE.value, subtype, native_id),
                 source_type=self.SOURCE_TYPE,
-                title=title,
-                url=url,
-                content=body,
-                author=author or (symbols[0] if symbols else None),
                 published_at=published,
+                url=url,
+                title=title,
+                content=content,
+                author=author,
                 profile=watchlist.profile,
-                metadata={k: v for k, v in meta.items() if v is not None},
+                metadata=metadata,
             )
-        except ValidationError as exc:
-            logger.warning("Skipping invalid OpenBB article %s: %s", url, exc)
+        except ValidationError:
+            logger.debug("Ignoring malformed OpenBB %s record", subtype)
             return None
 
     @staticmethod
-    def _coerce_url(value: Any) -> Optional[str]:
-        if not value:
-            return None
-        text = str(value).strip()
-        return text or None
+    def _coerce_url(value: Any) -> str | None:
+        return str(value or "").strip() or None
 
     @staticmethod
-    def _parse_symbols(raw_symbols: Any) -> List[str]:
+    def _parse_symbols(raw_symbols: Any) -> list[str]:
         if isinstance(raw_symbols, str):
-            parts: Iterable[str] = raw_symbols.split(",")
-        elif isinstance(raw_symbols, (list, tuple, set)):
-            parts = raw_symbols
-        else:
+            raw_symbols = raw_symbols.split(",")
+        if not isinstance(raw_symbols, (list, tuple, set)):
             return []
-        cleaned = [str(p).strip().upper() for p in parts if str(p).strip()]
-        seen: set[str] = set()
-        unique: List[str] = []
-        for sym in cleaned:
-            if sym in seen:
-                continue
-            seen.add(sym)
-            unique.append(sym)
-        return unique
+        tickers = (str(token).strip().upper() for token in raw_symbols)
+        return list(dict.fromkeys(ticker for ticker in tickers if ticker))
 
     @staticmethod
     def _derive_native_id(url: str, published: datetime) -> str:
-        """Build a stable id from url + timestamp to survive URL mirrors."""
-        return f"{published.strftime('%Y%m%dT%H%M%S')}::{url}"
+        return f"{published:%Y%m%dT%H%M%S}::{url}"

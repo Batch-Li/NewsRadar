@@ -1,51 +1,41 @@
-"""Extractor registry."""
+"""Construct readers once per registry and select them by source configuration."""
 
-from typing import Dict, Optional
-
-from .base import BaseExtractor
-from .firecrawl import FirecrawlExtractor
-from .outcrawl import OutcrawlExtractor
-from .specstream import SpecStreamExtractor
-from .trafilatura import TrafilaturaExtractor
 from ..models import (
     ExtractorConfig,
-    ExtractorType,
     FirecrawlExtractorConfig,
     OutcrawlExtractorConfig,
     SpecStreamExtractorConfig,
     TrafilaturaExtractorConfig,
 )
+from .base import BaseExtractor
+from .firecrawl import FirecrawlExtractor
+from .outcrawl import OutcrawlExtractor
+from .specstream import SpecStreamExtractor
+from .trafilatura import TrafilaturaExtractor
 
-_DEFAULTS: Dict[str, ExtractorConfig] = {
-    ExtractorType.TRAFILATURA: TrafilaturaExtractorConfig(),
-    ExtractorType.FIRECRAWL: FirecrawlExtractorConfig(),
-    ExtractorType.OUTCRAWL: OutcrawlExtractorConfig(),
-    ExtractorType.SPECSTREAM: SpecStreamExtractorConfig(),
+
+_READERS = {
+    FirecrawlExtractorConfig: FirecrawlExtractor,
+    OutcrawlExtractorConfig: OutcrawlExtractor,
+    SpecStreamExtractorConfig: SpecStreamExtractor,
+    TrafilaturaExtractorConfig: TrafilaturaExtractor,
+}
+_DEFAULTS: dict[str, ExtractorConfig] = {
+    settings.type.value: settings for settings in (model() for model in _READERS)
 }
 
 
 def _build(cfg: ExtractorConfig) -> BaseExtractor:
-    match cfg:
-        case TrafilaturaExtractorConfig():
-            return TrafilaturaExtractor(cfg)
-        case FirecrawlExtractorConfig():
-            return FirecrawlExtractor(cfg)
-        case OutcrawlExtractorConfig():
-            return OutcrawlExtractor(cfg)
-        case SpecStreamExtractorConfig():
-            return SpecStreamExtractor(cfg)
-        case _:
-            raise NotImplementedError(f"Extractor type '{cfg.type}' is not yet implemented")
+    for model, reader in _READERS.items():
+        if isinstance(cfg, model):
+            return reader(cfg)
+    raise NotImplementedError(f"Unsupported extractor type {cfg.type!r}")
 
 
 class ExtractorRegistry:
-    def __init__(self, config: Dict[str, ExtractorConfig]):
-        self._extractors: Dict[str, BaseExtractor] = {
-            name: _build(cfg) for name, cfg in _DEFAULTS.items()
-        }
-        self._extractors.update({
-            name: _build(cfg) for name, cfg in config.items()
-        })
+    def __init__(self, config: dict[str, ExtractorConfig]):
+        settings = _DEFAULTS | config
+        self._extractors = {name: _build(cfg) for name, cfg in settings.items()}
 
-    def get(self, name: str) -> Optional[BaseExtractor]:
+    def get(self, name: str) -> BaseExtractor | None:
         return self._extractors.get(name)

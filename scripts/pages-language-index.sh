@@ -1,21 +1,41 @@
 #!/usr/bin/env bash
-# GitHub Pages runs Jekyll after deployment. Give it one input page per
-# month; Jekyll supplies the published posts and their actual permalinks.
+# The Liquid include reads all posts during the site build. Only enumerate months here.
 set -euo pipefail
+case "${1:-}" in
+    "") include_remote=false ;;
+    --include-published) include_remote=true ;;
+    *) echo 'usage: pages-language-index.sh [--include-published]' >&2; exit 2 ;;
+esac
 
-post_paths() {
-  printf '%s\n' docs/_posts/*.md
-  # The deploy action keeps older posts on gh-pages, not in the checkout.
-  if [[ ${1:-} == --include-published ]]; then
-    branch=$(git ls-remote --heads origin refs/heads/gh-pages)
-    [[ -n $branch ]] || return 0
-    git fetch --depth=1 --filter=blob:none origin gh-pages
-    git ls-tree -r --name-only FETCH_HEAD -- _posts
-  fi
+post_names() {
+    local path
+    for path in docs/_posts/*; do
+        if [[ -f "$path" ]]; then
+            printf '%s\n' "$path"
+        fi
+    done
+    if "$include_remote"; then
+        local refs
+        refs=$(git ls-remote --heads origin refs/heads/gh-pages)
+        if [[ -n "$refs" ]]; then
+            git fetch --filter=blob:none --depth=1 origin gh-pages >&2
+            git ls-tree --name-only -r FETCH_HEAD -- _posts
+        fi
+    fi
 }
 
-mkdir -p docs/lang-index
-post_paths "$@" | sed -nE 's|^(docs/)?_posts/([0-9]{4}-[0-9]{2})-.*|\2|p' |
-  sort -u | while read -r month; do
-    printf '%s\n' '---' 'layout: null' "month: \"$month\"" '---' '{% include language-index.json %}' > "docs/lang-index/$month.json"
-  done
+dest=docs/lang-index
+mkdir -p "$dest"
+post_names | awk -F/ '
+    $NF ~ /^[0-9]{4}-(0[1-9]|1[0-2])-[0-9]{2}-.+[.](md|markdown|html)$/ {
+        print substr($NF, 1, 7)
+    }
+' | LC_ALL=C sort -u | while IFS= read -r period; do
+    cat > "$dest/$period.json" <<PAGE
+---
+layout: null
+permalink: /lang-index/$period.json
+---
+{% include language-index.json month="$period" %}
+PAGE
+done

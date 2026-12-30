@@ -30,6 +30,7 @@ import java.util.Set;
 final class ReaderFiles {
     private static final int MAX_LIBRARY=2_000_000, MAX_BACKUP=32*1024*1024;
     private static final String FORMAT="NewsRadar-1";
+    private static final List<String> SEARCH_SITES=Arrays.asList("weibo","zhihu","bilibili","douyin","cctv");
     private final Context context;
     private final ReaderStore store;
     private final File file,history;
@@ -91,6 +92,28 @@ final class ReaderFiles {
         require(text(row,"status",16).matches("direct|snapshot|cached|published|delayed|partial"));
     }
 
+    // Older libraries may include retired providers. Keep each keyword without granting new access.
+    private static JSONObject filterSearchSites(JSONObject data) throws Exception {
+        JSONArray follows=data.optJSONArray("follows");
+        if (follows==null) return data;
+        for (int i=0;i<follows.length();i++) {
+            JSONObject row=follows.getJSONObject(i);
+            if (!row.has("sites")) continue;
+            JSONArray sites=array(row,"sites",6), allowed=new JSONArray();
+            for (int j=0;j<sites.length();j++) {
+                Object site=sites.opt(j);
+                require(site instanceof String);
+                if (SEARCH_SITES.contains(site)) allowed.put(site);
+            }
+            if (allowed.length()!=sites.length()) {
+                row.remove("active");
+                if (allowed.length()==0) row.remove("sites");
+                else row.put("sites",allowed);
+            }
+        }
+        return data;
+    }
+
     static byte[] library(JSONObject data) throws Exception {
         fields(data,"version","seq","items","rules","follows");
         integer(data,"version",1,1);
@@ -106,9 +129,9 @@ final class ReaderFiles {
                 } else {
                     fields(row,"keyword","category","muted","active","sites");
                     if (row.has("sites")) {
-                        JSONArray selected=array(row,"sites",6);
+                        JSONArray selected=array(row,"sites",SEARCH_SITES.size());
                         for (int j=0;j<selected.length();j++)
-                            require(selected.getString(j).matches("weibo|zhihu|bilibili|douyin|xiaohongshu|cctv"));
+                            require(SEARCH_SITES.contains(selected.opt(j)));
                     }
                     if (row.has("active")) require(row.opt("active") instanceof Boolean);
                     if (row.has("category")) text(row,"category",32);
@@ -149,7 +172,7 @@ final class ReaderFiles {
         synchronized (ReaderFiles.class) {
             if (!file.exists()) return new JSONObject();
             require(file.length()<=MAX_LIBRARY);
-            return new JSONObject(new String(new AtomicFile(file).readFully(),StandardCharsets.UTF_8));
+            return filterSearchSites(new JSONObject(new String(new AtomicFile(file).readFully(),StandardCharsets.UTF_8)));
         }
     }
 
@@ -223,7 +246,7 @@ final class ReaderFiles {
         require(decoded instanceof JSONObject && tokener.nextClean()==0);
         JSONObject data=(JSONObject)decoded;
         require(FORMAT.equals(data.opt("format")));
-        library(data.getJSONObject("library"));
+        library(filterSearchSites(data.getJSONObject("library")));
         JSONObject values=data.getJSONObject("preferences");
         integer(values,"take",1,50);
         integer(values,"limit",1,20);

@@ -1,242 +1,189 @@
-"""Adapter layer that reuses NewsRadar's native Python modules."""
+"""Translate MCP workspace choices and serialized items to NewsRadar types."""
 
 from __future__ import annotations
 
 import json
 import os
 import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from dotenv import load_dotenv
+from pydantic import ValidationError
 
-from ..models import Config, ContentItem, SOURCE_REGISTRY
+from ..models import SOURCE_REGISTRY, Config, ContentItem
 from ..storage.manager import StorageManager, _expand_env_vars
 from .errors import NewsRadarMcpError
-
 
 VALID_SOURCES = frozenset(SOURCE_REGISTRY)
 ENV_KEY_RE = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 
 
-def resolve_newsradar_path(explicit: str | None = None) -> Path:
-    """Resolve the workspace containing configuration, profiles, and credentials."""
+def _is_newsradar_repo(path: Path) -> bool:
+    return all((path / marker).exists() for marker in ("src/main.py", "pyproject.toml"))
 
-    requested = explicit or os.getenv("NEWSRADAR_PATH")
-    if requested:
-        path = Path(requested).expanduser().resolve()
-        if path.is_dir():
-            return path
+
+def resolve_newsradar_path(explicit: str | None = None) -> Path:
+    """Explicit paths select data directories. Only auto-discovery needs repo markers."""
+    workspace = explicit or os.environ.get("NEWSRADAR_PATH")
+    if workspace:
+        resolved = Path(workspace).expanduser().resolve()
+        if resolved.is_dir():
+            return resolved
         raise NewsRadarMcpError(
-            code="HZ_INVALID_NEWSRADAR_PATH",
-            message="newsradar_path must be an existing workspace directory.",
-            details={"newsradar_path": str(path)},
+            "HZ_INVALID_NEWSRADAR_PATH",
+            "newsradar_path must be an existing workspace directory.",
+            {"newsradar_path": str(resolved)},
         )
 
-    repo_root = Path(__file__).resolve().parents[2]
     cwd = Path.cwd()
-    candidates = [repo_root, cwd, cwd / "NewsRadar", cwd.parent / "NewsRadar"]
-
-    seen: set[Path] = set()
-    for candidate in candidates:
-        path = candidate.resolve()
-        if path in seen:
-            continue
-        seen.add(path)
-        if _is_newsradar_repo(path):
-            return path
-
-    checked = ", ".join(str(p.resolve()) for p in candidates)
+    search = (Path(__file__).resolve().parents[2], cwd, cwd / "NewsRadar", cwd.parent / "NewsRadar")
+    for directory in dict.fromkeys(search):
+        if _is_newsradar_repo(directory):
+            return directory.resolve()
     raise NewsRadarMcpError(
-        code="HZ_NEWSRADAR_NOT_FOUND",
-        message="NewsRadar repository was not found. Pass newsradar_path or set NEWSRADAR_PATH.",
-        details={"checked": checked},
+        "HZ_NEWSRADAR_NOT_FOUND",
+        "NewsRadar repository was not found. Pass newsradar_path or set NEWSRADAR_PATH.",
+        {"checked": ", ".join(map(str, search))},
     )
 
 
 def resolve_config_path(newsradar_path: Path, config_path: str | None = None) -> Path:
-    """Resolve config path, defaulting to <newsradar>/data/config.json."""
+    relative = Path(config_path or "data/config.json").expanduser()
+    target = (newsradar_path / relative).resolve()
+    if config_path and not relative.is_absolute() and not target.exists():
+        target = relative.resolve()
+    if target.exists():
+        return target
+    raise NewsRadarMcpError(
+        "HZ_CONFIG_NOT_FOUND", "Config file does not exist.", {"config_path": str(target)}
+    )
 
-    if not config_path:
-        path = (newsradar_path / "data/config.json").resolve()
-    else:
-        raw = Path(config_path).expanduser()
-        if raw.is_absolute():
-            path = raw.resolve()
-        else:
-            candidate = (newsradar_path / raw).resolve()
-            path = candidate if candidate.exists() else (Path.cwd() / raw).resolve()
 
-    if not path.exists():
+def _resolve_secrets_path(newsradar_path: Path) -> Path | None:
+    designated = os.environ.get("NEWSRADAR_MCP_SECRETS_PATH")
+    if designated:
+        location = Path(designated).expanduser().resolve()
+        if location.is_file():
+            return location
         raise NewsRadarMcpError(
-            code="HZ_CONFIG_NOT_FOUND",
-            message="Config file does not exist.",
-            details={"config_path": str(path)},
+            "HZ_SECRETS_NOT_FOUND",
+            "NEWSRADAR_MCP_SECRETS_PATH points to a missing file.",
+            {"secrets_path": str(location)},
         )
 
-    return path
+    cwd = Path.cwd()
+    names = ("mcp.secrets.json", "mcp.secrets.local.json")
+    for folder, filenames in (
+        (cwd / ".cursor", names),
+        (cwd / "config", names),
+        (newsradar_path / "data", ("mcp.secrets.json", "mcp-secrets.json")),
+    ):
+        for filename in filenames:
+            candidate = folder / filename
+            if candidate.is_file():
+                return candidate.resolve()
+    return None
+
+
+def _load_mcp_secrets(newsradar_path: Path, override: bool = False) -> None:
+    location = _resolve_secrets_path(newsradar_path)
+    if location is None:
+        return
+
+    def invalid(message: str, **context: Any) -> NewsRadarMcpError:
+        context["secrets_path"] = str(location)
+        return NewsRadarMcpError("HZ_SECRETS_INVALID", message, context)
+
+    try:
+        document = json.loads(location.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise invalid("Failed to parse MCP secrets file.", error=str(exc)) from exc
+
+    if not isinstance(document, dict):
+        raise invalid("MCP secrets file must be a JSON object.")
+    variables = document.get("env", document)
+    if not isinstance(variables, dict):
+        raise invalid("The env field in MCP secrets must be a JSON object.")
+
+    # Validate before mutating the process environment.
+    pending = {}
+    for name, value in variables.items():
+        if ENV_KEY_RE.fullmatch(name) is None:
+            continue
+        if not isinstance(value, str):
+            raise invalid(f"MCP secret {name} must be a string.", key=name)
+        if "\0" in value:
+            raise invalid(f"MCP secret {name} contains a null character.", key=name)
+        if value.strip() and (override or not os.getenv(name)):
+            pending[name] = value
+    os.environ.update(pending)
 
 
 def load_environment(newsradar_path: Path) -> None:
-    """Load workspace credentials; application code comes from this installation."""
     load_dotenv(newsradar_path / ".env", override=False)
     _load_mcp_secrets(newsradar_path, override=False)
 
 
 def load_config(config_path: Path) -> Config:
-    """Load NewsRadar config using native pydantic model."""
-
     try:
-        payload = _expand_env_vars(
-            json.loads(config_path.read_text(encoding="utf-8"))
-        )
-        return Config.model_validate(payload)
-    except Exception as exc:
+        raw = json.loads(config_path.read_text(encoding="utf-8"))
+        return Config.model_validate(_expand_env_vars(raw))
+    except (OSError, ValueError, TypeError) as exc:
+        # Pydantic's default error text includes the post-expansion input.
+        reason = str(exc)
+        if isinstance(exc, ValidationError):
+            reason = "\n".join(
+                f"{'.'.join(map(str, issue['loc']))}: {issue['msg']}"
+                for issue in exc.errors(include_input=False, include_url=False)
+            )
         raise NewsRadarMcpError(
-            code="HZ_CONFIG_INVALID",
-            message="Failed to parse config file.",
-            details={"config_path": str(config_path), "error": str(exc)},
+            "HZ_CONFIG_INVALID",
+            "Failed to parse config file.",
+            {"config_path": str(config_path), "error": reason},
         ) from exc
 
 
 def make_storage(config_path: Path) -> StorageManager:
-    """Build NewsRadar storage manager bound to config's data directory."""
+    return StorageManager(data_dir=str(config_path.resolve().parent), config_path=str(config_path))
 
-    data_dir = str(config_path.parent.resolve())
-    return StorageManager(data_dir=data_dir, config_path=str(config_path))
+
+def get_enabled_sources(config: Config) -> list[str]:
+    counts = config.sources.enabled_target_counts()
+    return [source for source in SOURCE_REGISTRY if counts.get(source, 0) > 0]
 
 
 def apply_source_filter(
     config: Config, sources: list[str] | None
 ) -> tuple[Config, list[str], list[str]]:
-    """Return filtered config and source selection diagnostics."""
-
+    """Narrow existing configuration without activating disabled targets."""
     if not sources:
-        enabled = get_enabled_sources(config)
-        return config, enabled, []
+        return config, get_enabled_sources(config), []
 
-    wanted = {s.strip().lower() for s in sources if s.strip()}
-    unknown = sorted(wanted - VALID_SOURCES)
-    chosen = sorted(wanted & VALID_SOURCES)
-
-    clone = config.model_copy(deep=True)
-
-    for source_name, definition in SOURCE_REGISTRY.items():
-        if source_name in wanted:
+    requested = {name.strip().lower() for name in sources if name.strip()}
+    chosen = requested.intersection(VALID_SOURCES)
+    result = config.model_copy(deep=True)
+    for name, spec in SOURCE_REGISTRY.items():
+        if name in chosen:
             continue
-        source_config = getattr(clone.sources, definition.config_field)
-        if definition.config_is_list:
-            setattr(clone.sources, definition.config_field, [])
-        elif source_config is not None:
-            source_config.enabled = False
-            for item_field in definition.item_fields:
-                setattr(source_config, item_field, [])
-
-    return clone, chosen, unknown
-
-
-def get_enabled_sources(config: Config) -> list[str]:
-    """List the source types the collector will attempt."""
-    return list(config.sources.enabled_target_counts())
+        settings = getattr(result.sources, spec.config_field)
+        if spec.config_is_list:
+            settings.clear()
+        elif settings is not None:
+            settings.enabled = False
+            for field in spec.item_fields:
+                getattr(settings, field).clear()
+    return result, sorted(chosen), sorted(requested - chosen)
 
 
 def items_to_dicts(items: list[ContentItem]) -> list[dict[str, Any]]:
-    """Serialize NewsRadar ContentItem models."""
-
     return [item.model_dump(mode="json") for item in items]
 
 
 def dicts_to_items(payload: list[dict[str, Any]]) -> list[ContentItem]:
-    """Deserialize ContentItem list."""
-
-    return [ContentItem.model_validate(item) for item in payload]
+    return list(map(ContentItem.model_validate, payload))
 
 
 def get_source_counts(items: list[ContentItem]) -> dict[str, int]:
-    """Count items by source type."""
-
-    counts: dict[str, int] = {}
-    for item in items:
-        key = item.source_type.value
-        counts[key] = counts.get(key, 0) + 1
-    return counts
-
-
-def _is_newsradar_repo(path: Path) -> bool:
-    return (path / "src" / "main.py").exists() and (path / "pyproject.toml").exists()
-
-
-def _load_mcp_secrets(newsradar_path: Path, override: bool = False) -> None:
-    """Load MCP secrets from JSON and inject string environment variables."""
-
-    secrets_path = _resolve_secrets_path(newsradar_path)
-    if not secrets_path:
-        return
-
-    try:
-        payload = json.loads(secrets_path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        raise NewsRadarMcpError(
-            code="HZ_SECRETS_INVALID",
-            message="Failed to parse MCP secrets file.",
-            details={"secrets_path": str(secrets_path), "error": str(exc)},
-        ) from exc
-
-    if not isinstance(payload, dict):
-        raise NewsRadarMcpError(
-            code="HZ_SECRETS_INVALID",
-            message="MCP secrets file must be a JSON object.",
-            details={"secrets_path": str(secrets_path)},
-        )
-
-    env_payload = payload.get("env", payload)
-    if not isinstance(env_payload, dict):
-        raise NewsRadarMcpError(
-            code="HZ_SECRETS_INVALID",
-            message="The env field in MCP secrets must be a JSON object.",
-            details={"secrets_path": str(secrets_path)},
-        )
-
-    for key, value in env_payload.items():
-        if not ENV_KEY_RE.fullmatch(str(key)):
-            continue
-        if not isinstance(value, str):
-            raise NewsRadarMcpError(
-                code="HZ_SECRETS_INVALID",
-                message=f"MCP secret {key} must be a string.",
-                details={"secrets_path": str(secrets_path), "key": key},
-            )
-        if value.strip() == "":
-            continue
-        if override or not os.getenv(key):
-            os.environ[key] = value
-
-
-def _resolve_secrets_path(newsradar_path: Path) -> Path | None:
-    """Resolve secrets config path via env and common locations."""
-
-    explicit = os.getenv("NEWSRADAR_MCP_SECRETS_PATH")
-    if explicit:
-        explicit_path = Path(explicit).expanduser().resolve()
-        if explicit_path.exists():
-            return explicit_path
-        raise NewsRadarMcpError(
-            code="HZ_SECRETS_NOT_FOUND",
-            message="NEWSRADAR_MCP_SECRETS_PATH points to a missing file.",
-            details={"secrets_path": str(explicit_path)},
-        )
-
-    cwd = Path.cwd()
-    candidates = [
-        cwd / ".cursor" / "mcp.secrets.json",
-        cwd / ".cursor" / "mcp.secrets.local.json",
-        cwd / "config" / "mcp.secrets.json",
-        cwd / "config" / "mcp.secrets.local.json",
-        newsradar_path / "data" / "mcp.secrets.json",
-        newsradar_path / "data" / "mcp-secrets.json",
-    ]
-    for candidate in candidates:
-        resolved = candidate.resolve()
-        if resolved.exists():
-            return resolved
-    return None
+    return dict(Counter(item.source_type.value for item in items))

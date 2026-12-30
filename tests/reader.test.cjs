@@ -10,7 +10,7 @@ function board(title, stamp=time) {
   return {platform:'weibo', time:stamp, size:50, snapshot:false,
     entries:[{rank:1, title, url:'https://s.weibo.com/weibo?q=news'}]};
 }
-function reader(sources=['weibo'],prefs={}) {
+function reader(sources=['weibo'],prefs={},web=false) {
   let now=Date.parse(time), payload, live, feed;
   const storage=new Map(), calls=[];
   const window={Reader:{
@@ -18,7 +18,7 @@ function reader(sources=['weibo'],prefs={}) {
       const data=JSON.parse(json);
       calls.push({action,data});
       let value;
-      if(action==='state')value={prefs:{sources,...prefs},history:[],stored:{key:true}};
+      if(action==='state')value={prefs:sources?{sources,...prefs}:prefs,history:[],stored:{key:true}};
       else if(action==='charts')value=live;
       else if(action==='feed'&&feed)value=feed;
       else if(action==='feed')return window.readerReply(id,{error:'offline'});
@@ -27,6 +27,7 @@ function reader(sources=['weibo'],prefs={}) {
       window.readerReply(id,{value});
     }
   }};
+  if(web)window.Reader=undefined;
   const context=vm.createContext({
     window, URL, AbortController, setTimeout, clearTimeout,
     Date:class extends Date {static now(){return now;}},
@@ -44,11 +45,60 @@ function reader(sources=['weibo'],prefs={}) {
     vm.runInContext(fs.readFileSync(path,'utf8'),context,{filename:path});
   }
   return {calls,charts:window.chartApi,mobile:window.mobileApi,
+    cached:(...boards)=>storage.set('newsradar.public.v1',JSON.stringify({updated:time,boards})),
     feed:title=>{feed=title;},
     direct:(...boards)=>{live={updated:time,boards};},
     advance:minutes=>{now+=minutes*60000;},
     serve:(...boards)=>{payload=boards.length?{updated:time,boards}:null;}};
 }
+
+const domestic=['weibo','zhihu','bilibili','douyin','baidu','toutiao'];
+const chart=(platform,url)=>({...board(''),platform,entries:[{title:platform,rank:3,url}]});
+const baidu=chart('baidu','https://www.baidu.com/s?wd=city%20bus');
+const toutiao=chart('toutiao','https://www.toutiao.com/trending/1234567890123456789/');
+
+test('Web and Android defaults use six domestic boards',async()=>{
+  const web=reader(null,{},true);
+  assert.deepEqual([...(await web.charts('state')).prefs.sources],domestic);
+  web.serve(toutiao,baidu,chart('retired','https://example.org/item'));
+  const data=await web.charts('refresh');
+  assert.deepEqual(Array.from(data.items,i=>i.platform),['baidu','toutiao']);
+  assert.ok(data.items.every(i=>i.relative.place===3&&i.relative.total===50));
+  const mobile=reader(null);
+  assert.deepEqual([...(await mobile.mobile('state')).prefs.sources],
+    [...domestic,'twitter','reddit','github','hackernews']);
+  const custom=reader(['toutiao','baidu']);
+  custom.direct(baidu,chart('toutiao','https://www.toutiao.com/article/7654321'));
+  await custom.mobile('state');
+  await custom.mobile('generate',{deliver:false});
+  assert.deepEqual(custom.calls.find(c=>c.action==='charts').data.sources,['toutiao','baidu']);
+  assert.deepEqual(custom.calls.at(-1).data.items.map(i=>i.source),['今日头条','百度']);
+});
+
+test('New charts reject off-site links and unexpected paths before caching',async()=>{
+  const r=reader();
+  r.serve(chart('baidu','https://www.baidu.com.example.org/s?wd=city'),
+    chart('toutiao','https://www.toutiao.com/article/no-id'));
+  await assert.rejects(r.charts('refresh'),/暂无可用榜单/);
+  r.serve(chart('baidu','https://www.baidu.com/link?wd=city'),
+    chart('toutiao','http://www.toutiao.com/trending/42/'));
+  await assert.rejects(r.charts('refresh'),/暂无可用榜单/);
+});
+
+test('Preview supports the new charts and filters unsupported sources',async()=>{
+  const window={};
+  vm.runInNewContext(fs.readFileSync('desktop/ui/demo.js','utf8'),{window});
+  const preview=window.previewApi;
+  const sources=(await preview('state')).prefs.sources;
+  assert.deepEqual([...sources.slice(0,6)],domestic);
+  assert.equal(sources[6],'twitter');
+  await preview('save',{prefs:{sources:['baidu','toutiao']}});
+  const digest=await preview('read',{id:'0'});
+  assert.match(digest.markdown,/百度/);
+  assert.match(digest.markdown,/今日头条/);
+  await preview('save',{prefs:{sources:['retired']}});
+  assert.equal((await preview('refresh')).items.length,0);
+});
 
 test('RSS refresh retains the last successful fetch time during an outage and respects expiry',async()=>{
   const r=reader(['rss']);
@@ -204,9 +254,10 @@ test('Automatic translation only selects new foreign titles on enabled public bo
   }
   const reader=window.newsTranslations();
   const {publicChart}=window.newsBoardChanges();
-  const items=['weibo','twitter','reddit','github','hackernews','rss'].map(platform=>({platform,title:platform}));
+  const items=[...domestic,'twitter','reddit','github','hackernews','rss'].map(platform=>({platform,title:platform}));
   const prefs={sources:items.map(i=>i.platform),publicFeeds:['reddit','github','hackernews']};
   const health=Object.fromEntries(prefs.sources.map(id=>[id,{status:'direct'}]));
+  assert.ok(domestic.every(id=>publicChart(id,prefs)));
   health.reddit.status='snapshot';
   health.github.status='cached';
   items.push({platform:'reddit',title:'纯中文标题'});
@@ -237,22 +288,18 @@ test('Analysis scope keeps the chosen headline, optional public excerpt and tran
   await assert.rejects(r.mobile('generate',{selection:[{...chosen,title:'已过期'}]}),/已变化/);
 });
 
-test('Xiaohongshu compares daily fallback, published ranking and the last newer board',async()=>{
-  const r=reader(['xiaohongshu']);
-  const xhs=(title,at,snapshot=false)=>({...board(title,at),platform:'xiaohongshu',snapshot,
-    entries:[{rank:1,title,url:'https://www.xiaohongshu.com/search_result?keyword=travel'}]});
-  await r.mobile('state');
-  r.direct(xhs('旧日榜','2026-12-29T06:00:00+08:00',true));
-  r.serve(xhs('网页热搜','2026-12-29T17:50:00+08:00'));
-  const fresh=await r.mobile('refresh');
-  assert.equal(fresh.items[0].title,'网页热搜');
-  assert.equal(fresh.health.xiaohongshu.status,'published');
-  r.direct(xhs('更新热搜',time));
-  assert.equal((await r.mobile('refresh')).items[0].title,'更新热搜');
-  r.direct(xhs('旧日榜','2026-12-29T06:00:00+08:00',true));
-  const cached=await r.mobile('refresh');
-  assert.equal(cached.health.xiaohongshu.status,'cached');
-  assert.equal(cached.items[0].title,'更新热搜');
-  r.advance(24*60);
-  await assert.rejects(r.mobile('refresh'),/未获取到榜单/);
+test('Mobile migrates the original preset and retains only selected supported sources',async()=>{
+  const overseas=['twitter','reddit','github','hackernews'];
+  const original=reader([...domestic.slice(0,4),'retired',...overseas]);
+  assert.deepEqual([...(await original.mobile('state')).prefs.sources],[...domestic,...overseas]);
+  const custom=reader(['rss','retired','weibo']);
+  custom.cached(board('保留'),chart('retired','https://example.org/item'));
+  const loaded=await custom.mobile('state');
+  assert.deepEqual([...loaded.prefs.sources],['rss','weibo']);
+  assert.deepEqual(Array.from(loaded.items,i=>i.title),['保留']);
+  assert.equal(Object.hasOwn((await custom.charts('cached')).health,'retired'),false);
+  const empty=reader(['retired']);
+  assert.deepEqual([...(await empty.mobile('state')).prefs.sources],[]);
+  await assert.rejects(empty.mobile('refresh'),/信息源/);
+  assert.equal(empty.calls.length,1);
 });

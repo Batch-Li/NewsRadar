@@ -1,379 +1,246 @@
-"""Exercise the actual OpenAI SDK's Responses request and SSE parsing offline."""
+"""Check the provider through actual SDK parsing with a purely in-memory HTTP stream."""
 
 import asyncio
-from datetime import datetime, timezone
 import json
-from pathlib import Path
-from types import SimpleNamespace
-from unittest.mock import Mock
+from collections import deque
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
+from pydantic import ValidationError
 
-from src.ai.chatgpt import ChatGPTClient
-from src.ai.client import ChainedAIClient, _create_chained_client
+from src.ai import chatgpt, tokens
+from src.ai.analyzer import ContentAnalyzer
+from src.ai.chatgpt_auth import ChatGPTAuth
+from src.ai.client import ChainedAIClient, create_ai_client
+from src.ai.enricher import ContentEnricher
 from src.ai.errors import AIProviderUnavailableError
-from src.models import AIConfig
+from src.ai.summarizer import DailySummarizer
+from src.models import AIConfig, ContentItem
+from src.processing.profiles import LoadedProfile, ProfileDefinition, ProfileRegistry
 
 
-def response(status="completed", text='{"ok": true}', error=None):
+PARTIAL = {"type": "response.output_text.delta", "delta": '{"score": 9}'}
+EXHAUSTED = {"code": "subscription_sharing_usage_limit_exceeded", "message": "private server details"}
+
+
+def completed(text):
+    message = {
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "output_text", "text": text, "annotations": []}],
+    }
     return {
-        "id": "resp_test", "object": "response", "created_at": 1, "model": "plan-model",
-        "status": status, "error": error,
-        "output": [{
-            "id": "msg_test", "type": "message", "role": "assistant", "status": "completed",
-            "content": [{"type": "output_text", "text": text, "annotations": []}],
-        }] if status == "completed" else [],
-        "usage": {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8,
-                  "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}},
+        "type": "response.completed",
+        "response": {
+            "status": "completed",
+            "output": [message],
+            "usage": {"input_tokens": 25, "output_tokens": 7, "total_tokens": 32},
+        },
     }
 
 
-def sse(*events):
-    return "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+class ServerEvents(httpx.AsyncByteStream):
+    def __init__(self, *events):
+        self.events = events
+        self.closed = False
+
+    async def __aiter__(self):
+        for event in self.events:
+            if isinstance(event, Exception):
+                raise event
+            yield f"data: {json.dumps(event)}\n\n".encode()
+
+    async def aclose(self):
+        self.closed = True
 
 
-DELTA = {"type": "response.output_text.delta", "delta": '{"ok": true}', "sequence_number": 1,
-         "item_id": "msg_test", "output_index": 0, "content_index": 0, "logprobs": []}
+@pytest.fixture
+def config():
+    return AIConfig(provider="openai-chatgpt", model="coastal", chatgpt_account="account-a")
 
 
-def make_client():
-    auth = SimpleNamespace(
-        status=lambda account: {"connected": True, "plan_usage": True, "client_id": "oaiapp_test"},
-        access_token=Mock(return_value="access-secret"),
-    )
-    return ChatGPTClient(AIConfig(provider="openai-chatgpt", model="plan-model"), auth=auth)
+@pytest.fixture
+def transport(monkeypatch, tmp_path):
+    monkeypatch.setenv("NEWSRADAR_CHATGPT_AUTH_DIR", str(tmp_path / "offline"))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    requests = []
+    replies = deque()
 
-
-async def attach_transport(client, handler):
-    original = client.client
-    client.client = original.with_options(http_client=httpx.AsyncClient(transport=httpx.MockTransport(handler)))
-    await original.close()
-
-
-def test_responses_wire_protocol_and_terminal_text(monkeypatch, caplog):
-    caplog.set_level("DEBUG")
-    requests, usages = [], []
-    monkeypatch.setattr("src.ai.chatgpt.record_usage", lambda provider, **usage: usages.append((provider, usage)))
-
-    def handle(request):
+    async def send(client, request, **kwargs):
         requests.append(request)
-        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=sse(
-            {**DELTA, "delta": '{"partial": true}'},
-            {"type": "response.completed", "sequence_number": 2, "response": response()},
-        ))
+        if not replies:
+            pytest.fail("unexpected inference attempt")
+        payload = replies.popleft()
+        if isinstance(payload, int):
+            error = {"code": "fixture_error", "message": "private server details"}
+            return httpx.Response(payload, request=request, json={"error": error})
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, request=request, stream=payload,
+        )
 
-    async def run():
-        client = make_client()
-        await attach_transport(client, handle)
-        try:
-            assert json.loads(await client.complete("Return JSON.", "Check.", temperature=0, max_tokens=5)) == {"ok": True}
-        finally:
-            await client.client.close()
+    monkeypatch.setattr(httpx.AsyncClient, "send", send)
+    tokens.reset_usage()
+    yield requests, replies
+    tokens.reset_usage()
 
-    asyncio.run(run())
-    assert len(requests) == 1
-    request = requests[0]
-    assert str(request.url) == "https://api.openai.com/v1/responses"
-    assert request.headers["authorization"] == "Bearer access-secret"
+
+@pytest.fixture
+def auth():
+    connection = Mock(spec=ChatGPTAuth)
+    connection.status.return_value = {"client_id": "account-a", "connected": True, "plan_usage": True}
+    connection.access_token.return_value = "unit-session"
+    return connection
+
+
+@pytest.fixture
+def client(config, auth, transport):
+    return chatgpt.ChatGPTClient(config, auth=auth)
+
+
+def test_wire_format_terminal_text_and_metering(client, auth, transport):
+    requests, replies = transport
+    stream = ServerEvents(PARTIAL, completed("final answer"))
+    replies.append(stream)
+    result = asyncio.run(client.complete("read closely", "story", temperature=0.1, max_tokens=80))
+    assert result == "final answer"
+    assert stream.closed
+    auth.access_token.assert_called_once_with("account-a")
+    request, = requests
+    assert request.method == "POST" and str(request.url) == "https://api.openai.com/v1/responses"
+    assert request.headers["authorization"] == "Bearer unit-session"
     assert json.loads(request.content) == {
-        "model": "plan-model", "instructions": "Return JSON.",
-        "input": [{"role": "user", "content": "Check."}], "store": False, "stream": True,
+        "stream": True, "store": False, "model": "coastal", "instructions": "read closely",
+        "input": [{"role": "user", "content": "story"}],
     }
-    assert usages == [("openai-chatgpt", {"input_tokens": 5, "output_tokens": 3})]
-    assert "access-secret" not in caplog.text
+    usage = tokens.get_usage_snapshot()
+    assert (usage.total_input_tokens, usage.total_output_tokens) == (25, 7)
 
 
-@pytest.mark.parametrize("terminal", [None, "response.incomplete", "response.failed", "error"])
-def test_partial_json_is_never_a_success_without_completed(terminal):
-    events = [DELTA]
-    if terminal in {"response.failed", "response.incomplete"}:
-        events.append({"type": terminal, "sequence_number": 2, "response": response(
-            status=terminal.split(".")[1], error={"code": "server_error", "message": "secret-response"},
-        )})
-    elif terminal == "error":
-        events.append({"type": "error", "sequence_number": 2, "code": "server_error", "message": "secret-response", "param": None})
-
-    async def run():
-        client = make_client()
-        await attach_transport(client, lambda _: httpx.Response(
-            200, headers={"Content-Type": "text/event-stream"}, text=sse(*events),
-        ))
-        try:
-            with pytest.raises(RuntimeError) as error:
-                await client.complete("s", "u")
-            assert "secret-response" not in str(error.value)
-        finally:
-            await client.client.close()
-
-    asyncio.run(run())
+@pytest.mark.parametrize("tail", [
+    [],
+    [{"type": "response.failed", "response": {"error": {"code": "server_error"}}}],
+    [{"type": "response.incomplete", "response": {"status": "incomplete"}}],
+    [{"type": "response.completed", "response": {"status": "completed", "output": []}}],
+    [completed("")],
+    [httpx.ReadError("socket interrupted")],
+])
+def test_valid_json_from_a_delta_cannot_mask_a_bad_ending(client, transport, tail):
+    requests, replies = transport
+    stream = ServerEvents(PARTIAL, *tail)
+    replies.append(stream)
+    with pytest.raises(RuntimeError):
+        asyncio.run(client.complete("score", "story"))
+    assert len(requests) == 1 and stream.closed
 
 
-@pytest.mark.parametrize("error_kind", ["response.failed", "error", "sdk_error"])
-def test_streamed_usage_limit_blocks_future_requests(error_kind):
-    requests = []
-    error = {"code": "subscription_sharing_usage_limit_exceeded", "message": "secret-response"}
-    if error_kind == "response.failed":
-        event = {"type": "response.failed", "sequence_number": 2, "response": response(status="failed", error=error)}
-    elif error_kind == "error":
-        event = {"type": "error", "sequence_number": 2, **error, "param": None}
-    else:
-        event = {"type": "error", "error": error}
-
-    def handle(request):
-        requests.append(request)
-        return httpx.Response(200, headers={"Content-Type": "text/event-stream", "x-request-id": "req_stream"}, text=sse(DELTA, event))
-
-    async def run():
-        client = make_client()
-        await attach_transport(client, handle)
-        try:
-            for _ in range(2):
-                with pytest.raises(AIProviderUnavailableError, match="Manage usage") as error:
-                    await client.complete("s", "u")
-                assert "secret-response" not in str(error.value)
-                assert "req_stream" in str(error.value)
-            assert client.auth.access_token.call_count == 1
-        finally:
-            await client.client.close()
-
-    asyncio.run(run())
+@pytest.mark.parametrize("failure", [
+    400, 401, 403,
+    ServerEvents(PARTIAL, {"type": "error", **EXHAUSTED}),
+    ServerEvents(PARTIAL, {"type": "response.failed", "response": {"error": EXHAUSTED}}),
+])
+def test_account_or_quota_failure_is_terminal_and_sanitized(client, transport, failure):
+    requests, replies = transport
+    replies.append(failure)
+    for _ in range(2):
+        with pytest.raises(AIProviderUnavailableError) as stopped:
+            asyncio.run(client.complete("read", "story"))
+        assert "private server details" not in str(stopped.value)
+        assert "unit-session" not in str(stopped.value)
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("status,body", [
-    (401, {"detail": "sensitive identity failure access-secret"}),
-    (403, {"error": {"code": "subscription_sharing_user_not_eligible", "message": "access-secret"}}),
-    (400, {"error": {"code": "subscription_sharing_unsupported_capability", "message": "access-secret"}}),
-])
-def test_admission_failures_stop_without_leaking_body(status, body):
-    async def run():
-        client = make_client()
-        await attach_transport(client, lambda _: httpx.Response(status, json=body, headers={"x-request-id": "req_test"}))
-        try:
-            with pytest.raises(AIProviderUnavailableError) as error:
-                await client.complete("s", "u")
-            assert f"HTTP {status}" in str(error.value)
-            assert "req_test" in str(error.value)
-            assert "access-secret" not in str(error.value)
-        finally:
-            await client.client.close()
-    asyncio.run(run())
-
-
-def test_transient_service_failure_can_be_retried():
-    requests = []
-
-    def handle(request):
-        requests.append(request)
-        if len(requests) == 1:
-            return httpx.Response(503, json={"error": {"code": "subscription_sharing_usage_unavailable"}})
-        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=sse(
-            {"type": "response.completed", "sequence_number": 1, "response": response()},
-        ))
-
-    async def run():
-        client = make_client()
-        await attach_transport(client, handle)
-        try:
-            with pytest.raises(RuntimeError, match="usage_unavailable") as error:
-                await client.complete("s", "u")
-            assert not isinstance(error.value, AIProviderUnavailableError)
-            assert json.loads(await client.complete("s", "u")) == {"ok": True}
-        finally:
-            await client.client.close()
-    asyncio.run(run())
+def test_transient_service_error_does_not_disable_next_attempt(client, transport):
+    requests, replies = transport
+    replies.extend([503, ServerEvents(completed("recovered"))])
+    with pytest.raises(RuntimeError) as failure:
+        asyncio.run(client.complete("read", "story"))
+    assert not isinstance(failure.value, AIProviderUnavailableError)
+    assert asyncio.run(client.complete("read", "story")) == "recovered"
     assert len(requests) == 2
 
 
-def test_chatgpt_chain_preserves_selected_model_account_and_no_api_key():
-    config = AIConfig(provider="openai-chatgpt", model="account-model", chatgpt_account="oaiapp_test", provider_chain="openai-chatgpt,openai")
-    chatgpt, openai = _create_chained_client(config).configs
-    assert chatgpt.model == "account-model"
-    assert chatgpt.chatgpt_account == "oaiapp_test"
-    assert chatgpt.api_key_env == ""
-    assert openai.chatgpt_account is None
+def test_chain_transfers_selected_catalog_entry_and_account(config, transport, monkeypatch):
+    factory = Mock(return_value=Mock(complete=AsyncMock(return_value="ok")))
+    monkeypatch.setattr(chatgpt, "ChatGPTClient", factory)
+    config.provider_chain = "openai-chatgpt,ollama"
+    chain = create_ai_client(config)
+    assert asyncio.run(chain.complete("read", "story")) == "ok"
+    selected = factory.call_args.args[0]
+    assert (selected.model, selected.chatgpt_account, selected.api_key_env) == ("coastal", "account-a", "")
+    assert not selected.provider_chain
 
 
-def test_plan_limits_do_not_fall_back_to_a_different_billing_path():
-    assert not ChainedAIClient._should_fallback(AIProviderUnavailableError("429 usage limit exceeded"))
-    assert ChainedAIClient._should_fallback(RuntimeError("503 temporary failure"))
+def test_plan_failure_never_redirects_a_request_to_a_key_billed_model(config, client, transport):
+    _, replies = transport
+    replies.append(ServerEvents({"type": "error", **EXHAUSTED}))
+    alternative = AIConfig(provider="openai", api_key_env="TEST_ONLY", model="fallback")
+    fallback = Mock(complete=AsyncMock(return_value="unexpected"))
+    chain = ChainedAIClient([config, alternative], clients=[client, fallback])
+    with pytest.raises(AIProviderUnavailableError):
+        asyncio.run(chain.complete("read", "story"))
+    fallback.complete.assert_not_awaited()
 
 
-@pytest.mark.parametrize("overrides", [
-    {"base_url": "https://proxy.example/v1"}, {"extra_body": {"stream": False}},
-    {"model": ""}, {"api_key_env": "OPENAI_API_KEY"},
+@pytest.mark.parametrize("settings", [
+    {"api_key_env": "UNUSED_KEY"},
+    {"base_url": "https://mirror.example/v1"},
+    {"extra_body": {"store": True}},
+    {"provider": "openai", "api_key_env": "TEST_ONLY", "provider_chain": "openai-chatgpt,ollama"},
 ])
-def test_chatgpt_config_rejects_incompatible_request_settings(overrides):
-    with pytest.raises(ValueError):
-        AIConfig(**{"provider": "openai-chatgpt", "model": "account-model", **overrides})
+def test_incompatible_settings_fail_before_building_client(settings):
+    with pytest.raises(ValidationError):
+        AIConfig.model_validate({"provider": "openai-chatgpt", "model": "coastal", **settings})
 
 
-def test_chatgpt_drives_classification_scoring_enrichment_and_digest(tmp_path, monkeypatch):
-    from src.ai.summarizer import DailySummarizer
-    from src.models import Config, ContentItem, SourceType
-    from src.orchestrator import NewsRadarOrchestrator
-    from src.processing import ProfileRegistry
-    from src.storage.manager import StorageManager
+@pytest.fixture
+def profiles():
+    definition = ProfileDefinition(
+        id="coast", name="Coast", match="match.md", analysis="score.md",
+        enrichment={"prompt": "news.md", "blocks": [{"id": "brief", "primary": True}]},
+    )
+    profile = LoadedProfile(
+        definition=definition, match_prompt="Ocean reports",
+        analysis_prompt="Assess coastal relevance.", enrichment_prompt="Explain the event.",
+    )
+    return ProfileRegistry({"coast": profile}, default_profile="coast")
 
-    profiles = ProfileRegistry.load(Path(__file__).resolve().parents[1] / "profiles", "tech-news")
-    replies = iter([
-        {"profile": "tech-blog", "confidence": 0.95, "reason": "Engineering article"},
-        {"score": 8, "reason": "Useful engineering details", "summary": "An architecture article.", "tags": ["systems"]},
-        {"title": "A useful architecture", "blocks": [
-            {"id": name, "type": "section", "title": name.title(), "content": f"Details about {name}.", "source_refs": []}
-            for name in ("background", "solution", "takeaway")
+
+def report(index):
+    return ContentItem(
+        id=f"item-{index}", source_type="rss", title="New tide gauge",
+        url=f"https://coast.example/{index}", published_at="2026-04-12T00:00:00Z",
+    )
+
+
+def test_plan_exhaustion_stops_batch_before_more_inference(client, profiles, transport):
+    requests, replies = transport
+    replies.append(ServerEvents({"type": "error", **EXHAUSTED}))
+    analyzer = ContentAnalyzer(client, profiles, concurrency=1)
+    with pytest.raises(AIProviderUnavailableError):
+        asyncio.run(analyzer.analyze_batch([report(1), report(2), report(3)]))
+    assert len(requests) == 1
+
+
+def test_completed_responses_reach_classification_scoring_and_publication(client, profiles, transport):
+    requests, replies = transport
+    decisions = [
+        {"profile": "coast", "confidence": 0.93, "reason": "Tide measurements"},
+        {"score": 8.0, "reason": "Reliable data", "summary": "A new instrument", "tags": ["weather"]},
+        {"title": "New gauge", "blocks": [
+            {"type": "section", "id": "brief", "title": "Installation", "content": "Measurements have begun."},
         ]},
-    ])
-    requests = []
+    ]
+    replies.extend(ServerEvents(completed(json.dumps(answer))) for answer in decisions)
 
-    def handle(request):
-        body = json.loads(request.content)
-        requests.append(body)
-        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=sse({
-            "type": "response.completed", "sequence_number": 1,
-            "response": response(text=json.dumps(next(replies))),
-        }))
+    async def pipeline():
+        items = await ContentAnalyzer(client, profiles).analyze_batch([report(1)])
+        result = await ContentEnricher(client, profiles, ["en"]).enrich_batch(items)
+        assert result.succeeded_ids == ["item-1"]
+        assert items[0].processing.classification.profile == "coast"
+        assert items[0].processing.analysis.score == 8.0
+        return await DailySummarizer().generate_summary(items, "2026-04-12", 1)
 
-    async def run():
-        client = make_client()
-        client.config.languages = ["en"]
-        factory = Mock(return_value=client)
-        monkeypatch.setattr("src.orchestrator.create_ai_client", factory)
-        await attach_transport(client, handle)
-        try:
-            orchestrator = NewsRadarOrchestrator(
-                Config(ai=client.config, sources={}), StorageManager(data_dir=tmp_path), profiles=profiles,
-            )
-            item = ContentItem(
-                id="rss:article", source_type=SourceType.RSS, title="Architecture article",
-                url="https://example.com/article", content="Design details.",
-                published_at=datetime.now(timezone.utc), profile="auto",
-            )
-            await orchestrator.analyze_items([item])
-            assert item.processing.classification.profile == "tech-blog"
-            assert item.processing.analysis.score == 8
-            result = await orchestrator.enrich_items([item])
-            assert result.succeeded_ids == [item.id]
-            assert factory.call_count == 1
-            digest = await DailySummarizer(profile_names=profiles.names).generate_summary(
-                [item], "2026-10-22", 1, language="en",
-            )
-            assert "A useful architecture" in digest
-            assert "https://example.com/article" in digest
-        finally:
-            await client.client.close()
-
-    asyncio.run(run())
+    summary = asyncio.run(pipeline())
+    assert "Measurements have begun" in summary
     assert len(requests) == 3
-    assert all("temperature" not in request and request["store"] is False for request in requests)
-
-
-@pytest.mark.parametrize("stage", ["analysis", "enrichment"])
-@pytest.mark.parametrize("concurrency", [1, 2])
-def test_plan_exhaustion_stops_batch_without_per_item_retries(stage, concurrency, monkeypatch):
-    from src.ai.analyzer import ContentAnalyzer
-    from src.ai.enricher import ContentEnricher
-    from src.models import ClassificationResult, ContentAnalysis, ContentItem, ProcessingResult, SourceType
-    from src.processing import ProfileRegistry
-
-    profiles = ProfileRegistry.load(Path(__file__).resolve().parents[1] / "profiles", "tech-news")
-    requests = []
-    sleeps = []
-    cancelled = []
-
-    async def retry_sleep(delay):
-        sleeps.append(delay)
-
-    monkeypatch.setattr(ContentAnalyzer._analyze_item.retry, "sleep", retry_sleep)
-    monkeypatch.setattr(ContentEnricher._complete.retry, "sleep", retry_sleep)
-
-    async def run():
-        second_started = asyncio.Event()
-
-        async def handle(request):
-            requests.append(request)
-            if concurrency > 1:
-                if len(requests) == 1:
-                    await second_started.wait()
-                else:
-                    second_started.set()
-                    try:
-                        await asyncio.Future()
-                    except asyncio.CancelledError:
-                        cancelled.append(request)
-                        raise
-            return httpx.Response(429, json={"error": {"code": "subscription_sharing_usage_limit_exceeded"}})
-
-        client = make_client()
-        await attach_transport(client, handle)
-        items = [ContentItem(
-            id=f"rss:article:{i}", source_type=SourceType.RSS, title="Architecture article",
-            url=f"https://example.com/article/{i}", published_at=datetime.now(timezone.utc), profile="auto",
-        ) for i in range(20)]
-        try:
-            if stage == "analysis":
-                with pytest.raises(AIProviderUnavailableError):
-                    await asyncio.wait_for(ContentAnalyzer(client, profiles, concurrency=concurrency).analyze_batch(items), 5)
-            else:
-                for item in items:
-                    item.processing = ProcessingResult(
-                        classification=ClassificationResult(profile="tech-blog", method="source_override"),
-                        analysis=ContentAnalysis(score=8, reason="Useful", summary="Architecture."),
-                    )
-                with pytest.raises(AIProviderUnavailableError):
-                    await asyncio.wait_for(ContentEnricher(client, profiles, ["en"], concurrency=concurrency).enrich_batch(items), 5)
-            assert len(requests) == concurrency
-            assert len(cancelled) == concurrency - 1
-            assert sleeps == []
-        finally:
-            await client.client.close()
-
-    asyncio.run(run())
-
-
-@pytest.mark.parametrize("terminal", [response(text=""), response(status="failed")])
-def test_empty_or_invalid_terminal_response_never_uses_partial_json(terminal):
-    async def run():
-        client = make_client()
-        await attach_transport(client, lambda _: httpx.Response(
-            200, headers={"Content-Type": "text/event-stream"}, text=sse(
-                DELTA, {"type": "response.completed", "sequence_number": 2, "response": terminal},
-            ),
-        ))
-        try:
-            with pytest.raises(RuntimeError):
-                await client.complete("s", "u")
-        finally:
-            await client.client.close()
-
-    asyncio.run(run())
-
-
-def test_interrupted_stream_discards_text_and_closes_connection():
-    class InterruptedStream(httpx.AsyncByteStream):
-        closed = False
-
-        async def __aiter__(self):
-            yield sse(DELTA).encode()
-            raise httpx.ReadError("access-secret")
-
-        async def aclose(self):
-            self.closed = True
-
-    stream = InterruptedStream()
-
-    async def run():
-        client = make_client()
-        await attach_transport(client, lambda _: httpx.Response(
-            200, headers={"Content-Type": "text/event-stream"}, stream=stream,
-        ))
-        try:
-            with pytest.raises(RuntimeError, match="partial output was discarded") as error:
-                await client.complete("s", "u")
-            assert "access-secret" not in str(error.value)
-            assert stream.closed
-        finally:
-            await client.client.close()
-
-    asyncio.run(run())

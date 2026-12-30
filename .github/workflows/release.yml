@@ -1,27 +1,27 @@
 name: Release
 
-on:
-  schedule:
-    - cron: '17 2 * * 1' # Mondays at 10:17 Beijing time; the script selects alternate weeks.
+'on':
   workflow_dispatch:
     inputs:
       bump:
-        description: Version increment
+        description: Select the version component to increment
         type: choice
         options: [patch, minor, major]
         required: true
       title:
-        description: Optional headline for minor/major What's New (auto-drafted from feat commits if blank)
+        description: Headline for a minor or major release. Leave blank to derive one from commits.
         type: string
         required: false
       highlights:
-        description: Optional introduction for the GitHub Release
+        description: Opening paragraph for the release notes
         type: string
         required: false
+  schedule:
+    - cron: '17 2 * * 1'
   workflow_run:
     workflows: [CI]
-    branches: [main]
     types: [completed]
+    branches: [main]
   release:
     types: [published]
 
@@ -29,121 +29,138 @@ permissions: {}
 
 jobs:
   remind:
-    if: github.event_name == 'schedule' && vars.NEWSRADAR_RELEASE_AUTOMATION == 'true'
+    if: vars.NEWSRADAR_RELEASE_AUTOMATION == 'true' && github.event_name == 'schedule'
+    permissions:
+      issues: write
+      contents: read
     runs-on: ubuntu-latest
     concurrency: release-reminder
-    permissions:
-      contents: read
-      issues: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - name: Remind the maintainer without starting a release
+          fetch-depth: 0
+      - name: Check for changes worth releasing
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release.py remind
 
   prepare:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    permissions:
+      pull-requests: write
+      contents: write
     runs-on: ubuntu-latest
     concurrency: prepare-release
-    permissions:
-      contents: write
-      pull-requests: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: "0.13.10"
-          python-version: "3.12"
-          enable-cache: false
-      - name: Prepare version, lockfile, changelog and What's New
-        env:
-          BUMP: ${{ inputs.bump }}
-          TITLE: ${{ inputs.title }}
-        run: python3 scripts/release.py prepare "$BUMP" --title "$TITLE"
-      - name: Open release PR
+          fetch-depth: 0
+
+      - name: Check for an existing release proposal
         env:
           GH_TOKEN: ${{ github.token }}
-          BUMP: ${{ inputs.bump }}
-          TITLE: ${{ inputs.title }}
-          HIGHLIGHTS: ${{ inputs.highlights }}
         run: |
-          existing=$(gh pr list --base main --state open --json headRefName \
-            --jq '.[] | select(.headRefName | startswith("release/v")) | .headRefName')
-          if [[ -n "$existing" ]]; then
-            echo "::error::Review or close the existing release PR first."
+          pending=$(gh pr list --state open --base main --limit 1000 --json headRefName,url \
+            --jq '.[] | select(.headRefName | startswith("release/v")) | .url')
+          if [[ -n "$pending" ]]; then
+            printf 'Resolve the open release proposal first.\n%s\n' "$pending" >&2
             exit 1
           fi
-          tag="v$(uv version --short)"
-          branch="release/$tag-${GITHUB_SHA:0:12}"
-          title="chore(release): $tag"
-          note=""
-          if [[ "$BUMP" != "patch" && -z "${TITLE// /}" ]]; then
-            note="@${GITHUB_REPOSITORY_OWNER} — What's New title in the READMEs was auto-drafted from commits; keep it or edit it on this branch before merging."
-          fi
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          shopt -s nullglob
-          git add pyproject.toml uv.lock CHANGELOG.md README.md docs/i18n/README.*.md
-          git diff --cached --check
-          git commit -m "$title"
-          gh auth setup-git
-          git push origin "HEAD:refs/heads/$branch"
-          gh pr create --base main --head "$branch" --title "$title" --assignee "${GITHUB_REPOSITORY_OWNER}" --body "$HIGHLIGHTS
 
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: '3.12'
+          enable-cache: false
+          version: '0.13.10'
+
+      - name: Prepare and commit the versioned files
+        id: proposal
+        env:
+          TITLE: ${{ inputs.title }}
+          BUMP: ${{ inputs.bump }}
+        run: |
+          python3 scripts/release.py prepare "$BUMP" --title="$TITLE"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          branch="release/v$version-${GITHUB_SHA:0:12}"
+          git switch -c "$branch"
+          git add -u -- pyproject.toml uv.lock CHANGELOG.md README.md docs/i18n/README.*.md
+          git diff --cached --check
+          git -c user.name='github-actions[bot]' \
+              -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+              commit -m "chore(release): v$version"
+          printf 'branch=%s\ntag=v%s\n' "$branch" "$version" >> "$GITHUB_OUTPUT"
+
+      - name: Request review of the version bump
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ steps.proposal.outputs.branch }}
+          TAG: ${{ steps.proposal.outputs.tag }}
+          HIGHLIGHTS: ${{ inputs.highlights }}
+        run: |
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$BRANCH"
+          notes="$RUNNER_TEMP/proposal.md"
+          printf '%s\n\n' "$HIGHLIGHTS" > "$notes"
+          cat >> "$notes" <<'CHECKLIST'
           <!-- release-checklist -->
-          ${note:+$note
-          }Review the changelog, What's New (for minor/major), and version files. Text above the marker becomes the release introduction.
-          Squash and merge after CI passes. Keep the release title. If main advances, close this PR and prepare a fresh one.
-          After merging, attach the signed Android package, three desktop installers, source archive and SHA256SUMS.txt to the draft. Verify the files before publication."
+          Review the version, changelog and translated headlines. Edit the text above this
+          checklist to update the introduction. Retain the PR title when merging to main.
+
+          After CI creates the draft, build all installers and the source ZIP from the
+          tested commit. Include the signed Android package and SHA256SUMS.txt.
+          Verify the assets and installation before publishing the draft manually.
+          CHECKLIST
+          gh pr create --head "$BRANCH" --base main --title "chore(release): $TAG" \
+            --assignee "$GITHUB_REPOSITORY_OWNER" --body-file "$notes"
 
   publish:
     if: >-
       github.event_name == 'workflow_run' &&
-      github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
       contains(github.event.workflow_run.head_commit.message, 'chore(release): v')
+    permissions:
+      pull-requests: read
+      contents: write
     runs-on: ubuntu-latest
     concurrency: publish-release-${{ github.event.workflow_run.head_sha }}
-    permissions:
-      contents: write
-      pull-requests: read
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          fetch-depth: 2
           persist-credentials: false
-      - name: Prepare a draft from a merged release PR at the tested commit
+          fetch-depth: 2
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Match the tested commit to a merged proposal and create a draft
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release.py publish
 
   sync-whats-new:
     if: >-
+      vars.NEWSRADAR_RELEASE_AUTOMATION == 'true' &&
       github.event_name == 'release' &&
       github.event.action == 'published' &&
-      !github.event.release.draft &&
       !github.event.release.prerelease &&
-      endsWith(github.event.release.tag_name, '.0') &&
-      vars.NEWSRADAR_RELEASE_AUTOMATION == 'true'
+      !github.event.release.draft &&
+      endsWith(github.event.release.tag_name, '.0')
+    permissions:
+      pull-requests: write
+      contents: write
     runs-on: ubuntu-latest
     concurrency: sync-whats-new-${{ github.event.release.tag_name }}
-    permissions:
-      contents: write
-      pull-requests: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: main
           persist-credentials: false
-      - name: Open What's New PR if manual minor/major release is missing from README
+      - name: Propose missing README entries for the published version
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release.py sync-whats-new
+        run: |
+          gh auth setup-git
+          python3 scripts/release.py sync-whats-new

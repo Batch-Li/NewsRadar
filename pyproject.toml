@@ -1,33 +1,40 @@
+[build-system]
+build-backend = "hatchling.build"
+requires = ["hatchling"]
+
 [project]
 name = "newsradar"
-version = "0.3.3"
+version = "0.4.0"
 authors = [{name = "Batch-Li"}]
-description = "Personal news radar for Chinese social charts, community discussions and multilingual briefings"
+description = "Follow topics across public charts, personal feeds and multilingual news briefings"
 readme = "README.md"
-license-files = ["COPYRIGHT.md", "third_party/licenses/*.txt"]
+license-files = ["COPYRIGHT.md"]
 requires-python = ">=3.11.5"
 dependencies = [
+    # Public feeds, article extraction and text processing
     "aiohttp>=3.10.0",
-    "httpx>=0.27.0",
-    "feedparser>=6.0.11",
-    "anthropic>=0.39.0",
-    "openai>=1.68.0",
-    "PyJWT[crypto]>=2.10.1",
-    "filelock>=3.16.0",
-    "google-genai>=0.3.0",
-    "pydantic>=2.9.0",
-    "python-dateutil>=2.9.0",
-    "rich>=13.9.0",
-    "tenacity>=9.0.0",
-    "python-dotenv>=1.0.0",
-    "ddgs>=7.0.0",
     "beautifulsoup4>=4.12.0",
+    "ddgs>=7.0.0",
+    "feedparser>=6.0.11",
+    "httpx>=0.27.0",
     "lxml>=6.0.0",
     "markdown>=3.10.2",
-    "mcp>=1.0.0,<2",
     "opencc-python-reimplemented>=0.1.7",
     "trafilatura>=2.4.0",
+    # Model connectors, tools and authorization
+    "anthropic>=0.39.0",
+    "google-genai>=0.3.0",
+    "mcp>=1.0.0,<2",
+    "openai>=1.68.0",
+    "PyJWT[crypto]>=2.10.1",
     "qrcode>=7.4",
+    # Local state and command-line interface
+    "filelock>=3.16.0",
+    "pydantic>=2.9.0",
+    "python-dateutil>=2.9.0",
+    "python-dotenv>=1.0.0",
+    "rich>=13.9.0",
+    "tenacity>=9.0.0",
 ]
 
 [project.optional-dependencies]
@@ -55,15 +62,13 @@ newsradar-chatgpt = "src.setup.chatgpt:main"
 newsradar-webhook = "src.services.webhook_cli:main"
 newsradar-wechat = "src.services.wechat_cli:main"
 
-[build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
-
 [tool.hatch.build.targets.wheel]
 packages = ["src"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "profiles" = "src/_builtin_profiles"
+"data/config.cn.json" = "src/_defaults/config.cn.json"
+"data/presets.json" = "src/_defaults/presets.json"
 
 [tool.pytest.ini_options]
 minversion = "8.0"

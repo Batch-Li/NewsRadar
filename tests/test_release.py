@@ -1,210 +1,252 @@
-"""Offline release checks. No GitHub writes or real Git refs."""
+"""Offline release workflow checks. All external commands terminate in a fixture."""
 
-import json
-import shutil
-import subprocess
-import tomllib
 from datetime import date
-from unittest.mock import Mock
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from zipfile import ZipFile
 
 import pytest
 
 from scripts import release
 
 
+HEAD = "c" * 40
+BASE = "5" * 40
+REPO = "example/newsradar"
+TAG = "v1.2.3"
+PRIMARY = Path("README.md")
+TRANSLATION = Path("docs/i18n/README.fr.md")
+LOG = Path("CHANGELOG.md")
+
+
+class LocalWorkflow:
+    """Supply GitHub and git responses, recording proposed writes for assertions."""
+
+    def __init__(self):
+        self.history = "feat(ui): topic selector\0fix: date sorting\0docs: notes"
+        self.tagged = True
+        self.issue = "38"
+        self.pulls = []
+        self.remote = {}
+        self.commands = []
+
+    def matching(self, *prefix):
+        return [(args, opts) for args, opts in self.commands if args[:len(prefix)] == prefix]
+
+    def output(self, *args):
+        self.commands.append((args, {}))
+        if args[:3] == ("git", "tag", "--merged"):
+            return TAG if self.tagged else ""
+        if args[:2] == ("git", "log"):
+            return self.history
+        if args[:2] == ("git", "rev-parse"):
+            return HEAD if args[2] == "HEAD" else BASE
+        if args[:2] == ("uv", "version"):
+            return {"minor": "1.3.0", "patch": "1.2.4"}[args[args.index("--bump") + 1]]
+        if args[:2] == ("gh", "api"):
+            if any("/issues" in part for part in args):
+                return self.issue
+            return json.dumps(self.pulls)
+        if args[:3] == ("gh", "release", "view"):
+            return json.dumps(self.remote)
+        if args[:3] == ("gh", "pr", "list"):
+            return "[]"
+        return ""
+
+    def execute(self, cmd, **options):
+        self.commands.append((tuple(cmd), options))
+        if cmd[:2] == ["uv", "version"]:
+            # Simulate uv synchronizing both package versions inside the temporary project.
+            for file in [Path("pyproject.toml"), Path("uv.lock")]:
+                file.write_text(file.read_text().replace("1.2.3", cmd[-1]))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+
 @pytest.fixture
 def project(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/NewsRadar")
-    (tmp_path / "pyproject.toml").write_text('[project]\nname = "newsradar"\nversion = "2.0.0"\n')
-    release.CHANGELOG.write_text("# Changelog\n\n## 2.0.0 - 2026-12-25\n\nPrevious notes.\n")
-    translations = tmp_path / "docs/i18n"
-    translations.mkdir(parents=True)
-    for readme in (release.README, translations / "README.fr.md", translations / "README.es.md"):
-        readme.write_text(
-            "## What's New\n\n<!-- whats-new:start -->\n"
-            "- **[v2.0.0: Custom Profiles](https://github.com/owner/NewsRadar/releases/tag/v2.0.0)**\n"
-            "<!-- whats-new:end -->\n"
-        )
-    return tmp_path
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("GITHUB_SHA", HEAD)
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(tmp_path / "event.json"))
+    workflow = LocalWorkflow()
+    monkeypatch.setattr(release, "output", workflow.output)
+    monkeypatch.setattr(subprocess, "run", workflow.execute)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: pytest.fail("unexpected process"))
+    Path("pyproject.toml").write_text('[project]\nname = "newsradar"\nversion = "1.2.3"\n')
+    Path("uv.lock").write_text('[[package]]\nname = "newsradar"\nversion = "1.2.3"\n')
+    LOG.write_text("# Changelog\n\n## 1.2.3 - 2026-01-19\n\n- Repaired export\n")
+    TRANSLATION.parent.mkdir(parents=True)
+    for path in [PRIMARY, TRANSLATION]:
+        path.write_text("## Updates\n\n<!-- whats-new:start -->\n<!-- whats-new:end -->\n\nFooter\n")
+    return workflow
 
 
-def test_check_in_every_other_monday_reuses_open_issue(project, monkeypatch):
-    api = Mock(side_effect=["", "created", "42", "commented"])
-    monkeypatch.setattr(release, "output", api)
-    monkeypatch.setattr(release, "pending_changes", lambda: "### Fixed\n\n- fix: parse dates")
-    release.remind(date(2026, 12, 28))
-    create = api.call_args.args
-    assert create[:3] == ("gh", "issue", "create")
-    assert create[create.index("--assignee") + 1] == "owner"
-    assert "compare/v2.0.0...main" in create[-1]
-    assert "fix: parse dates" in create[-1]
-    release.remind(date(2027, 1, 4))
-    assert api.call_count == 2
-    release.remind(date(2027, 1, 11))
-    assert api.call_args.args[:4] == ("gh", "issue", "comment", "42")
-    assert "@owner" in api.call_args.args[-1]
+def test_check_in_every_other_monday_reuses_open_issue(project):
+    for day in (2, 9, 16, 23):
+        release.remind(date(2026, 2, day))
+    comments = project.matching("gh", "issue", "comment", "38")
+    assert len(comments) == 2
+    for day, (args, _) in zip(("2026-02-09", "2026-02-23"), comments):
+        text = args[args.index("--body") + 1]
+        assert day in text and "topic selector" in text and "docs: notes" not in text
+    assert not project.matching("gh", "issue", "create")
+    project.issue = ""
+    release.remind(date(2026, 3, 9))
+    assert len(project.matching("gh", "issue", "create")) == 1
 
 
-def test_no_reminder_for_maintenance_only(project, monkeypatch):
-    calls = Mock(side_effect=["v2.0.0", "docs: typo\0ci: run tests\0"])
-    monkeypatch.setattr(release, "output", calls)
-    release.remind(date(2027, 1, 11))
-    assert calls.call_count == 2
+def test_no_reminder_for_maintenance_only(project):
+    project.history = "docs: update guide\0chore: reformat\0ci: change triggers"
+    release.remind(date(2026, 2, 9))
+    assert not project.matching("gh", "issue")
 
 
-def test_first_release_stays_manual(project, monkeypatch):
-    calls = Mock(return_value="")
-    monkeypatch.setattr(release, "output", calls)
-    with pytest.raises(SystemExit, match="Publish v2.0.0 manually"):
-        release.prepare("patch")
-    release.remind(date(2026, 12, 28))
-    assert "No tag for v2.0.0" in calls.call_args.args[-1]
-    assert "Prepare a release" not in calls.call_args.args[-1]
+def test_first_release_stays_manual(project):
+    project.tagged = False
+    assert release.pending_changes() is None
+    release.remind(date(2026, 2, 9))
+    with pytest.raises(SystemExit):
+        release.prepare("minor")
+    assert not project.matching("gh", "release")
+    assert not project.matching("git", "log")
+    assert not project.matching("uv", "version")
 
 
-@pytest.mark.parametrize("history,bump", [
-    ("feat(rss): add support", "patch"),
-    ("feat(config)!: rename option", "minor"),
-    ("refactor: change defaults\n\nBREAKING CHANGE: remove old keys", "minor"),
-    ("docs: update guide", "patch"),
+@pytest.mark.parametrize(("history", "bump"), [
+    ("feat(settings): editor", "patch"),
+    ("feat!: replace format", "minor"),
+    ("fix(api): migrate\n\nBREAKING CHANGE: incompatible endpoint", "patch"),
+    ("docs: a note\0test: verify schema", "major"),
+    ("", "minor"),
 ])
 def test_reject_incompatible_or_empty_release(history, bump):
     with pytest.raises(SystemExit):
         release.changes(history, bump)
 
 
-@pytest.mark.skipif(not shutil.which("uv"), reason="uv is required for release preparation")
-def test_prepare_updates_project_lock_changelog_and_whats_new(project, monkeypatch):
-    monkeypatch.setenv("UV_OFFLINE", "1")
-    subprocess.run(["uv", "lock"], check=True)
-    real_output = release.output
-    git = Mock(side_effect=["v2.0.0", "feat(review): add weekly review (#310)\0fix: parse dates\0", ""])
-    monkeypatch.setattr(release, "output", lambda *args: git(*args) if args[0] == "git" else real_output(*args))
-    release.prepare("minor")
-    assert release.project_version() == "2.1.0"
-    assert tomllib.loads((project / "uv.lock").read_text())["package"][0]["version"] == "2.1.0"
-    text = release.CHANGELOG.read_text()
-    assert text.index("## 2.1.0") < text.index("### Added") < text.index("### Fixed") < text.index("## 2.0.0")
-    title = release.release_title("v2.1.0")
-    assert title == "v2.1.0: Add weekly review"
-    for readme in release.readmes():
-        whats_new = readme.read_text()
-        assert whats_new.index(title) < whats_new.index("v2.0.0: Custom Profiles")
+def test_prepare_updates_project_lock_changelog_and_whats_new(project):
+    release.prepare("minor", "Choose topics")
+    assert release.project_version() == "1.3.0"
+    assert 'version = "1.3.0"' in Path("uv.lock").read_text()
+    assert project.matching("uv", "lock", "--check")
+    notes = LOG.read_text()
+    assert notes.index("## 1.3.0") < notes.index("## 1.2.3")
+    assert "### Added" in notes and "topic selector" in notes
+    assert "### Fixed" in notes and "date sorting" in notes
+    assert "docs: notes" not in notes
+    for readme in (PRIMARY, TRANSLATION):
+        text = readme.read_text()
+        assert "v1.3.0: Choose topics" in text
+        assert f"https://github.com/{REPO}/releases/tag/v1.3.0" in text
+        assert text.endswith("Footer\n")
 
 
 def test_sync_only_updates_missing_translations(project):
-    translation = project / "docs/i18n/README.pt-BR.md"
-    translation.write_text("<!-- whats-new:start -->\n<!-- whats-new:end -->\n")
-    original = release.README.read_text()
-    assert release.write_whats_new("v2.0.0", "Translated headline")
-    assert "v2.0.0: Translated headline" in translation.read_text()
-    assert release.README.read_text() == original
-    assert not release.write_whats_new("v2.0.0", "Translated headline")
+    empty_translation = TRANSLATION.read_text()
+    assert release.write_whats_new("v1.3.0", "Previously reviewed")
+    approved = PRIMARY.read_bytes()
+    TRANSLATION.write_text(empty_translation)
+    assert release.write_whats_new("v1.3.0", "Nouveautés")
+    assert "Nouveautés" in TRANSLATION.read_text()
+    assert PRIMARY.read_bytes() == approved
+    assert not release.write_whats_new("v1.3.0", "Superseded")
+    assert TRANSLATION.read_text().count("/releases/tag/v1.3.0") == 1
 
 
-@pytest.mark.parametrize("title", [
-    "v2.1.0: Weekly Review",
-    "NewsRadar v2.1.0: Weekly Review",
-    "NewsRadar v2.1.0 — Weekly Review",
+@pytest.mark.parametrize(("title", "headline"), [
+    ("NewsRadar v1.3.0: New filters", "New filters"),
+    ("v1.3.0 — New filters", "New filters"),
+    ("New filters", "New filters"),
+    ("v1.3.0", "New Features and Improvements"),
+    (None, "New Features and Improvements"),
 ])
-def test_sync_whats_new_from_manual_github_release(project, monkeypatch, title):
-    event_file = project / "event.json"
-    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_file))
-    runs = Mock()
-    outputs = Mock(side_effect=["[]", "created", "[]", "created"])
-    monkeypatch.setattr(subprocess, "run", runs)
-    monkeypatch.setattr(release, "output", outputs)
-
-    # Already present (v2.0.0) or patch release (v2.0.1) should be ignored.
-    for tag in ("v2.0.0", "v2.0.1"):
-        event_file.write_text(json.dumps({"release": {"tag_name": tag, "name": f"{tag}: Fix"}}))
-        release.sync_whats_new()
-    runs.assert_not_called()
-
-    # Manual minor release with explicit subtitle syncs title and opens a PR.
-    event_file.write_text(json.dumps({"release": {"tag_name": "v2.1.0", "name": title}}))
+def test_sync_whats_new_from_manual_github_release(project, title, headline):
+    event = {"release": {"tag_name": "v1.3.0", "name": title, "draft": False, "prerelease": False}}
+    Path("event.json").write_text(json.dumps(event))
     release.sync_whats_new()
-    for readme in release.readmes():
-        assert "v2.1.0: Weekly Review" in readme.read_text()
-    pr_args = outputs.call_args.args
-    assert pr_args[:3] == ("gh", "pr", "create")
-    assert pr_args[pr_args.index("--assignee") + 1] == "owner"
-    assert "v2.1.0: Weekly Review" in pr_args[-1]
-
-    # Manual minor release without subtitle uses placeholder and asks maintainer.
-    event_file.write_text(json.dumps({"release": {"tag_name": "v2.2.0", "name": "v2.2.0"}}))
+    for path in (PRIMARY, TRANSLATION):
+        assert f"v1.3.0: {headline}" in path.read_text()
     release.sync_whats_new()
-    assert "published without a subtitle" in outputs.call_args.args[-1]
+    (pr, _), = project.matching("gh", "pr", "create")
+    assert pr[pr.index("--head") + 1] == "docs/whats-new-v1.3.0"
 
 
-@pytest.mark.skipif(not shutil.which("uv"), reason="uv is required for release preparation")
-def test_prepare_patch_skips_whats_new(project, monkeypatch):
-    monkeypatch.setenv("UV_OFFLINE", "1")
-    subprocess.run(["uv", "lock"], check=True)
-    real_output = release.output
-    before = {readme: readme.read_text() for readme in release.readmes()}
-    git = Mock(side_effect=["v2.0.0", "fix: parse dates\0", ""])
-    monkeypatch.setattr(release, "output", lambda *args: git(*args) if args[0] == "git" else real_output(*args))
+def test_prepare_patch_skips_whats_new(project):
+    original = {path: path.read_bytes() for path in [PRIMARY, TRANSLATION]}
+    project.history = "fix(storage): avoid retries"
     release.prepare("patch")
-    assert release.project_version() == "2.0.1"
-    assert release.release_title("v2.0.1") == "v2.0.1"
-    assert {readme: readme.read_text() for readme in release.readmes()} == before
+    assert release.project_version() == "1.2.4"
+    assert "## 1.2.4" in LOG.read_text()
+    for path, content in original.items():
+        assert path.read_bytes() == content
 
 
-def test_publish_only_reviewed_release_at_tested_commit(project, monkeypatch):
-    sha, base = "a" * 40, "b" * 40
-    pr = {
-        "user": {"login": "github-actions[bot]"}, "merged_at": "2027-01-11",
-        "merge_commit_sha": sha, "base": {"ref": "main"},
-        "head": {"repo": {"full_name": "owner/NewsRadar"}, "ref": f"release/v2.0.0-{base[:12]}"},
-        "body": "Highlights\n<!-- release-checklist -->\nInternal checklist",
+def test_publish_only_reviewed_release_at_tested_commit(project):
+    review = {
+        "user": {"login": "external-contributor"}, "number": 12, "title": f"chore(release): {TAG}",
+        "base": {"ref": "main"}, "merged_at": "2026-01-19", "merge_commit_sha": HEAD,
+        "head": {"repo": {"full_name": REPO}, "ref": f"release/{TAG}-{BASE[:12]}"},
+        "body": "Better exports\n\n<!-- release-checklist -->\nDo not publish this checklist",
     }
-    create = Mock()
-    monkeypatch.setattr(subprocess, "run", create)
-    calls = Mock(side_effect=[sha, "[]", sha, json.dumps([pr]), "c" * 40,
-                              sha, json.dumps([pr]), base, ""])
-    monkeypatch.setattr(release, "output", calls)
+    project.pulls = [review]
     release.publish()
-    with pytest.raises(SystemExit, match="main changed"):
+    assert not project.matching("gh", "release", "create")
+    review["user"]["login"] = "github-actions[bot]"
+    review["head"]["ref"] = f"release/{TAG}-aaaaaaaaaaaa"
+    with pytest.raises(SystemExit):
         release.publish()
-    create.assert_not_called()
+    assert not project.matching("gh", "release", "create")
+    review["head"]["ref"] = f"release/{TAG}-{BASE[:12]}"
     release.publish()
-    create.assert_called_once()
-    assert create.call_args.args[0][:8] == [
-        "gh", "release", "create", "v2.0.0", "--target", sha, "--title", "v2.0.0: Custom Profiles"
-    ]
-    assert "--draft" in create.call_args.args[0]
-    assert create.call_args.kwargs["input"] == "Highlights\n\nPrevious notes."
+    (args, options), = project.matching("gh", "release", "create", TAG)
+    assert "--draft" in args and args[args.index("--target") + 1] == HEAD
+    assert "Better exports" in options["input"] and "Repaired export" in options["input"]
+    assert "checklist" not in options["input"]
 
 
-def test_verify_asset_inventory_and_provenance(project, monkeypatch):
-    import hashlib
-    from zipfile import ZipFile
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
-    folder = project / "packages"
-    folder.mkdir()
-    sha = "a" * 40
-    for name in ("NewsRadar-Android.apk", "NewsRadar-Windows-x64-Setup.exe",
-                 "NewsRadar-macOS-arm64.dmg", "NewsRadar-macOS-Intel.dmg"):
-        (folder / name).write_bytes(name.encode())
-    with ZipFile(folder / "NewsRadar-2.0.0-Source.zip", "w") as source:
-        source.comment = sha.encode()
 
-    def digest(path):
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+def asset_snapshot(directory, commit):
+    source = directory / "NewsRadar-1.2.3-Source.zip"
+    with ZipFile(source, "w") as archive:
+        archive.comment = commit.encode("ascii")
+        archive.writestr("README.md", "Sample release")
+    inventory = "".join(f"{digest(file)}  {file.name}\n" for file in sorted(directory.iterdir())
+                        if file.suffix != ".txt")
+    (directory / "SHA256SUMS.txt").write_text(inventory)
+    return {
+        "tagName": TAG, "targetCommitish": HEAD,
+        "assets": [
+            {"name": file.name, "size": file.stat().st_size, "state": "uploaded",
+             "digest": f"sha256:{digest(file)}"}
+            for file in directory.iterdir()
+        ],
+    }
 
-    manifest = folder / "SHA256SUMS.txt"
-    manifest.write_text("".join(f"{digest(p)}  {p.name}\n" for p in folder.iterdir()))
-    assets = [{"name": p.name, "state": "uploaded", "size": p.stat().st_size,
-               "digest": "sha256:" + digest(p)} for p in folder.iterdir()]
-    metadata = {"tagName": "v2.0.0", "targetCommitish": sha, "assets": assets}
-    monkeypatch.setattr(release, "output", lambda *args: sha if args[0] == "git" else json.dumps(metadata))
-    release.verify_assets(folder)
-    metadata["assets"] = assets[:-1]
-    with pytest.raises(SystemExit, match="incomplete"):
-        release.verify_assets(folder)
-    metadata["assets"] = assets
-    assets[0]["digest"] = "sha256:" + "0" * 64
-    with pytest.raises(SystemExit, match="checksum mismatch"):
-        release.verify_assets(folder)
+
+def test_verify_asset_inventory_and_provenance(project):
+    directory = Path("dist")
+    directory.mkdir()
+    for filename in [
+        "NewsRadar-Windows-x64-Setup.exe", "NewsRadar-Android.apk",
+        "NewsRadar-macOS-arm64.dmg", "NewsRadar-macOS-Intel.dmg",
+    ]:
+        (directory / filename).write_bytes(filename.encode("ascii"))
+    with pytest.raises(SystemExit):
+        release.verify_assets(directory)
+    project.remote = asset_snapshot(directory, BASE)
+    with pytest.raises(SystemExit):
+        release.verify_assets(directory)
+    project.remote = asset_snapshot(directory, HEAD)
+    release.verify_assets(directory)
+    project.remote["targetCommitish"] = BASE
+    with pytest.raises(SystemExit):
+        release.verify_assets(directory)
+    project.remote["targetCommitish"] = HEAD
+    (directory / "NewsRadar-Android.apk").write_bytes(b"changed")
+    with pytest.raises(SystemExit):
+        release.verify_assets(directory)

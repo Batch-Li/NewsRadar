@@ -20,23 +20,84 @@ public class BackgroundReaderTest {
         return new JSONObject().put("messages",new JSONArray().put(new JSONObject().put("content","local text")));
     }
 
-    @Test public void xhsReadsOnlyRecentSuccessfulChartsAndBuildsPlatformLinks() throws Exception {
-        OffsetDateTime now=OffsetDateTime.parse("2026-12-30T01:40:00+08:00");
-        JSONObject row=new JSONObject().put("title","旅行 & 城市").put("rank",2).put("url","https://example.org/");
-        JSONObject board=new JSONObject().put("platform","xiaohongshu").put("ok",true)
-                .put("fetched_at","2026-12-30T01:24:23.522553317+08:00").put("items",new JSONArray().put(row).put(row));
-        JSONObject payload=new JSONObject().put("boards",new JSONArray().put(new JSONObject().put("platform","weibo")).put(board));
-        JSONObject result=PublicCharts.xhsBoard(payload,now);
-        assertEquals("2026-12-30T01:24:23+08:00",result.getString("time"));
-        assertFalse(result.getBoolean("snapshot"));
-        assertEquals(1,result.getJSONArray("entries").length());
-        JSONObject first=result.getJSONArray("entries").getJSONObject(0);
-        assertEquals(2,first.getInt("rank"));
-        assertTrue(first.getString("url").startsWith("https://www.xiaohongshu.com/search_result?keyword="));
-        assertNull(PublicCharts.xhsBoard(payload,now.plusHours(3)));
-        assertNull(PublicCharts.xhsBoard(payload,now.minusHours(1)));
-        board.put("ok",false);
-        assertNull(PublicCharts.xhsBoard(payload,now));
+    @Test public void baiduUsesRealtimeRanksAndConstructsSearchLinks() throws Exception {
+        OffsetDateTime now=OffsetDateTime.parse("2026-12-30T12:00:00+08:00");
+        JSONObject row=new JSONObject().put("word","A & B").put("index",0).put("url","https://example.org/")
+                .put("desc","<p>城市博物馆周末延长开放。</p>");
+        JSONObject card=new JSONObject().put("typeName","realtime")
+                .put("topContent",new JSONArray().put(new JSONObject().put("word","置顶").put("index",0)))
+                .put("content",new JSONArray().put(row).put(row).put(new JSONObject().put("word","城市").put("index",2))
+                        .put(new JSONObject().put("word","无效").put("index",-1)));
+        JSONObject payload=new JSONObject().put("success",true)
+                .put("data",new JSONObject().put("cards",new JSONArray().put(card)));
+        JSONObject board=PublicCharts.domestic("baidu",payload,now);
+        assertFalse(board.getBoolean("snapshot"));
+        JSONArray rows=board.getJSONArray("entries");
+        assertEquals(2,rows.length());
+        assertEquals(1,rows.getJSONObject(0).getInt("rank"));
+        assertEquals(3,rows.getJSONObject(1).getInt("rank"));
+        assertEquals("https://www.baidu.com/s?wd=A%20%26%20B",rows.getJSONObject(0).getString("url"));
+        assertEquals("城市博物馆周末延长开放。",rows.getJSONObject(0).getString("detail"));
+        assertNull(PublicCharts.domestic("baidu",payload.put("success","true"),now));
+        card.put("typeName","movie");
+        assertNull(PublicCharts.domestic("baidu",payload.put("success",true),now));
+    }
+
+    @Test public void toutiaoKeepsOnlyCanonicalArticlesAndTopics() throws Exception {
+        OffsetDateTime now=OffsetDateTime.parse("2026-12-30T12:00:00+08:00");
+        JSONArray data=new JSONArray()
+                .put(new JSONObject().put("Title","话题").put("Url","https://www.toutiao.com/trending/12/?from=hot"))
+                .put(new JSONObject().put("Title","文章").put("Url","https://www.toutiao.com/article/34#link").put("ClusterIdStr","56"))
+                .put(new JSONObject().put("Title","补全话题").put("ClusterIdStr","7722066651323269683"))
+                .put(new JSONObject().put("Title","重复文章").put("Url","https://www.toutiao.com/article/34/"))
+                .put(new JSONObject().put("Title","伪造域名").put("Url","https://www.toutiao.com.invalid/article/56"))
+                .put(new JSONObject().put("Title","错误路径").put("Url","https://www.toutiao.com/redirect/78").put("ClusterIdStr","1/2"));
+        JSONObject payload=new JSONObject().put("status","success").put("data",data).put("fixed_top_data",data);
+        JSONArray rows=PublicCharts.domestic("toutiao",payload,now).getJSONArray("entries");
+        assertEquals(3,rows.length());
+        assertEquals("https://www.toutiao.com/trending/12/",rows.getJSONObject(0).getString("url"));
+        assertEquals("https://www.toutiao.com/article/34/",rows.getJSONObject(1).getString("url"));
+        assertEquals("https://www.toutiao.com/trending/7722066651323269683/",rows.getJSONObject(2).getString("url"));
+        assertEquals(3,rows.getJSONObject(2).getInt("rank"));
+        assertNull(PublicCharts.domestic("toutiao",payload.put("status","failed"),now));
+        assertNull(PublicCharts.domestic("toutiao",payload.put("status","success").put("data",new JSONArray()),now));
+    }
+
+    @Test public void upgradesOnlyTheOldPresetAndIncludesBothBoardsInEditions() throws Exception {
+        JSONObject prefs=new JSONObject().put("sources",new JSONArray()
+                .put("weibo").put("zhihu").put("bilibili").put("douyin").put("retired")
+                .put("twitter").put("reddit").put("github").put("hackernews"))
+                .put("publicFeeds",new JSONArray()).put("github","owner/repo");
+        assertTrue(ReaderStore.upgradeSources(prefs));
+        assertFalse(ReaderStore.upgradeSources(prefs));
+        assertEquals("owner/repo",prefs.getString("github"));
+        assertEquals("[\"weibo\",\"zhihu\",\"bilibili\",\"douyin\",\"baidu\",\"toutiao\",\"hackernews\"]",
+                LocalEdition.sources(prefs).toString());
+        JSONObject baidu=board("baidu","城市博物馆");
+        baidu.getJSONArray("entries").getJSONObject(0).put("url","https://www.baidu.com/s?wd=museum");
+        JSONObject toutiao=board("toutiao","图书馆夜读");
+        toutiao.getJSONArray("entries").getJSONObject(0).put("url","https://www.toutiao.com/article/34/");
+        JSONArray boards=new JSONArray().put(baidu).put(toutiao).put(board("retired","旅行"));
+        long now=Instant.parse("2026-01-01T04:15:00Z").toEpochMilli();
+        String text=LocalEdition.select(boards,prefs,new JSONObject(),now).markdown("晨报","2026-01-01");
+        assertTrue(text.contains("[百度 · 相关搜索]"));
+        assertTrue(text.contains("[今日头条 · 原文]"));
+        assertFalse(text.contains("旅行"));
+    }
+
+    @Test public void filtersOldSelectionsWithoutSubscribingUsersToOtherSources() throws Exception {
+        JSONObject prefs=new JSONObject();
+        assertTrue(ReaderStore.upgradeSources(prefs));
+        assertEquals("[\"weibo\",\"zhihu\",\"bilibili\",\"douyin\",\"baidu\",\"toutiao\",\"twitter\",\"reddit\",\"github\",\"hackernews\"]",
+                LocalEdition.sources(prefs).toString());
+        prefs.put("sources",new JSONArray().put("rss").put("retired").put("github"));
+        assertTrue(ReaderStore.upgradeSources(prefs));
+        assertEquals("[\"rss\",\"github\"]",prefs.getJSONArray("sources").toString());
+        assertFalse(ReaderStore.upgradeSources(prefs));
+        prefs.put("sources",new JSONArray().put("retired"));
+        assertTrue(ReaderStore.upgradeSources(prefs));
+        assertEquals(0,LocalEdition.sources(prefs).length());
+        assertFalse(ReaderStore.upgradeSources(prefs));
     }
 
     @Test public void reservesBeforeDispatchAndSettlesOutOfOrder() throws Exception {
@@ -153,7 +214,13 @@ public class BackgroundReaderTest {
         data.getJSONObject("library").getJSONArray("follows").put(new JSONObject().put("keyword","航天").put("sites",sites));
         assertTrue(parse(data).has("library"));
         sites.put("other");
-        assertThrows(Exception.class,()->parse(data));
+        assertThrows(ReaderStore.Notice.class,()->ReaderFiles.library(data.getJSONObject("library")));
+        JSONObject filtered=parse(data).getJSONObject("library").getJSONArray("follows").getJSONObject(0);
+        assertEquals("[\"weibo\",\"zhihu\"]",filtered.getJSONArray("sites").toString());
+        sites.put(0,"other").put(1,"other");
+        filtered=parse(data).getJSONObject("library").getJSONArray("follows").getJSONObject(0);
+        assertFalse(filtered.has("sites"));
+        assertEquals("航天",filtered.getString("keyword"));
     }
 
     private static JSONObject backup() throws Exception {
@@ -184,6 +251,21 @@ public class BackgroundReaderTest {
         item.put("kind","digest").put("time",-1);
         assertThrows(ReaderStore.Notice.class,()->parse(data));
         item.put("time",1767230400000L).put("markdown","a".repeat(1_000_001));
+        assertThrows(ReaderStore.Notice.class,()->parse(data));
+    }
+
+    @Test public void preservesArchivedBookmarksAndValidatesTheirAddresses() throws Exception {
+        JSONObject data=backup();
+        JSONObject item=new JSONObject().put("id","l1").put("platform","archive").put("saved",true)
+                .put("url","https://example.org/story").put("title","旧收藏").put("firstSeen",1000)
+                .put("updatedAt",2000).put("status","cached");
+        data.getJSONObject("library").getJSONArray("items").put(item);
+        JSONObject saved=parse(data).getJSONObject("library").getJSONArray("items").getJSONObject(0);
+        assertEquals("https://example.org/story",saved.getString("url"));
+        assertTrue(saved.getBoolean("saved"));
+        item.put("url","file:///invalid");
+        assertThrows(ReaderStore.Notice.class,()->parse(data));
+        item.put("url","https://other@example.org/story");
         assertThrows(ReaderStore.Notice.class,()->parse(data));
     }
 

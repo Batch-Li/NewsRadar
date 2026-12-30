@@ -19,7 +19,6 @@ import webbrowser
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit
 
 import markdown
 from pydantic import ValidationError
@@ -85,7 +84,11 @@ class DesktopStorage(StorageManager):
             if path.is_symlink() or path.stat().st_size > 1_000_000:
                 return {}
             data = json.loads(path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
+            if not isinstance(data, dict):
+                return {}
+            if filename == "recent-boards.json":
+                return {name: data[name] for name in CHARTS + PUBLIC_FEEDS if name in data}
+            return data
         except (OSError, ValueError):
             return {}
 
@@ -287,9 +290,7 @@ class Desktop:
             return
         if action == "open":
             url = data["url"]
-            parts = urlsplit(url)
-            if (parts.scheme in ("http", "https") and parts.hostname and not parts.username
-                    and not re.search(r"[\x00-\x20\\]", url)):
+            if reader_files.valid_link(url):
                 webbrowser.open(url)
             return
         if action == "folder":

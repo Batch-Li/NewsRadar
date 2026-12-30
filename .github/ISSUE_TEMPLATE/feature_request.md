@@ -1,28 +1,23 @@
 ---
 name: Feature request
-about: Propose a new capability or a behavior change
-title: ''
+about: Describe a task NewsRadar could make easier and how to tell when it works.
+title: ""
 labels: enhancement
-assignees: ''
+assignees: ""
 ---
-
-<!--
-One request per issue. State the problem before the solution.
-Keep these headings, and write "N/A" for sections that do not apply.
--->
 
 ## Problem
 
-<!-- What can't you do today? Describe one concrete workflow that hurts. -->
+Which task are you doing, and where do you get stuck? Include one example that is safe to share.
 
 ## Proposed solution
 
-<!-- Desired behavior, plus any config keys, CLI flags, or profile changes involved. -->
+Walk through the change from a reader's perspective. What would they see or do differently?
 
 ## Acceptance criteria
 
-<!-- 2-3 checks a reviewer can run to call this done. -->
+Give a sample input or starting state, the action to take and the result you would check.
 
 ## Alternatives and context
 
-<!-- Optional: current workaround, how other tools solve it, related issues. -->
+What have you tried? Mention any constraints on platforms, privacy or offline access.

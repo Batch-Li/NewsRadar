@@ -1,52 +1,53 @@
-"""Write a daily digest as a Jekyll post for GitHub Pages."""
+"""Render the optional Jekyll copy without changing the archived Markdown."""
 
 import html
 import re
 from pathlib import Path
 
 from ..ai.localization import is_rtl
+from ..common.files import atomic_write_text
 from ..storage.manager import safe_output_path
 
-
-_JEKYLL_ENDRAW_RE = re.compile(r"\{%-?\s*endraw\s*-?%\}", re.IGNORECASE)
+_JEKYLL_ENDRAW_RE = re.compile(r"{%(-?\s*endraw\s*-?%})", flags=re.IGNORECASE)
 
 
 def _escape_jekyll_liquid(content: str) -> str:
-    """Wrap the body in raw tags, rendering embedded endraw tags literally."""
     if not content:
-        return content
-    escaped = _JEKYLL_ENDRAW_RE.sub(
-        lambda match: "{% endraw %}{{ '{%' }}" + match.group(0)[2:] + "{% raw %}",
-        content,
-    )
-    return "{% raw %}\n" + escaped + "\n{% endraw %}\n"
+        return ""
+    # Close our raw block and print the opening delimiter as a Liquid string.
+    # Only the validated tail of an endraw tag may appear outside the block.
+    literal = _JEKYLL_ENDRAW_RE.sub(r"{% endraw %}{{ '{%' }}\1{% raw %}", content)
+    return "{% raw %}\n" + literal + "\n{% endraw %}\n"
 
 
 def _pages_post_body(content: str, language: str) -> str:
-    """The body of a GitHub Pages post, laid out right to left when the language needs it."""
-    body = _escape_jekyll_liquid(content)
+    markdown = _escape_jekyll_liquid(content)
     if not is_rtl(language):
-        return body
-    # markdown="1" makes kramdown keep parsing Markdown inside the block.
-    return f'<div dir="rtl" lang="{html.escape(language)}" markdown="1">\n\n{body}\n</div>\n'
+        return markdown
+    tag = html.escape(language, quote=True)
+    return f'<div dir="rtl" lang="{tag}" markdown="1">\n\n{markdown}\n</div>\n'
 
 
 def save_pages_post(summary: str, date: str, lang: str) -> Path:
-    posts = Path("docs/_posts")
-    posts.mkdir(parents=True, exist_ok=True)
-    path = safe_output_path(posts, f"{date}-summary-{lang}.md")
-    front_matter = (
-        "---\n"
-        "layout: default\n"
-        f'title: "NewsRadar Summary: {date} ({lang.upper()})"\n'
-        f"date: {date}\n"
-        f'lang: "{lang}"\n'  # The quotes stop YAML from reading Norwegian "no" as false.
-        "---\n\n"
-    )
+    directory = Path("docs") / "_posts"
+    destination = safe_output_path(directory, f"{date}-summary-{lang}.md")
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", date) or not re.fullmatch(
+        r"[a-zA-Z0-9_-]+", lang
+    ):
+        raise ValueError("Expected an ISO date and a language tag for the post")
 
-    # Jekyll already displays the title from the front matter.
-    heading, newline, body = summary.partition("\n")
-    if newline and heading.startswith("# "):
-        summary = body.strip()
-    path.write_text(front_matter + _pages_post_body(summary, lang), encoding="utf-8")
-    return path
+    header = "\n".join((
+        "---",
+        "layout: default",
+        f'title: "NewsRadar Summary: {date} ({lang.upper()})"',
+        f"date: {date}",
+        f'lang: "{lang}"',
+        "---",
+        "",
+        "",
+    ))
+    first, newline, rest = summary.partition("\n")
+    content = rest.strip() if newline and first.startswith("# ") else summary
+    directory.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(destination, header + _pages_post_body(content, lang))
+    return destination

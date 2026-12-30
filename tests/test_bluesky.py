@@ -1,278 +1,164 @@
-"""Bluesky AppView contracts, exercised through the scraper's HTTP boundary."""
+"""AT Protocol responses for author feeds, search and quoted posts."""
 
 import asyncio
-from datetime import UTC, datetime
-from io import StringIO
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
-from pydantic import ValidationError
-from rich.console import Console
 
-from src.cli.icons import get_icons
-from src.models import BlueskyConfig, Config, SourceType
+from src.models import BlueskyConfig
 from src.scrapers.bluesky import BlueskyScraper
-from src.scrapers.collector import SourceCollector, sub_source_label
-
-SINCE = datetime(2026, 12, 25, 12, tzinfo=UTC)
-USER = {"handle": " @jay.bsky.social "}
-SEARCH = {"query": " open source "}
 
 
-def post(key, text=None, **fields):
+SINCE = datetime(2025, 1, 1, tzinfo=timezone.utc)
+NEW = "2025-01-02T11:00:00Z"
+OLD = "2024-06-13T01:00:00Z"
+AUTHOR = {"handle": "@heron.test"}
+REPOST = {"$type": "app.bsky.feed.defs#reasonRepost", "indexedAt": NEW}
+
+
+def post(key="c1", text="Spring migration", when=NEW, **fields):
     return {
-        "uri": f"at://did:plc:jay/app.bsky.feed.post/{key}",
-        "author": {"handle": "jay.bsky.social", "displayName": "Jay"},
-        "record": {"text": key if text is None else text, "createdAt": "2026-12-26T09:00:00Z"},
-        "likeCount": 10,
-        "repostCount": 2,
-        "replyCount": 1,
-        **fields,
+        "uri": f"at://did:plc:bird/app.bsky.feed.post/{key}",
+        "author": {"handle": "heron.test", "displayName": "Ardea"},
+        "record": {"text": text, "createdAt": when},
+        "likeCount": 10, "repostCount": 2, "replyCount": 1, **fields,
     }
 
 
-def feed(*posts):
-    return {"feed": [{"post": p} for p in posts]}
+def run(handler, **options):
+    cfg = BlueskyConfig(**{"enabled": True, **options})
 
-
-def fetch(handler, *, enabled=True, **settings):
-    config = BlueskyConfig(enabled=enabled, **settings)
-
-    async def run():
+    async def fetch():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await BlueskyScraper(config, client).fetch(SINCE)
+            return await BlueskyScraper(cfg, client).fetch(SINCE)
 
-    return asyncio.run(run())
+    return asyncio.run(fetch())
 
 
-def test_author_feed_and_keyword_search():
-    requests = {}
+def feed(*entries):
+    return httpx.Response(200, json={"feed": entries})
 
-    def handler(request):
-        method = request.url.path.rsplit(".", 1)[-1]
-        requests[method] = request.url
-        if method == "getAuthorFeed":
-            return httpx.Response(200, json=feed(post("abc", "First line\nDetails")))
-        return httpx.Response(200, json={"posts": [post("hit")]})
 
-    result = fetch(
-        handler,
-        users=[USER],
-        profile="tech-news",
-        keywords=[dict(SEARCH, sort="top", lang="en", fetch_limit=12)],
+@pytest.mark.parametrize("base", [None, "https://view.test"])
+def test_search_and_feed_route_the_same_uri_by_profile(base):
+    urls = {}
+
+    def serve(request):
+        url = request.url
+        if url.path.endswith("getAuthorFeed"):
+            urls["account"] = url
+            return feed({"post": post()})
+        query = url.params["q"]
+        urls[query] = url
+        return httpx.Response(200, json={"posts": [post(text="Search result")]})
+
+    result = run(
+        serve, users=[dict(AUTHOR, fetch_limit=125)], profile="field",
+        keywords=[{"query": "nest"}, {"query": "spring", "sort": "top", "lang": "en", "profile": "city"}],
+        **({"api_base": base} if base else {}),
     )
-    assert result.status == "success"
-    author, search = result.items
-    url = requests["getAuthorFeed"]
-    assert url.host == "public.api.bsky.app"
-    assert dict(url.params) == {"actor": "jay.bsky.social", "limit": "30", "filter": "posts_no_replies"}
-    assert author.source_type == SourceType.BLUESKY
-    assert author.id == "bluesky:post:did:plc:jay/app.bsky.feed.post/abc"
-    assert str(author.url) == "https://bsky.app/profile/jay.bsky.social/post/abc"
-    assert (author.title, author.content, author.author) == ("First line", "First line\nDetails", "Jay")
-    assert author.metadata == {
-        "handle": "jay.bsky.social",
-        "display_name": "Jay",
-        "likes": 10,
-        "reposts": 2,
-        "replies": 1,
-    }
-    assert sub_source_label(author) == "@jay.bsky.social"
-    assert requests["searchPosts"].host == "api.bsky.app"
-    assert dict(requests["searchPosts"].params) == {
-        "q": "open source",
-        "limit": "12",
-        "sort": "top",
-        "lang": "en",
-        "since": "2026-12-25T12:00:00.000Z",
-    }
-    assert sub_source_label(search) == "search:open source"
-    assert search.profile == "tech-news"
+    first, second = result.items
+    assert first.id == second.id == "bluesky:post:did:plc:bird/app.bsky.feed.post/c1"
+    assert first.profile == "field" and first.title == "Spring migration"
+    assert second.profile == "city" and second.metadata["query"] == "spring"
+    assert str(first.url) == "https://bsky.app/profile/heron.test/post/c1"
+    assert first.author == "Ardea"
+    assert [first.metadata[k] for k in ("likes", "reposts", "replies")] == [10, 2, 1]
+    assert result.successful == 3
+    author, search = urls["account"], urls["spring"]
+    assert author.host == ("view.test" if base else "public.api.bsky.app")
+    assert search.host == ("view.test" if base else "api.bsky.app")
+    assert author.path == "/xrpc/app.bsky.feed.getAuthorFeed"
+    assert search.path == "/xrpc/app.bsky.feed.searchPosts"
+    assert author.params["actor"] == "heron.test" and author.params["limit"] == "100"
+    assert author.params["filter"] == "posts_no_replies"
+    assert search.params["lang"] == "en" and search.params["sort"] == "top"
+    assert search.params["since"].startswith("2025-01-01T00:00:00")
 
 
-@pytest.mark.parametrize("include", [False, True])
-def test_author_filters_and_limit(include):
-    payload = feed(
-        post("old", record={"text": "old", "createdAt": "2026-12-23T00:00:00Z"}),
-        post("low", likeCount=1),
-        post("reply", record={"text": "reply", "reply": {}, "createdAt": "2026-12-26T09:00:00Z"}),
-        post("repost"),
-        post("original"),
-        post("another"),
-        post("over-limit"),
-    )
-    payload["feed"][3]["reason"] = {"$type": "app.bsky.feed.defs#reasonRepost"}
-
-    def handler(request):
-        assert request.url.params["limit"] == "2"
-        assert request.url.params["filter"] == ("posts_with_replies" if include else "posts_no_replies")
-        return httpx.Response(200, json=payload)
-
-    user = dict(USER, exclude_replies=not include, exclude_reposts=not include, min_likes=5, fetch_limit=2)
-    result = fetch(handler, users=[user])
-    assert [p.title for p in result.items] == (["reply", "repost"] if include else ["original", "another"])
-    if include:
-        repost = result.items[1]
-        assert repost.metadata["original_published_at"] == repost.published_at.isoformat()
-        assert "reposted_at" not in repost.metadata
-
-
-def test_repost_time_decides_the_collection_window():
-    old = {"text": "old post", "createdAt": "2026-12-01T00:00:00Z"}
-    payload = feed(post("recent-repost", record=old), post("old-repost", record=old))
-    for entry, reposted_at in zip(payload["feed"], ["2026-12-26T09:00:00Z", "2026-12-24T09:00:00Z"], strict=True):
-        entry["reason"] = {"$type": "app.bsky.feed.defs#reasonRepost", "indexedAt": reposted_at}
-
-    result = fetch(lambda _: httpx.Response(200, json=payload), users=[dict(USER, exclude_reposts=False)])
-
-    item, = result.items
-    assert item.id.endswith("/recent-repost")
-    assert item.published_at == datetime(2026, 12, 26, 9, tzinfo=UTC)
-    assert item.metadata["original_published_at"] == "2026-12-01T00:00:00+00:00"
-    assert item.metadata["reposted_at"] == item.published_at.isoformat()
-
-
-def test_long_post_title_keeps_an_idn_domain_after_a_handle():
-    text = "Following @alice.例え.jp " + "x" * 90
-    result = fetch(
-        lambda _: httpx.Response(200, json=feed(post("idn", text))),
-        users=[USER],
-    )
-    assert result.items[0].title == text[:80]
-
-
-def test_embeds_and_malformed_posts():
-    card = {"external": {"title": "Headline", "description": "Details", "uri": "https://example.com"}}
-    quote = {"record": {"record": {"value": {"text": "Quoted post"}}}}
-    payload = {
-        "posts": [
-            None,
-            {},
-            post("invalid", uri=""),
-            post("bad-date", record={"createdAt": "invalid", "text": "bad"}),
-            post("card", "", embed=card),
-            post("quote", "", embed=quote),
-            post("both", "Read this. " + "x" * 90, embed={**quote, "media": card}),
-        ]
-    }
-    result = fetch(lambda _: httpx.Response(200, json=payload), keywords=[SEARCH])
-    external, quoted, both = result.items
-    assert external.title == "Headline"
-    assert external.content == "Headline\nDetails\nhttps://example.com"
-    assert quoted.title == "Quoted post"
-    assert both.title == "Read this."
-    assert both.metadata["external_url"] == "https://example.com"
-    assert "Headline" in both.content and "Quoted post" in both.content
-
-
-def test_facet_links_append_after_original_text():
-    # Labels and shortened stubs stay as written; the complete URI is
-    # appended only when it is not already in the text or the link card.
-    uri = "https://example.com/very/long/path/to/the/full-article?ref=bluesky"
-    card_uri = "https://example.com/card"
-
-    def facet(url):
-        return {"features": [{"$type": "app.bsky.richtext.facet#link", "uri": url}]}
-
-    label = post("label", "Read Now", embed={"external": {"uri": card_uri, "title": "Card"}})
-    label["record"]["facets"] = [
-        facet(uri), facet(uri), facet(card_uri), facet("javascript:alert(1)"), facet("https://example.com:bad"), facet("https://:443/item"),
+def test_author_limit_applies_to_valid_matches():
+    reply = post("reply")
+    reply["record"]["reply"] = {"parent": {"uri": post()["uri"]}}
+    entries = [
+        None, {"post": None}, {"post": post(uri=None)}, {"post": post(text="")},
+        {"post": post(when="bad")}, {"post": post(when=OLD)}, {"post": reply},
+        {"post": post("boost"), "reason": REPOST}, {"post": post("low", likeCount=9)},
+        {"post": post("pass")}, {"post": post("extra")},
     ]
-    existing = post("already", f"See {uri}")
-    existing["record"]["facets"] = [facet(uri)]
-    payload = {"posts": [label, existing]}
-
-    result = fetch(lambda _: httpx.Response(200, json=payload), keywords=[SEARCH])
-
-    labelled, already = result.items
-    assert labelled.title == "Read Now"
-    assert labelled.content == f"Read Now\n{uri}\n\nCard\n{card_uri}"
-    assert already.content == f"See {uri}"
+    result = run(lambda _: feed(*entries), users=[dict(AUTHOR, min_likes=10, fetch_limit=1)])
+    assert [item.id.split("/")[-1] for item in result.items] == ["pass"]
 
 
-def test_same_uri_keeps_distinct_profiles_and_prefers_config_order():
-    async def handler(request):
-        assert str(request.url).startswith("https://custom.example/api/xrpc/")
-        if "actor" in request.url.params:
-            await asyncio.sleep(0)  # Search completes first.
-            return httpx.Response(200, json=feed(post("shared")))
-        return httpx.Response(200, json={"posts": [post("shared")]})
-
-    result = fetch(
-        handler,
-        api_base="https://custom.example/api/",
-        users=[USER],
-        keywords=[
-            dict(SEARCH, profile="auto"),
-            {"query": "finance", "profile": ["markets", "tech"]},
-            {"query": "other", "profile": ["markets", "tech"]},
-        ],
+def test_repost_uses_time_of_redistribution():
+    result = run(
+        lambda _: feed(
+            {"post": post("ancient", when=OLD), "reason": REPOST},
+            {"post": post("new"), "reason": {**REPOST, "indexedAt": OLD}},
+        ),
+        users=[dict(AUTHOR, exclude_reposts=False)],
     )
-    assert result.successful == 4
-    assert [item.profile for item in result.items] == [None, ["markets", "tech"]]
-    assert [sub_source_label(item) for item in result.items] == ["@jay.bsky.social", "search:finance"]
+    item, = result.items
+    assert item.id.endswith("/ancient")
+    assert item.published_at.isoformat() == item.metadata["reposted_at"] == NEW.replace("Z", "+00:00")
+    assert item.metadata["original_published_at"] == OLD.replace("Z", "+00:00")
 
 
-@pytest.mark.parametrize("header, waits", [("3", [3]), ("60", [60]), ("99999", [])])
-def test_rate_limit_retries_once_within_budget(monkeypatch, header, waits):
+def test_facets_and_quoted_card_do_not_duplicate_links():
+    lead = "See @heron.湿地.中国 for details."
+    original = lead + " More" * 20 + " https://birds.test/list"
+    card_url = "https://birds.test/map"
+    links = ["https://birds.test/list", "https://birds.test/note", card_url,
+             "https://birds.test/note", "file:///tmp/local"]
+    entry = post(text=original, embed={
+        "$type": "app.bsky.embed.recordWithMedia#view",
+        "record": {"record": {"value": {"text": "Quoted counts"}}},
+        "media": {"external": {"uri": card_url, "title": "Map", "description": "Deltas"}},
+    })
+    entry["record"]["facets"] = [
+        {"features": [{"$type": "app.bsky.richtext.facet#link", "uri": uri}]} for uri in links
+    ]
+    result = run(lambda _: feed({"post": entry}), users=[AUTHOR])
+    item, = result.items
+    assert item.title == lead
+    assert item.metadata["external_url"] == card_url
+    assert item.content.startswith(original + "\nhttps://birds.test/note")
+    assert item.content.endswith(f"Map\nDeltas\n{card_url}\n\nQuoted counts")
+    assert all(item.content.count(url) == 1 for url in links[:3])
+    assert "file:" not in item.content
+
+
+@pytest.mark.parametrize(("delay", "attempts", "status"), [
+    ("60", 2, "success"), ("61", 1, "failure"),
+])
+def test_single_retry_within_wait_budget(monkeypatch, delay, attempts, status):
     sleep = AsyncMock()
-    monkeypatch.setattr("src.scrapers.bluesky.asyncio.sleep", sleep)
-    responses = iter(
-        [
-            httpx.Response(429, headers={"Retry-After": header}),
-            httpx.Response(200, json=feed(post("recovered"))),
-        ]
-    )
-    result = fetch(lambda _: next(responses), users=[USER])
-    assert [call.args[0] for call in sleep.await_args_list] == waits
-    assert result.status == ("success" if waits else "failure")
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    calls = []
+
+    def serve(request):
+        calls.append(request.url)
+        if len(calls) == 1:
+            return httpx.Response(429, headers={"Retry-After": delay})
+        return feed({"post": post()})
+
+    result = run(serve, users=[AUTHOR])
+    assert len(calls) == attempts and result.status == status
+    if attempts == 2:
+        sleep.assert_awaited_once_with(60)
+    else:
+        sleep.assert_not_awaited()
 
 
-def test_invalid_or_disabled_targets():
-    with pytest.raises(ValidationError, match="sort"):
-        BlueskyConfig(keywords=[dict(SEARCH, sort="invalid")])
-    handler = AsyncMock()
-    assert fetch(handler, enabled=False, users=[USER]).status == "empty"
-    assert (
-        fetch(
-            handler,
-            users=[{"handle": "@"}, dict(USER, enabled=False)],
-            keywords=[{"query": " "}, dict(SEARCH, enabled=False)],
-        ).status
-        == "empty"
-    )
-    handler.assert_not_called()
+def test_inactive_entries_and_bad_search_do_not_discard_valid_posts():
+    def serve(request):
+        if "q" in request.url.params:
+            return httpx.Response(200, json={"posts": "missing"})
+        return feed({"post": post()})
 
-
-def test_collector_preserves_posts_and_reports_failed_targets():
-    def handler(request):
-        if request.url.params.get("actor") == "jay.bsky.social":
-            return httpx.Response(200, json=feed(post("ok")))
-        return httpx.Response(404)
-
-    config = Config.model_validate(
-        {
-            "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-            "sources": {
-                "hackernews": {"enabled": False},
-                "bluesky": {
-                    "enabled": True,
-                    "users": [USER, {"handle": "missing.test"}],
-                    "keywords": [SEARCH],
-                },
-            },
-        }
-    )
-
-    async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            collector = SourceCollector(config, Console(file=StringIO()), get_icons())
-            ((name, scraper),) = collector._scrapers(client)
-            return await collector.fetch_source(name, scraper, SINCE)
-
-    outcome = asyncio.run(run())
-    assert outcome.source_name == "Bluesky"
-    assert outcome.status == "partial_failure"
-    assert [item.title for item in outcome.items] == ["ok"]
-    assert set(outcome.failures) == {"missing.test", "search:open source"}
+    result = run(serve, users=[AUTHOR, {"handle": "@"}, {"handle": "skip", "enabled": False}],
+                 keywords=[{"query": " "}, {"query": "bad"}])
+    assert result.status == "partial_failure" and len(result.items) == result.successful == 1
+    assert set(result.failures) == {"search:bad"}
+    assert run(serve, enabled=False, users=[AUTHOR]).successful == 0

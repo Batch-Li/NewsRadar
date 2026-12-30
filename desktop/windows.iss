@@ -21,7 +21,6 @@ SetupIconFile={#InputDir}\icon.ico
 
 [Files]
 Source: "{#InputDir}\NewsRadar.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#InputDir}\Horizon-MIT.txt"; DestDir: "{app}"
 Source: "{#InputDir}\COPYRIGHT.md"; DestDir: "{app}"
 
 [Icons]

@@ -18,19 +18,26 @@ from .trend_comments import collect_trend_comments
 BEIJING = timezone(timedelta(hours=8))
 USER_AGENT = f"Mozilla/5.0 (compatible; NewsRadar/{__version__})"
 OKDATA_URL = "https://okdata.online/data/trends/latest.json"
-XHS_FEEDS = (
-    "https://solarhell.github.io/hot-search-crawler/latest.json",
-    "https://raw.githubusercontent.com/solarhell/hot-search-crawler/main/data/latest-hourly.json",
-)
 CHART_NAMES = {
     SourceType.WEIBO: "微博热搜",
     SourceType.ZHIHU: "知乎热榜",
     SourceType.BILIBILI: "B 站全站视频榜",
     SourceType.DOUYIN: "抖音热榜",
-    SourceType.XIAOHONGSHU: "小红书热搜",
+    SourceType.BAIDU: "百度热搜",
+    SourceType.TOUTIAO: "今日头条热榜",
 }
+_SNAPSHOT_SOURCES = CHART_NAMES.keys() - {SourceType.BAIDU, SourceType.TOUTIAO}
+# X and Reddit share the snapshot download through PublicFeedScraper.
+_SNAPSHOT_BOARDS = {source.value for source in _SNAPSHOT_SOURCES} | {"x", "reddit-popular"}
+
 # Each public JSON endpoint supplies a single chart, without a user session.
 _ENDPOINTS = {
+    SourceType.BAIDU: (
+        "https://top.baidu.com/api/board?platform=pc&tab=realtime", "https://top.baidu.com/",
+    ),
+    SourceType.TOUTIAO: (
+        "https://www.toutiao.com/hot-event/hot-board/?origin=toutiao_pc", "https://www.toutiao.com/",
+    ),
     SourceType.WEIBO: (
         "https://weibo.com/ajax/side/hotSearch", "https://weibo.com/",
     ),
@@ -46,11 +53,11 @@ _ENDPOINTS = {
     ),
 }
 _SEARCH_URLS = {
+    SourceType.BAIDU: "https://www.baidu.com/s?wd=",
     SourceType.WEIBO: "https://s.weibo.com/weibo?q=",
     SourceType.ZHIHU: "https://www.zhihu.com/search?type=content&q=",
     SourceType.BILIBILI: "https://search.bilibili.com/all?keyword=",
     SourceType.DOUYIN: "https://www.douyin.com/search/",
-    SourceType.XIAOHONGSHU: "https://www.xiaohongshu.com/search_result?keyword=",
 }
 
 
@@ -74,7 +81,16 @@ class _Entry:
 
 def _native_rows(source: SourceType, payload: dict) -> list:
     data = payload.get("data")
-    if source == SourceType.ZHIHU:
+    if source == SourceType.BAIDU and payload.get("success") is True:
+        cards = data.get("cards") if isinstance(data, dict) else None
+        if not isinstance(cards, list):
+            raise ValueError("Missing Baidu ranking cards")
+        rows = next((card["content"] for card in cards
+                     if isinstance(card, dict) and card.get("component", "rankList") == "rankList"
+                     and isinstance(card.get("content"), list) and card["content"]), None)
+    elif source == SourceType.TOUTIAO and payload.get("status") == "success":
+        rows = data
+    elif source == SourceType.ZHIHU:
         rows = data
     elif source == SourceType.WEIBO and payload.get("ok") == 1:
         rows = data.get("realtime") if isinstance(data, dict) else None
@@ -93,8 +109,24 @@ def _parse_entry(source: SourceType, row: dict, position: int, snapshot: bool) -
     description = _text(row.get("desc")) or _text(row.get("summary")) or _text(row.get("description"))
     if snapshot:
         return _Entry(_text(row.get("zh")), row.get("rank"), _metric(row.get("heat")), description=description)
-    if source == SourceType.XIAOHONGSHU:
-        return _Entry(_text(row.get("title")), row.get("rank"), _metric(row.get("hot")))
+    if source == SourceType.BAIDU:
+        index = row.get("index", position - 1)
+        if type(index) is not int or index < 0:
+            return None
+        return _Entry(_text(row.get("word")), index + 1, _metric(row.get("hotScore")),
+                      description=description)
+    if source == SourceType.TOUTIAO:
+        # Retain the stable topic/article URL, excluding tracking parameters.
+        match = re.fullmatch(r"https://www\.toutiao\.com/(trending|article)/([0-9]{1,24})/?(?:[?#].*)?",
+                             _text(row.get("Url")))
+        if match:
+            resource, identifier = match.groups()
+        else:
+            resource, identifier = "trending", _text(row.get("ClusterIdStr"))
+            if not re.fullmatch(r"[0-9]{1,24}", identifier):
+                return None
+        return _Entry(_text(row.get("Title")), position, _metric(row.get("HotValue")),
+                      f"https://www.toutiao.com/{resource}/{identifier}/")
     if source == SourceType.WEIBO:
         if row.get("is_ad") in (1, "1"):
             return None
@@ -158,10 +190,11 @@ class TrendSnapshots:
         return {
             board["id"]: board for board in payload["boards"]
             if isinstance(board, dict) and isinstance(board.get("id"), str)
+            and board["id"] in _SNAPSHOT_BOARDS
         }
 
     async def get(self, source: SourceType) -> tuple[list, datetime]:
-        return await self.get_board(source.value, 24 if source == SourceType.XIAOHONGSHU else 12)
+        return await self.get_board(source.value, 12)
 
     async def get_board(self, name: str, hours: int) -> tuple[list, datetime]:
         if self._task is None:
@@ -185,42 +218,14 @@ class ChinaTrendsScraper(BaseScraper):
     async def fetch(self, since: datetime) -> FetchResult:
         """Like GitHub Trending, charts describe a snapshot, independent of post age."""
         result = FetchResult()
-        if not self.settings.enabled:
+        if not self.settings.enabled or self.source not in _ENDPOINTS:
             return result
-        if self.source == SourceType.XIAOHONGSHU:
-            for url in XHS_FEEDS:
-                try:
-                    items = await self._xiaohongshu(url)
-                except (ValueError, httpx.HTTPError) as error:
-                    result.fail(url, error)
-                    continue
-                if not result.items or items[0].published_at > result.items[0].published_at:
-                    result.items = items
-                    result.successful = 1
-                if items[0].published_at >= datetime.now(BEIJING) - timedelta(minutes=30):
-                    break
-        elif self.source in _ENDPOINTS:
-            await result.collect("public chart", self._live())
-        if not result.items:
+        await result.collect("public chart", self._live())
+        if not result.items and self.source in _SNAPSHOT_SOURCES:
             await result.collect("okdata.online", self._snapshot())
         if result.items and self.settings.fetch_comments:
             await collect_trend_comments(result, self.settings, self.client, USER_AGENT)
         return result
-
-    async def _xiaohongshu(self, url: str) -> list[ContentItem]:
-        headers = {"User-Agent": USER_AGENT, "Cache-Control": "no-cache", "Accept": "application/json"}
-        response = await self.client.get(url, headers=headers, timeout=4)
-        response.raise_for_status()
-        data = response.json()
-        boards = data.get("boards") if isinstance(data, dict) else None
-        if isinstance(boards, list):
-            for board in boards:
-                if not isinstance(board, dict) or board.get("platform") != self.source.value:
-                    continue
-                if board.get("ok") is True and isinstance(board.get("items"), list):
-                    stamp = _board_time(board, timedelta(hours=2))
-                    return self._items(board["items"], stamp, snapshot=False)
-        raise ValueError("Missing Xiaohongshu chart")
 
     async def _live(self) -> list[ContentItem]:
         url, referer = _ENDPOINTS[self.source]
@@ -230,7 +235,10 @@ class ChinaTrendsScraper(BaseScraper):
         data = response.json()
         if not isinstance(data, dict):
             raise ValueError("Invalid public ranking")
-        return self._items(_native_rows(self.source, data), datetime.now(BEIJING), snapshot=False)
+        rows = _native_rows(self.source, data)
+        if self.source in {SourceType.BAIDU, SourceType.TOUTIAO}:
+            rows = rows[:50]
+        return self._items(rows, datetime.now(BEIJING), snapshot=False)
 
     async def _snapshot(self) -> list[ContentItem]:
         rows, stamp = await self.snapshots.get(self.source)
@@ -241,14 +249,9 @@ class ChinaTrendsScraper(BaseScraper):
         provider = self.source.value
         if snapshot:
             provider = "okdata.online"
-            if self.source == SourceType.XIAOHONGSHU:
-                label = "小红书热点日榜"
             if self.source == SourceType.BILIBILI:
                 label = "B 站热搜"
             label += "（okdata.online）"
-        elif self.source == SourceType.XIAOHONGSHU:
-            provider = "solarhell/hot-search-crawler"
-            label += "（hot-search-crawler）"
         items = []
         seen = set()
         for pos, row in enumerate(rows, 1):
@@ -256,6 +259,8 @@ class ChinaTrendsScraper(BaseScraper):
                 continue
             entry = _parse_entry(self.source, row, pos, snapshot)
             if not entry or not entry.title or type(entry.rank) is not int or entry.rank < 1:
+                continue
+            if self.source == SourceType.BAIDU and entry.rank > len(rows):
                 continue
             url = entry.url or _SEARCH_URLS[self.source] + quote(entry.title, safe="")
             if url in seen or len(url) > 2083:

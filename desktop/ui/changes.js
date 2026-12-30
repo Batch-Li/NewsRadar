@@ -4,7 +4,7 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
   const boards=new Map();
   const day=24*60*60*1000;
   function publicChart(id,p){
-    if(['weibo','zhihu','bilibili','douyin','xiaohongshu'].includes(id))return true;
+    if(['weibo','zhihu','bilibili','douyin','baidu','toutiao'].includes(id))return true;
     const custom={twitter:p.xFeed||p.xUsers||p.xKeywords,reddit:p.reddit||p.redditUsers,github:p.github,hackernews:''};
     return Object.prototype.hasOwnProperty.call(custom,id)&&(p.publicFeeds?p.publicFeeds.includes(id):!custom[id]);
   }
@@ -36,7 +36,7 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
     const comparedSources=[];
     for(const id of prefs.sources){
       const info=health[id];
-      if(info?.status!=='direct'&&!(id==='xiaohongshu'&&info?.status==='published'))continue;
+      if(info?.status!=='direct')continue;
       const group=items.filter(item=>item.platform===id&&item.url);
       if(!group.length)continue;
       const board=boards.get(id);

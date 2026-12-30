@@ -1,75 +1,102 @@
-# The site's languages, in the order the switcher lists them.
-# Add an entry to put a language on the home page and in the switcher: the
-# switcher and the home page section only use data from here, so a language
-# needs no code of its own. A language that has posts but no entry here is
-# still listed, by its code.
-#
-# code      the post's `lang` front matter (e.g. zh)
-# name      the language in its own script (e.g. 中文)
-# dir       ltr or rtl
-# switcher  accessible name of the language switcher, in this language
-# feed      optional: the Atom feed file in docs/ for this language
-# home.*    the labels of this language's section on the home page
 - code: zh
   name: 中文
+  switcher: 中文
   dir: ltr
-  switcher: 选择语言
   feed: feed-zh.xml
   home:
-    intro: "在 NewsRadar 阅读微博、知乎、B 站、抖音和小红书的热点与讨论。"
-    docs: 文档
-    digest: 每日速递
-    subscribe: 订阅中文
-    empty: 暂无内容
+    intro: 阅读每天入选的报道，按日期查找往期简报。
+    digest: 每日简报
+    docs: 使用指南
+    subscribe: 订阅简报
+    empty: 还没有发布中文简报。
+    archive: 往期简报
+    read: 阅读本期
+    recent: 最新一期
+    filter: 按日期或标题查找
+    none: 未找到相符的简报。
+    earlier: 上一期
+    later: 下一期
+    top: 回到顶部
+    jump: 跳至正文
+    choose: 选择语言
+    day: 按日期跳转
+    go: 查看
+    failure: 暂时无法读取索引，请从目录打开简报。
     links:
-      - title: 配置指南
+      - title: 配置简报
         url: configuration
-        note: "AI 提供商、信息源、过滤规则与环境变量替换"
-      - title: 信息源采集器
+        note: 选择订阅内容、语言和投递方式。
+      - title: 接入信息源
         url: scrapers
-        note: "国内热榜与评论采集，以及 GitHub、Hacker News、RSS 和 Reddit 等信息源"
-      - title: 评分系统
+        note: 了解不同平台的采集方式。
+      - title: 内容评分
         url: scoring
-        note: "基于 AI 的内容分析与 0-10 评分体系"
+        note: 查看文章如何按栏目筛选。
 - code: en
   name: English
+  switcher: English
   dir: ltr
-  switcher: Language
   feed: feed-en.xml
   home:
-    intro: "Welcome to NewsRadar, an AI-driven information aggregation system."
-    docs: Documentation
-    digest: Daily Digest
-    subscribe: Subscribe English
-    empty: No posts yet
+    intro: Read the latest selection or look up a past issue by date.
+    digest: Daily briefing
+    docs: Reader’s guide
+    subscribe: Subscribe
+    empty: No English editions have been published yet.
+    archive: Past issues
+    read: Read this issue
+    recent: Latest issue
+    filter: Search by date or title
+    none: No matching issue found.
+    earlier: Previous issue
+    later: Next issue
+    top: Back to top
+    jump: Skip to content
+    choose: Choose a language
+    day: Go to date
+    go: Open
+    failure: Index unavailable. Open the archive to choose an issue.
     links:
-      - title: Configuration Guide
+      - title: Set up your briefing
         url: configuration
-        note: "AI providers, information sources, filtering, and environment variable substitution"
-      - title: Source Scrapers
+        note: Choose subscriptions, languages and delivery options.
+      - title: Connect sources
         url: scrapers
-        note: "How NewsRadar collects content from GitHub, Hacker News, RSS, and Reddit"
-      - title: Scoring System
+        note: See how each platform supplies articles.
+      - title: Article scores
         url: scoring
-        note: "AI-based content analysis and the 0-10 scoring scale"
+        note: Learn how a story qualifies for a section.
 - code: ar
   name: العربية
+  switcher: العربية
   dir: rtl
-  switcher: اللغة
   feed: feed-ar.xml
   home:
-    intro: "مرحباً بك في NewsRadar، وهو نظام يستعين بالذكاء الاصطناعي ليجمع لك المعلومات."
-    docs: أدلة الاستخدام (بالإنجليزية فقط)
+    intro: اقرأ مختارات اليوم أو ابحث عن نشرة سابقة حسب التاريخ.
     digest: النشرة اليومية
-    subscribe: اشترك بالعربية
-    empty: لا توجد نشرات بعد
+    docs: دليل الاستخدام
+    subscribe: اشترك في النشرة
+    empty: لم تصدر نشرة باللغة العربية بعد.
+    archive: الأعداد السابقة
+    read: اقرأ هذا العدد
+    recent: أحدث عدد
+    filter: ابحث بالتاريخ أو العنوان
+    none: لم نعثر على عدد مطابق.
+    earlier: العدد السابق
+    later: العدد التالي
+    top: العودة إلى الأعلى
+    jump: انتقل إلى المحتوى
+    choose: اختر اللغة
+    day: انتقل إلى تاريخ
+    go: افتح
+    failure: تعذّر تحميل الفهرس. اختر العدد من الأرشيف.
     links:
-      - title: دليل الإعداد
+      - title: إعداد النشرة
         url: configuration
-        note: "مزوّدو الذكاء الاصطناعي ومصادر المعلومات والتصفية وقراءة القيم من متغيرات البيئة"
-      - title: مصادر المحتوى
+        note: اختر الاشتراكات واللغات وطرق إرسال النشرة.
+      - title: ربط المصادر
         url: scrapers
-        note: "كيف يستقي NewsRadar مادته من GitHub وHacker News وRSS وReddit"
-      - title: نظام التقييم
+        note: تعرّف على طريقة جمع الأخبار من كل منصة.
+      - title: تقييم المقالات
         url: scoring
-        note: "تحليل المحتوى بالذكاء الاصطناعي ومقياس التقييم من 0 إلى 10"
+        note: تعرّف على معايير اختيار الأخبار لكل قسم.

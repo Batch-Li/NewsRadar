@@ -1,6 +1,6 @@
 # NewsRadar · 毎日のニュースダイジェスト
 
-[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.3.3) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.4.0) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
@@ -16,11 +16,11 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 「今日」、ランキング、ローカル版の一覧で配信元の抜粋を読めます。フォローした語は端末内で原題、訳文、抜粋と照合します。
 
-デスクトップ版と Android 版の「フォロー → 管理 → 編集」では、キーワードごとに微博、知乎、Bilibili、抖音、小紅書、央視網を選べます。保存時と更新時に、選んだサイトにキーワードを送ります。サービス名を選ぶと検索結果を絞り込めます。ログインや認証は各サイトの画面で行います。ミュート中は検索を休止します。ウェブ版では端末内で照合します。
+デスクトップ版と Android 版の「フォロー → 管理 → 編集」では、キーワードごとに微博、知乎、Bilibili、抖音、央視網を選べます。保存時と更新時に、選んだサイトにキーワードを送ります。サービス名を選ぶと検索結果を絞り込めます。ログインや認証は各サイトの画面で行います。ミュート中は検索を休止します。ウェブ版では端末内で照合します。
 
 ## 公開ランキング
 
-ウェブ版は微博、知乎、Bilibili、抖音、小紅書のランキングを 30 分間隔で取得するよう設定されています。サービスを横断して検索し、順位と取得日時を確認して掲載元を開けます。保存済みのランキングには記録時刻を表示します。時刻は北京時間です。
+ウェブ版の初期設定では、微博、知乎、Bilibili、抖音、百度の検索トレンド、今日頭条の 6 つのランキングを 30 分間隔で取得します。サービスを横断して検索し、順位と取得日時を確認して掲載元を開けます。保存済みのランキングには記録時刻を表示します。時刻は北京時間です。
 
 デスクトップ版は起動時と更新時に購読先から情報を取得します。詳細画面には元の順位、反応数、本文とコメントの抜粋を表示します。[機能デモ](https://batch-li.github.io/NewsRadar/demo/)ではサンプルデータを使って購読や配信を設定できます。
 
@@ -43,12 +43,12 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 | 環境 | ファイル | インストール方法 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
-| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.3.3) | APK を開いてインストールします。 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
+| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.4.0) | APK を開いてインストールします。 |
 
-[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/NewsRadar-0.3.3-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.3.3/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-0.4.0-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
 
 Android 版では「マイページ → 更新を確認」（我的 → 检查更新）から最新版を取得できます。起動時にも 1 日 1 回確認します。「下载并安装」をタップし、初回は NewsRadar からのインストールを許可して更新します。購読設定、キー、保存済みのダイジェストは端末に残ります。
 
@@ -56,7 +56,7 @@ Android 版では「マイページ → 更新を確認」（我的 → 检查�
 
 「本地速览」では、モデルの API キーを使わずに見出しとリンクを情報源別に整理し、Markdown 形式でコピーできます。デスクトップ版と Android 版は端末への保存と、日付、本文、種類による履歴検索に対応しています。
 
-「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版では 4 サービスのランキングを直接更新し、小紅書は最新のランキング、1 時間ごとの記録、日次ランキングの順に確認します。RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
+「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版では、標準の 6 つのランキングを各サービスから直接取得します。RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
 
 [![今日のランキングとサービス別のサイドバー](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -83,7 +83,7 @@ Android 版では「マイページ → 更新を確認」（我的 → 检查�
 
 ## 情報源
 
-サイドバーの「情報源」（信息源）で購読先を管理します。サービス名を選ぶと、そのサービスの投稿だけを読めます。
+デスクトップ版、Android 版、コマンドライン版の中国向け設定では、ウェブ版と同じ 6 つのランキングが標準で有効です。アプリの更新時には旧版の初期設定だけを新しい一覧に切り替え、カスタマイズした一覧はそのまま残します。
 
 | 中国のサービス | ランキングの内容 | コメントの取得先 |
 | --- | --- | --- |
@@ -91,11 +91,12 @@ Android 版では「マイページ → 更新を確認」（我的 → 检查�
 | 知乎（Zhihu） | 注目の質問、抜粋、注目度 | 標準の並び順で最初に表示される回答 |
 | Bilibili | 人気動画、投稿者、概要、再生回数 | ランクインした動画の公開コメント欄 |
 | 抖音（Douyin） | 話題、順位、注目度 | 説明文が話題に合う動画 |
-| 小紅書（Xiaohongshu） | 検索トレンド、順位、注目度 | タイトルが話題に合う投稿 |
+| 百度（Baidu） | 人気検索語、順位、百度の検索結果へのリンク | 取得なし |
+| 今日頭条（Toutiao） | 見出し、順位、話題のページや元記事へのリンク | 取得なし |
 
-[中国向けの設定](../../data/config.cn.json)では、Bilibili の上位 3 本の動画からコメントを各 3 件まで取得します。ほかの 4 サービスでは、ログイン済みのブラウザに [OpenCLI](https://github.com/jackwener/opencli) を接続し、[コマンドライン版の設定](../configuration.md#chinese-social-charts)でコメント取得を有効にします。小紅書の最新ランキングと 1 時間ごとの記録は [hot-search-crawler](https://github.com/solarhell/hot-search-crawler) から取得します。日次ランキングと各サービスの予備データは [China Trends](https://github.com/okdataapi/china-trends) が提供しています。
+[中国向けの設定](../../data/config.cn.json)では、Bilibili の上位 3 本の動画からコメントを各 3 件まで取得します。微博、知乎、抖音では、ログイン済みのブラウザに [OpenCLI](https://github.com/jackwener/opencli) を接続し、[コマンドライン版の設定](../configuration.md#chinese-social-charts)でコメント取得を有効にします。微博、知乎、Bilibili、抖音の予備データは [China Trends](https://github.com/okdataapi/china-trends) が提供しています。
 
-デスクトップ版と Android 版では、初回起動時から X の世界トレンド、Reddit の人気投稿、GitHub Trending、Hacker News を読めます。アップデート後も購読設定は残ります。「信息源」または「订阅」で「开启四个热榜」を選び、保存します。
+デスクトップ版と Android 版では、初回起動時から X の世界トレンド、Reddit の人気投稿、GitHub Trending、Hacker News を読めます。海外の 4 つのランキングを再度有効にするには、「信息源」で「开启四个热榜」を選び、保存します。
 
 初回に自動翻訳を有効にすると、更新時に海外の公開ランキングの新しい見出しを中国語に翻訳します。設定したモデルの利用料がかかる場合があります。個別の購読は手動で翻訳します。翻訳ボタンで原文に戻せます。記事の詳細から Google 翻訳も開けます。
 
@@ -118,7 +119,7 @@ Android 版では「マイページ → 更新を確認」（我的 → 检查�
 
 ![記事とコメントの収集、分野ごとの採点、話題の統合と要約、端末への保存と配信](../assets/readme/digest-flow-ja.png)
 
-中国向けの設定では、各ランキングから最大 30 件を取得し、[選定基準](../../profiles/social-trends/analysis.md)に沿って 10 点満点で 5 点以上の候補を残します。同じ欄で話題が重複した場合は、最高点の記事にほかの資料やコメントをまとめます。掲載数は各サービスで最大 6 件、5 つのサービスで合計 30 件までです。
+中国向けの設定では、各ランキングから最大 30 件を取得し、[選定基準](../../profiles/social-trends/analysis.md)に沿って 10 点満点で 5 点以上の候補を残します。同じ欄で話題が重複した場合は、最高点の記事にほかの資料やコメントをまとめます。掲載数は 1 サービスにつき最大 6 件です。
 
 <details>
 <summary>ダイジェストの画面</summary>
@@ -169,12 +170,13 @@ uv run newsradar
 
 ## 関連資料
 
-[プロファイル](../profiles.md) · [本文抽出](../extractors.md) · [過去の記事の検索](../profiles.md#historical-news-search) · [Agent Skill](../agent-skill.md) · [MCP](../../src/mcp/README.md) · [開発ガイド](../../CONTRIBUTING.md) · [第三者ライセンス](../../third_party/licenses/)
+[プロファイル](../profiles.md) · [本文抽出](../extractors.md) · [過去の記事の検索](../profiles.md#historical-news-search) · [Agent Skill](../agent-skill.md) · [MCP](../../src/mcp/README.md) · [開発ガイド](../../CONTRIBUTING.md)
 
 ## 更新履歴
 
 <!-- whats-new:start -->
-- **[v0.3.3 — 小紅書のランキング更新](../../CHANGELOG.md)**
+- **[v0.4.0 — 百度と今日頭条のランキング](../../CHANGELOG.md)**
+- **[v0.3.3 — ランキングの更新と取得日時](../../CHANGELOG.md)**
 - **[v0.3.2 — 複数のサービスでキーワード検索](../../CHANGELOG.md)**
 - **[v0.3.1 — キーワード検索と記事の抜粋](../../CHANGELOG.md)**
 - **[v0.3.0 — フォローと閲覧](../../CHANGELOG.md)**

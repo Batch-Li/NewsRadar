@@ -1,142 +1,66 @@
----
-layout: default
-title: Sign in with ChatGPT
----
-
 # Use your ChatGPT plan
 
-NewsRadar supports OpenAI's official **Sign in with ChatGPT / ChatGPT plan usage**
-preview through the optional `openai-chatgpt` provider. Eligible Plus and Pro
-users can authorize NewsRadar to use their plan without setting `OPENAI_API_KEY`.
-Availability depends on the selected account, workspace, model, and OpenAI's
-current eligibility rules. The regular `openai` provider continues to use API billing.
+Choose `openai-chatgpt` for a ChatGPT account that permits plan usage. The separate `openai` provider reads an API key. Plan access depends on the account and the models returned at sign-in.
 
 ## Connect and verify
 
-Update the project environment with `uv sync`, then run:
+Install dependencies with `uv sync`. Use `uv run newsradar-wizard` for guided setup or run the following commands from the same user account that will generate briefings.
 
-```bash
-uv run newsradar-chatgpt login
+```sh
+uv run newsradar-chatgpt login --enable-plan
+uv run newsradar-chatgpt status
 uv run newsradar-chatgpt models
-uv run newsradar-chatgpt check --model MODEL_SLUG
 ```
 
-The login command opens the system browser. Authorize ChatGPT plan usage there;
-identity sign-in alone does not grant inference access. Use the exact model slug
-returned by `models`, rather than an API model name from another configuration.
-`check` performs one real, small JSON request using your plan and verifies that
-the response completed successfully.
+Review the consent screen in the browser. Signing in establishes identity. Inference also needs the plan permission requested by `--enable-plan`. If the browser does not launch, add `--no-browser` and open the displayed URL on the machine running the command. The callback uses the loopback interface. Keep the URL and callback private.
 
-For interactive setup, choose `openai-chatgpt` in `uv run newsradar-wizard`. It
-handles login and shows the account's model catalog. For manual setup, replace
-the `ai` section in your existing configuration:
+Choose a model slug from `models`. To make one real inference request, substitute that slug in `uv run newsradar-chatgpt check --model MODEL_SLUG`. This uses plan capacity.
+
+Replace the `ai` section of your configuration with the following, substituting the chosen model and saved client ID. Omit `chatgpt_account` to use the active account.
 
 ```json
 {
   "ai": {
     "provider": "openai-chatgpt",
     "model": "MODEL_SLUG",
-    "languages": ["zh"]
+    "chatgpt_account": "CLIENT_ID",
+    "languages": ["en"]
   }
 }
 ```
 
-`api_key_env` is omitted or empty. `ai.chatgpt_account` can optionally name a
-saved client ID from `newsradar-chatgpt accounts`; the wizard records it so the
-configuration stays tied to the selected registration. Without it, a new run
-uses the active account. Refresh the model selection after switching accounts.
-The CLI keeps that account across its AI stages; staged MCP runs retain the
-selected registration ID in run metadata so changing the active account does
-not redirect an existing run.
+Leave out `base_url`, `extra_body`, API key settings and any embedded credentials. For a [model list](configuration.md#ai-providers), put the provider, model and account in one entry and keep languages at the `ai` level.
 
 ## Account commands
 
-```bash
-uv run newsradar-chatgpt status
-uv run newsradar-chatgpt accounts
-uv run newsradar-chatgpt login --new-account
-uv run newsradar-chatgpt select CLIENT_ID
-uv run newsradar-chatgpt login --account CLIENT_ID
-uv run newsradar-chatgpt logout --account CLIENT_ID
-```
+Append these arguments to `uv run newsradar-chatgpt`.
 
-`status`, `models`, and `check` also accept `--account CLIENT_ID`. If plan usage
-was not granted, explicitly request it with `login --enable-plan` (plus
-`--account` when needed). `login --no-browser` prints a URL to open in a browser
-on the same machine. The callback uses `127.0.0.1` on an available local port.
-
-Logout attempts to revoke the renewable session, clears local tokens, and keeps
-the registration and host ID for reconnecting. If remote revocation could not be
-confirmed, the command reports it. Access and limits can also be managed at
-[ChatGPT Settings → Usage](https://chatgpt.com/settings/usage).
+| Arguments | Effect |
+| --- | --- |
+| `accounts` | List registrations and identify the active one. |
+| `select CLIENT_ID` | Change the default for subsequent use. |
+| `status --account CLIENT_ID` | Inspect one account's connection and permissions. |
+| `login --new-account --enable-plan` | Register an additional account. |
+| `login --account CLIENT_ID --enable-plan` | Reconnect an existing registration with its original identity. |
+| `models --account CLIENT_ID` | Query that account's model catalog. |
+| `logout --account CLIENT_ID` | End the session while retaining the registration for future reconnection. |
+| `init` | Initialize this runtime's host identity. |
 
 ## Storage, scheduled runs, and self-hosting
 
-By default, state lives in `~/.config/newsradar/chatgpt/`, or under
-`$XDG_CONFIG_HOME/newsradar/chatgpt/`. `NEWSRADAR_CHATGPT_AUTH_DIR` overrides this
-location. `credentials.json` contains account registrations and tokens;
-`host.json` contains this installation's stable host ID. Keep both outside the
-repository. Credential writes are atomic and owner-only on Unix, and a file lock
-serializes refreshes across threads and processes.
+The default directory is `$XDG_CONFIG_HOME/newsradar/chatgpt/` or `~/.config/newsradar/chatgpt/`. Set `NEWSRADAR_CHATGPT_AUTH_DIR` to use another private directory. Protect `credentials.json` and `host.json` from other users, version control, shared logs and build artifacts.
 
-Access tokens expire after one hour. NewsRadar refreshes them near expiry and saves
-the replacement refresh token. Current refresh tokens last 30 days, with a new
-30-day lifetime after a successful refresh. Revoked or expired sessions require
-login again. Network failures retain saved credentials.
-
-For a persistent self-hosted VM or container, follow the
-[official VM procedure](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms):
-
-1. Run `uv run newsradar-chatgpt init` on the destination to create its own host ID.
-2. Complete OAuth locally using NewsRadar and the intended account/workspace.
-3. Transfer `credentials.json` to the destination over SSH or another protected
-   channel. Preserve its owner-only access and the destination's `host.json`.
-4. Let the destination own subsequent token refreshes. Avoid using the copied
-   session from two independent credential stores; reconnect locally if needed.
-5. Run `check` from the actual scheduled account/container before scheduling a digest.
-
-Persist the auth directory across container restarts. The scheduled process must
-use the same auth directory and have write access for refreshes. A VM callback
-URL cannot be completed simply by opening it on a different computer.
-
-This integration targets user-operated local and self-hosted installations.
-OpenAI documents a separate access process for paid or remotely hosted apps.
+For scheduled tasks, use the same account, environment and writable credentials directory used at login. Pin the client ID for predictable selection. An MCP run keeps its account across stages even if the active account changes. Initialize a separate runtime with `init` before following the [self-hosting instructions](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms). Keep each runtime's host identity separate.
 
 ## Preview behavior and failures
 
-NewsRadar uses `POST https://api.openai.com/v1/responses`, `store: false`, and
-`stream: true`. It maps the system prompt to `instructions`, waits for
-`response.completed`, and returns text to the existing classification, scoring,
-enrichment, and JSON-validation code. Partial, failed, and incomplete responses
-are never accepted as completed results.
+NewsRadar sends streamed Responses requests with storage disabled. The client waits for a completed response before accepting generated text. Do not rely on the usual API-key controls for temperature, output token limits or arbitrary request fields in this mode.
 
-The current preview does not accept `temperature` or `max_output_tokens`.
-Consequently, NewsRadar's `temperature` and `max_tokens` settings (including
-per-call overrides) are not sent by this provider. Custom API endpoints and
-`extra_body` are rejected. Model choices come from the connected account's catalog.
-
-Plan usage is subject to shared and app-specific limits. On a usage-limit,
-permission, or account-eligibility failure, NewsRadar stops the AI stage instead of
-retrying every item or switching that request to API billing. In-flight batch
-tasks are cancelled; requests already accepted by the server may still consume
-usage. Temporary service failures retain bounded stage retries. These failure
-conditions can arrive after streaming has started.
-
-If configuring `provider_chain`, set `ai.provider` to `openai-chatgpt` to supply
-its selected model and account. Terminal plan/authentication errors stop the
-chain; ordinary transient failures follow the explicitly configured fallback chain.
-
-MCP/Skill `validate_config` reports local connection and permission state in
-`ai.auth`; it does not prove account eligibility, current allowance, or successful
-inference. Use `newsradar-chatgpt check` for that verification.
+- **Connected but inference fails** — Check plan permission, then verify the model against the same account's catalog.
+- **Session expired or revoked** — Reconnect the saved registration. A temporary network problem can often be retried without signing in again.
+- **Usage limit reached** — Check [account usage](https://chatgpt.com/settings/usage). Plan limits stop the batch without switching billing paths.
+- **Scheduled job fails** — Compare its home directory and account selection with the working terminal. The configuration validator can check local readiness. Only a live request confirms inference.
 
 ## References
 
-- [Official overview](https://developers.openai.com/siwc/token-sharing-open-source)
-- [Registration and sign-in](https://developers.openai.com/siwc/token-sharing-open-source/sign-in)
-- [Accounts and token renewal](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions)
-- [Models and inference](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
-- [Preview limitations](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)
-
-The implementation follows the public protocol and uses the Python OpenAI SDK,
-PyJWT, and filelock. It does not incorporate the Node.js SIWC DevKit source.
+See the provider's [sign-in flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in), [session handling](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions), [model access](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) and [preview limits](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations).

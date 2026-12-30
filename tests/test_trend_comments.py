@@ -59,9 +59,6 @@ def test_public_video_comment_limit_and_failure_isolation():
      ["search", "post", "comments"], "https://weibo.com/detail/1234"),
     ("douyin", None, [[{"desc": "#今日话题#", "url": "https://www.douyin.com/video/1234"}]],
      ["search", "comments"], "https://www.douyin.com/video/1234"),
-    ("xiaohongshu", None, [[{"title": "今日话题", "url":
-     "https://www.xiaohongshu.com/search_result/123456789012345678901234?xsec_token=fixture-only"}]],
-     ["search", "comments"], "https://www.xiaohongshu.com/explore/123456789012345678901234"),
     ("bilibili", "https://www.bilibili.com/video/BV123", [],
      ["comments"], "https://www.bilibili.com/video/BV123"),
 ])
@@ -80,16 +77,15 @@ def test_opencli_discussions(monkeypatch, platform, url, responses, commands, li
     config = TrendConfig(fetch_comments=3, comment_provider="opencli")
     asyncio.run(trend_comments.collect_trend_comments(result, config, None, "test"))
     assert calls == commands and item.metadata["discussion_url"] == link
-    assert "fixture-only" not in item.model_dump_json()
     assert [c.text for c in item.comments] == ["观点"]
     assert item.comments[0].source_type == SourceType(platform)
 
 
 def test_unrelated_posts_and_sensitive_errors(monkeypatch):
-    item = make_item("xiaohongshu")
+    item = make_item("weibo")
     result = FetchResult([item], successful=1)
     config = TrendConfig(fetch_comments=1, comment_provider="opencli")
-    monkeypatch.setattr(trend_comments, "_opencli", lambda *args: [{"title": "无关"}])
+    monkeypatch.setattr(trend_comments, "_opencli", lambda *args: [{"title": "无关", "id": "1234"}])
     asyncio.run(trend_comments.collect_trend_comments(result, config, None, "test"))
     assert not item.comments and not result.failures
 

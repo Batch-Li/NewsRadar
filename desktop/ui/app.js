@@ -9,8 +9,7 @@
   const all = selector => Array.from(document.querySelectorAll(selector));
   const esc = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const brands = {
-    weibo:'微博', zhihu:'知乎', bilibili:'B 站',
-    douyin:'抖音', xiaohongshu:'小红书',
+    ...window.newsDomestic,
     twitter:'X', reddit:'Reddit', github:'GitHub',
     hackernews:'Hacker News', rss:'RSS', telegram:'Telegram',
     bluesky:'Bluesky', mastodon:'Mastodon', google_news:'Google News',gdelt:'GDELT'
@@ -41,11 +40,13 @@
     if(id==='cctv')return icon('search',16);
     return Object.hasOwn(brands,id)?`<span class="badge ${id}" aria-hidden="true"></span>`:'';
   }
-  const ids=Object.keys(brands).filter((id,i)=>!mobile||i<10);
   const globalCharts={twitter:'全球趋势',reddit:'热门帖子',github:'每日趋势',hackernews:'首页热门'};
+  const domestic=Object.keys(window.newsDomestic);
+  const overseasIds=mobile?[...Object.keys(globalCharts),'rss']:Object.keys(brands).filter(id=>!domestic.includes(id));
+  const ids=[...domestic,...overseasIds];
   let translation=web?null:window.newsTranslations();
   let autoDue=false,autoBusy=false;
-  const overseas=id=>ids.indexOf(id)>=5;
+  const overseas=id=>overseasIds.includes(id);
   let showChinese=false, translationPlan;
   const displayText=(item,text)=>showChinese&&overseas(item.platform)?translation.read(text)||text:text;
   function translateButton(){
@@ -102,7 +103,11 @@
     if(demo) return window.previewApi(action,data);
     const res=await window.pywebview.api.invoke(action,data);
     if(!res.ok) throw new Error(res.error);
-    return res.value;
+    const result=res.value;
+    if(Array.isArray(result?.prefs?.sources))result.prefs.sources=result.prefs.sources.filter(id=>ids.includes(id));
+    if(Array.isArray(result?.items)&&['state','refresh','generate'].includes(action))
+      result.items=result.items.filter(item=>ids.includes(item.platform));
+    return result;
   }
   function nav(id) {
     const active=state.page===id && !state.source;
@@ -120,8 +125,8 @@
       <div class="bottom"><button data-act="demo">${icon('digest')}功能演示</button>
       <button data-act="repo">${icon('open')}GitHub</button>${about}</div>`;
     return `${logo}<div class="side-scroll">${(demo?['today','digest','history']:['overview','following','today','digest','me']).map(nav).join('')}
-    <h3>国内平台</h3>${sources(ids.slice(0,5))}
-    <h3>海外与订阅</h3>${sources(ids.slice(5,9))}${sources(ids.slice(9).filter(id=>state.prefs.sources.includes(id)))}</div>
+    <h3>国内平台</h3>${sources(domestic)}
+    <h3>海外与订阅</h3>${sources(overseasIds.filter(id=>globalCharts[id]||state.prefs.sources.includes(id)))}</div>
     <div class="bottom">${['feeds','push','settings'].map(nav).join('')}${about}</div>`;
   }
   function toolbar() {
@@ -281,7 +286,6 @@
   function detail(index) {
     const item=state.items[index];
     if(!demo)reader.mark(item);
-    const search=/^https:\/\/(?:x\.com\/search\?|www\.reddit\.com\/search\/\?|s\.weibo\.com\/weibo\?|www\.xiaohongshu\.com\/search_result\?|search\.bilibili\.com\/|www\.douyin\.com\/search\/|www\.zhihu\.com\/search\?)/.test(item.url||'');
     $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section role="dialog" aria-modal="true" aria-label="热点详情" class="drawer">
       <div class="detailnav"><span class="source">${badge(item.platform)}${brands[item.platform]}</span><button class="bare" aria-label="关闭" data-act="close">${icon('x')}</button></div>
       <h2>${esc(displayText(item,item.title))}</h2>
@@ -289,7 +293,7 @@
       <div class="muted">${mark(item,true)}${[item.rank?'第 '+item.rank+' 名':'',item.author,item.metric,item.time].filter(Boolean).map(esc).join('　·　')}</div>
       ${item.relative?`<div class="basis"><strong>${percentile(item.relative)}</strong><span>${esc(item.relative.basis)}</span></div>`:''}
       ${item.detail?`<p>${esc(displayText(item,item.detail))}</p>`:''}
-      ${demo?'':`<button class="text" data-link="${esc(item.url)}">${search?'相关搜索':charts?'打开来源':'查看原文'} ${icon('open',16)}</button>`}
+      ${demo?'':`<button class="text" data-link="${esc(item.url)}">${reader.sourceAction(item.url,charts?'打开来源':'查看原文')} ${icon('open',16)}</button>`}
       ${demo?'':reader.controls(item)}
       ${item.comments.length?`<h3>评论摘选</h3>${item.comments.map(c=>`<blockquote>${esc(c.text)}<small>${c.likes!=null?esc(c.likes)+' 赞':''}</small></blockquote>`).join('')}
       ${item.discussion&&!demo?`<button class="text" data-link="${esc(item.discussion)}">查看讨论 ${icon('open',16)}</button>`:''}`:''}
@@ -387,8 +391,8 @@
       return `<div class="group">${list.map(id=>`<div id="feed-${id}" class="feed">${toggle('feed-'+id,`<span class="source">${badge(id)}${brands[id]}</span>`,p.sources.includes(id))}
         <div class="sub">${choices(id)}</div></div>`).join('')}</div>`;
     }
-    return '<h2>国内平台</h2>'+group(ids.slice(0,5))+
-      '<h2 class="international">海外与订阅<button type="button" class="text" data-act="enable-global">开启四个热榜</button></h2>'+group(ids.slice(5));
+    return '<h2>国内平台</h2>'+group(domestic)+
+      '<h2 class="international">海外与订阅<button type="button" class="text" data-act="enable-global">开启四个热榜</button></h2>'+group(overseasIds);
   }
   function syncGlobal(){
     const button=$('[data-act="enable-global"]');

@@ -1,11 +1,11 @@
 name: CI
 
-on:
-  push:
-    branches: [main]
+'on':
   pull_request:
     branches: [main]
-  workflow_dispatch:
+  push:
+    branches: [main]
+  workflow_dispatch: {}
 
 permissions:
   contents: read
@@ -13,47 +13,42 @@ permissions:
 jobs:
   test:
     name: Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
     strategy:
-      fail-fast: false
       matrix:
-        python-version: ["3.12", "3.13"]
-
+        python-version: ['3.12', '3.13']
+      fail-fast: false
+    timeout-minutes: 15
+    runs-on: ubuntu-latest
     steps:
-      - name: Check out code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: Set up uv and select Python
-        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
-          version: "0.13.10"
           python-version: ${{ matrix.python-version }}
+          version: '0.13.10'
           enable-cache: true
-          cache-dependency-glob: uv.lock
           cache-suffix: ${{ matrix.python-version }}
+          cache-dependency-glob: uv.lock
 
-      - name: Check lockfile
-        run: uv lock --check
-
-      - name: Install dependencies
-        run: uv sync --locked --extra dev
-
-      - name: Check CLI version
-        run: uv run --locked --extra dev newsradar --version
-
-      - name: Test browser and Android readers offline
-        if: matrix.python-version == '3.12'
+      - name: Verify dependency resolution and install the test environment
         run: |
-          node --check desktop/ui/app.js
-          node --check android/src/main/assets/phone.js
-          node --check desktop/ui/reader.js
+          uv lock --check
+          uv sync --locked --extra dev
+
+      - name: Verify the installed command and run the Python suite
+        run: |
+          uv run --no-sync newsradar --version
+          uv run --no-sync python -m pytest
+
+      - name: Check shared reader code and run local browser tests
+        run: |
+          for file in desktop/ui/{app,reader,library}.js android/src/main/assets/phone.js
+          do
+            node --check "$file"
+          done
           node --test tests/*.test.cjs
 
-      - name: Run tests
-        run: uv run --locked --extra dev pytest
-
-      - name: Build source distribution and wheel
+      - name: Build both Python package formats
         run: uv build

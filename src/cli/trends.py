@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from datetime import datetime, timezone
+from pathlib import Path
 
 from rich.console import Console
 
@@ -16,10 +17,13 @@ from .icons import get_icons
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Print Chinese social charts as Markdown")
-    parser.add_argument("-c", "--config", default="data/config.cn.json")
+    parser.add_argument("-c", "--config", type=Path)
     args = parser.parse_args()
+    selected = args.config or Path("data/config.cn.json")
+    if args.config is None and not selected.exists():
+        selected = Path(__file__).resolve().parents[1] / "_defaults" / selected.name
     try:
-        config = StorageManager(config_path=args.config).load_config()
+        config = StorageManager(config_path=str(selected)).load_config()
     except ConfigError:
         # Validation messages may contain expanded environment variables.
         parser.error("Invalid configuration. Check the JSON and source settings.")

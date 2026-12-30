@@ -2,39 +2,25 @@
   "id": "flightsim-news",
   "name": "Flight Simulation News",
   "display_names": {
-    "fr": "Actualité simulation de vol",
-    "zh": "飞行模拟新闻",
-    "ru": "Новости авиасимуляторов",
-    "ar": "أخبار محاكاة الطيران"
+    "ar": "مستجدات محاكيات الطيران",
+    "fr": "Actualité de la simulation de vol",
+    "ru": "События в мире авиасимуляторов",
+    "zh": "模拟飞行动态"
+  },
+  "content": {
+    "sampling": "prefix",
+    "analysis_max_chars": 1000,
+    "enrichment_max_chars": 8000
   },
   "match": "match.md",
   "analysis": "analysis.md",
   "enrichment": {
-    "prompt": "enrichment.md",
     "blocks": [
-      {
-        "id": "summary",
-        "type": "section",
-        "tools": [],
-        "primary": true
-      },
-      {
-        "id": "background",
-        "type": "section",
-        "tools": ["history_search", "web_search"]
-      },
-      {
-        "id": "what_it_means_for_simmers",
-        "type": "section",
-        "tools": ["web_search"],
-        "optional": true
-      },
-      {
-        "id": "community_discussion",
-        "type": "section",
-        "tools": [],
-        "optional": true
-      }
-    ]
+      { "id": "summary", "primary": true, "tools": [], "type": "section" },
+      { "id": "background", "tools": ["history_search", "web_search"], "type": "section" },
+      { "id": "what_it_means_for_simmers", "optional": true, "tools": ["web_search"], "type": "section" },
+      { "id": "community_discussion", "optional": true, "tools": [], "type": "section" }
+    ],
+    "prompt": "enrichment.md"
   }
 }

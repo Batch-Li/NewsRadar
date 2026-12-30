@@ -1,18 +1,15 @@
-"""Resolve processing profiles for fetched content."""
+"""Choose the editorial profile and manage the lifetime of derived item data."""
 
 import logging
 
 from pydantic import BaseModel, Field, ValidationError
 
-from .client import AIClient
-from .errors import AIProviderUnavailableError
-from .prompting.classification import (
-    classification_system_prompt,
-    classification_user_prompt,
-)
-from .utils import parse_json_response
 from ..models import ClassificationResult, ContentItem, ProcessingResult
 from ..processing.profiles import LoadedProfile, ProfileRegistry
+from .client import AIClient
+from .errors import AIProviderUnavailableError
+from .prompting.classification import classification_system_prompt, classification_user_prompt
+from .utils import parse_json_response
 
 logger = logging.getLogger(__name__)
 
@@ -24,102 +21,69 @@ class ClassificationResponse(BaseModel):
 
 
 class ContentClassifier:
-    """Choose a profile from explicit source configuration or AI matching."""
-
     def __init__(self, client: AIClient, profiles: ProfileRegistry):
         self.client = client
         self.profiles = profiles
 
     async def resolve(self, item: ContentItem) -> LoadedProfile:
-        if isinstance(item.profile, list):
-            candidate_ids = self.profiles.candidate_ids(item.profile)
-            requested_id = None
-        else:
-            candidate_ids = None
-            requested_id = (item.profile or "auto").strip()
-        if (
-            item.processing
-            and item.processing.classification.method == "ai_match"
-            and (
-                requested_id == "auto"
-                or requested_id == item.processing.classification.profile
-                or (
-                    candidate_ids is not None
-                    and item.processing.classification.profile in candidate_ids
-                )
-            )
-        ):
-            return self.profiles.get(item.processing.classification.profile)
-        if requested_id and requested_id != "auto":
-            profile = self.profiles.get(requested_id)
-            classification = ClassificationResult(
-                profile=profile.id,
-                method="source_override",
-            )
-            if item.processing is None:
-                item.processing = ProcessingResult(classification=classification)
-            else:
-                profile_changed = item.processing.classification.profile != profile.id
-                item.processing.classification = classification
-                if profile_changed:
-                    item.processing.analysis = None
-                    item.processing.artifacts.clear()
+        route = item.profile
+        candidates = self.profiles.candidate_ids(route) if isinstance(route, list) else None
+        explicit = route.strip() if isinstance(route, str) else ""
+        previous = item.processing
+        cached = previous.classification if previous is not None else None
+
+        if explicit and explicit != "auto":
+            profile = self.profiles.get(explicit)
+            override = ClassificationResult(profile=profile.id, method="source_override")
+            if cached is None or cached.profile != profile.id:
+                item.processing = ProcessingResult(classification=override)
+            elif cached.method == "source_override":
+                previous.classification = override
             return profile
 
+        if cached and cached.method == "ai_match":
+            if candidates is None or cached.profile in candidates:
+                return self.profiles.get(cached.profile)
+
         try:
-            result = await self._classify(item, candidate_ids)
-            profile = self.profiles.get(result.profile)
-            classification = ClassificationResult(
-                profile=profile.id,
-                method="ai_match",
-                confidence=result.confidence,
-                reason=result.reason,
-            )
+            answer = await self._classify(item, candidates)
         except AIProviderUnavailableError:
             raise
         except Exception as exc:
-            fallback_id = (
-                self.profiles.default_profile
-                if candidate_ids is None
-                or self.profiles.default_profile in candidate_ids
-                else candidate_ids[0]
-            )
-            logger.warning(
-                "Could not classify %s; using %s: %s",
-                item.id,
-                fallback_id,
-                exc,
-            )
-            profile = self.profiles.get(fallback_id)
-            classification = ClassificationResult(
-                profile=profile.id,
-                method="ai_match",
+            fallback = self.profiles.default_profile
+            if candidates is not None and fallback not in candidates:
+                fallback = candidates[0]
+            logger.warning("Classification failed for %s, selecting %s (%s)",
+                           item.id, fallback, type(exc).__name__)
+            answer = ClassificationResponse(
+                profile=fallback,
                 confidence=0,
-                reason=f"Classification failed; used fallback profile {profile.id}: {exc}",
+                reason=f"Classification failed. Used fallback profile {fallback} ({exc}).",
             )
 
-        item.processing = ProcessingResult(classification=classification)
+        profile = self.profiles.get(answer.profile)
+        item.processing = ProcessingResult(
+            classification=ClassificationResult(method="ai_match", **answer.model_dump())
+        )
         return profile
 
     async def _classify(
-        self,
-        item: ContentItem,
-        candidate_ids: tuple[str, ...] | None = None,
+        self, item: ContentItem, candidate_ids: tuple[str, ...] | None = None
     ) -> ClassificationResponse:
-        response = await self.client.complete(
+        raw = await self.client.complete(
             system=classification_system_prompt(),
             user=classification_user_prompt(item, self.profiles, candidate_ids),
         )
-        parsed = parse_json_response(response)
-        if not isinstance(parsed, dict):
+        payload = parse_json_response(raw)
+        if payload is None:
             raise ValueError("classifier did not return an object")
         try:
-            result = ClassificationResponse.model_validate(parsed)
+            choice = ClassificationResponse.model_validate(payload)
         except ValidationError as exc:
             raise ValueError("invalid classifier response") from exc
-        allowed_ids = set(candidate_ids) if candidate_ids is not None else self.profiles.ids
-        if result.profile not in allowed_ids:
+        allowed = self.profiles.ids if candidate_ids is None else candidate_ids
+        if choice.profile not in allowed:
             raise ValueError(
-                f"classifier selected profile outside the allowed catalog: {result.profile}"
+                f"classifier selected profile outside the allowed catalog: {choice.profile}"
             )
-        return result
+        return choice

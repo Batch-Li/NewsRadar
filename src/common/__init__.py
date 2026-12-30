@@ -1,1 +1,1 @@
-"""Shared helpers independent of NewsRadar's pipeline and data models."""
+"""Shared parsing, persistence, and network policies for NewsRadar."""

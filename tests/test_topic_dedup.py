@@ -1,334 +1,122 @@
+"""A model proposes clusters. Selection and attribution stay deterministic."""
+
 import asyncio
-import json
 from datetime import datetime, timezone
+from io import StringIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from rich.console import Console
 import pytest
+from rich.console import Console
 
-import src.orchestrator as orchestrator_module
 from src.ai.errors import AIProviderUnavailableError
-from src.models import (
-    ClassificationResult,
-    Comment,
-    Config,
-    ContentAnalysis,
-    ContentItem,
-    ProcessingResult,
-    SourceType,
-)
-from src.orchestrator import NewsRadarOrchestrator
-from src.processing.content import render_comments
-from src.processing.deduplication import merge_content
+from src.cli.icons import get_icons
+from src.models import Comment, Config, ContentItem
+from src.processing.content import render_visible_content
+from src.processing.deduplication import merge_content, merge_topic_groups
+from src.processing.selection import DigestSelector
 
 
-def make_item(
-    item_id: str,
-    score: float,
-    *,
-    content: str | None = None,
-    comments: list[Comment] | None = None,
-    source_type: SourceType = SourceType.RSS,
-) -> ContentItem:
+def clip(code, score, source="rss", body=None, comments=()):
     return ContentItem(
-        id=item_id,
-        source_type=source_type,
-        title=f"title {item_id}",
-        url=f"https://example.com/{item_id}",
-        content=content,
-        comments=comments or [],
-        published_at=datetime.now(timezone.utc),
-        profile="tech-news",
-        processing=ProcessingResult(
-            classification=ClassificationResult(
-                profile="tech-news", method="source_override"
-            ),
-            analysis=ContentAnalysis(score=score, reason="test", summary=item_id),
-        ),
+        id=code, title=f"[/green] {code}", source_type=source,
+        url=f"https://station.test/{code}", content=body, comments=list(comments),
+        published_at=datetime(2024, 2, 28, tzinfo=timezone.utc),
+        processing={
+            "classification": {"profile": "science-news", "method": "ai_match"},
+            "analysis": {"score": score, "summary": f"Study {code}", "reason": "Fieldwork", "tags": ["ice"]},
+        },
     )
 
 
-class FakeClient:
-    def __init__(self, response: dict) -> None:
-        self.response = response
-
-    async def complete(self, **kwargs):  # type: ignore[no-untyped-def]
-        return json.dumps(self.response)
-
-
-def make_orchestrator() -> NewsRadarOrchestrator:
-    config = Config.model_validate({
-        "ai": {"provider": "openai", "model": "test", "api_key_env": "TEST_API_KEY"},
-        "sources": {},
-    })
-    return NewsRadarOrchestrator(config, SimpleNamespace(), console=Console(record=True))
-
-
-def run_dedup(monkeypatch, items, response):  # type: ignore[no-untyped-def]
-    monkeypatch.setattr(orchestrator_module, "create_ai_client", lambda config: FakeClient(response))
-    return asyncio.run(make_orchestrator().merge_topic_duplicates(items, log=False))
+def select(rows, answer):
+    config = Config(ai={"provider": "openai", "model": "test", "api_key_env": "UNUSED"}, sources={})
+    endpoint = AsyncMock()
+    if isinstance(answer, Exception):
+        endpoint.side_effect = answer
+    else:
+        endpoint.return_value = answer
+    analyzer = SimpleNamespace(client=SimpleNamespace(complete=endpoint))
+    log = StringIO()
+    selector = DigestSelector(config, Console(file=log, width=160), get_icons("ascii"), lambda: analyzer)
+    selected = asyncio.run(selector.merge_topic_duplicates(rows))
+    endpoint.assert_awaited_once()
+    return selected, log.getvalue(), endpoint.await_args
 
 
-def test_primary_is_highest_score_regardless_of_model_order(monkeypatch) -> None:
-    items = [make_item("high", 9.0), make_item("low", 8.0)]
-    result = run_dedup(monkeypatch, items, {"duplicates": [[1, 0]]})
-
-    assert [item.id for item in result] == ["high"]
-
-
-def test_brackets_in_merged_titles_are_printed_as_text(monkeypatch) -> None:
-    items = [make_item("high", 9.0), make_item("low", 8.0)]
-    items[0].title = "Next.js breaks [/app] routing"
-    items[1].title = "[p] Next.js routing [/docs]"
-    monkeypatch.setattr(
-        orchestrator_module, "create_ai_client", lambda config: FakeClient({"duplicates": [[0, 1]]})
-    )
-    orchestrator = make_orchestrator()
-
-    result = asyncio.run(orchestrator.merge_topic_duplicates(items))
-
-    assert result == [items[0]]
-    output = orchestrator.console.export_text()
-    assert "keep [0] Next.js breaks [/app] routing" in output
-    assert "drop [1] [p] Next.js routing [/docs]" in output
+@pytest.mark.parametrize("indices", ["0,1", "1,0"])
+def test_model_cannot_override_scores_and_markup_is_literal(indices):
+    rows = [clip("drift", 6), clip("fjord", 9)]
+    selected, output, call = select(rows, '{"duplicates":[[' + indices + ']]}')
+    assert [row.id for row in selected] == ["fjord"]
+    assert "[/green] fjord" in output and "[/green] drift" in output
+    prompt = " ".join(str(value) for value in (*call.args, *call.kwargs.values()))
+    assert "Study drift" in prompt and "ice" in prompt and "Study fjord" in prompt
 
 
-def test_brackets_in_a_dedup_error_are_printed_as_text(monkeypatch) -> None:
-    client = SimpleNamespace(complete=AsyncMock(side_effect=ValueError("bad reply [/json]")))
-    monkeypatch.setattr(orchestrator_module, "create_ai_client", lambda config: client)
-    items = [make_item("a", 9.0), make_item("b", 8.0)]
-    orchestrator = make_orchestrator()
-
-    assert asyncio.run(orchestrator.merge_topic_duplicates(items)) == items
-    assert "bad reply [/json]" in orchestrator.console.export_text()
-
-
-def test_invalid_indices_are_ignored(monkeypatch) -> None:
-    items = [make_item(str(i), 9.0 - i) for i in range(3)]
-    response = {"duplicates": [[True, 2], [2, 99], ["1", 2], "x", [1]]}
-    result = run_dedup(monkeypatch, items, response)
-
-    assert [item.id for item in result] == ["0", "1", "2"]
+@pytest.mark.parametrize("answer", ["{broken", "[]", "{}", '{"duplicates":[]}', TimeoutError("[/red] late")])
+def test_inconclusive_answers_leave_the_candidates_intact(answer):
+    rows = [clip("fjord", 8), clip("peak", 7)]
+    original = [row.model_dump() for row in rows]
+    selected, output, _ = select(rows, answer)
+    assert [row.model_dump() for row in selected] == original
+    if isinstance(answer, TimeoutError):
+        assert "[/red] late" in output
 
 
-def test_overlapping_groups_are_merged_into_one_topic(monkeypatch) -> None:
-    items = [
-        make_item(str(i), 9.0 - i, content=f"article {i}") for i in range(4)
+def test_account_unavailability_aborts_selection():
+    with pytest.raises(AIProviderUnavailableError, match="offline"):
+        select([clip("fjord", 8), clip("ice", 6)], AIProviderUnavailableError("offline"))
+
+
+@pytest.mark.parametrize(
+    "groups,expected",
+    [
+        ([[3, 1], [2, 0], [2, 3]], ["peak"]),
+        ([[0, 1], [2, 3]], ["peak", "tide"]),
+        ([[0, -1, 8, "1", True, 1.0]], ["ice", "peak", "tide", "bay"]),
+        ([[0, 0, 3, None], [1], False], ["ice", "peak", "tide"]),
+        ({"0": [1, 2]}, ["ice", "peak", "tide", "bay"]),
+        (None, ["ice", "peak", "tide", "bay"]),
+    ],
+)
+def test_overlaps_and_malformed_indices(groups, expected):
+    rows = [clip("ice", 6), clip("peak", 10), clip("tide", 8), clip("bay", None)]
+    assert [row.id for row in merge_topic_groups(rows, groups)] == expected
+
+
+def test_stable_order_for_equal_scores():
+    rows = [clip(code, 5) for code in ("north", "east", "south")]
+    assert merge_topic_groups(rows, [[2, 0]]) == rows[:2]
+
+
+def test_body_and_comment_channels_remain_distinct_on_repeated_merge():
+    native = Comment(text="Melting?", source_type="reddit", author="Kai", score=2)
+    other = Comment(text="Freezing.", source_type="hackernews", author="Jo")
+    main = clip("north", 9, "reddit", "Ice sheet", [native])
+    extra = clip("south", 5, "hackernews", "Snow pack", [other])
+    selected, _, _ = select([main, extra], '{"duplicates":[[0,1]]}')
+    merged, = selected
+    assert merged.content == "Ice sheet\n\n--- From hackernews ---\nSnow pack"
+    assert merged.comments == [native, other]
+    before = merged.model_dump()
+    merge_content(merged, extra)
+    assert merged.model_dump() == before
+
+
+def test_discussion_only_merge_preserves_attribution_and_distinct_speakers():
+    original = Comment(text="Agreed", source_type="reddit", author="Rae", score=4)
+    copies = [
+        original.model_copy(update={"score": 5}),
+        Comment(text="Agreed", source_type="reddit", author="Ed"),
+        Comment(text="Agreed", source_type="hackernews", author="Rae"),
+        Comment(text="More info", source_type="hackernews", author="Rae"),
     ]
-    response = {"duplicates": [[0, 1], [0, 2]]}
-    result = run_dedup(monkeypatch, items, response)
-
-    assert [item.id for item in result] == ["0", "3"]
-    assert "article 1" in result[0].content and "article 2" in result[0].content
-
-
-def test_duplicate_source_text_goes_into_body_while_primary_comments_stay_typed(monkeypatch) -> None:
-    primary_comment = Comment(
-        text="comment one",
-        author="reader",
-        source_type=SourceType.HACKERNEWS,
-    )
-    primary = make_item(
-        "hn",
-        9.0,
-        content="story text",
-        comments=[primary_comment],
-        source_type=SourceType.HACKERNEWS,
-    )
-    dup = make_item("rss", 8.0, content="full article text")
-    result = run_dedup(monkeypatch, [primary, dup], {"duplicates": [[0, 1]]})
-
-    assert result[0].content == "story text\n\n--- From rss ---\nfull article text"
-    assert result[0].comments == [primary_comment]
-    assert "comment one" not in result[0].content
-    assert render_comments(result[0].comments, result[0].source_type) == "[reader]: comment one"
-
-
-def test_duplicate_comments_stay_comments(monkeypatch) -> None:
-    duplicate_comment = Comment(
-        text="comment two",
-        author="reader",
-        source_type=SourceType.HACKERNEWS,
-    )
-    primary = make_item("rss", 9.0, content="article text")
-    dup = make_item(
-        "hn",
-        8.0,
-        content="story text",
-        comments=[duplicate_comment],
-        source_type=SourceType.HACKERNEWS,
-    )
-    result = run_dedup(monkeypatch, [primary, dup], {"duplicates": [[0, 1]]})
-
-    assert result[0].content == "article text\n\n--- From hackernews ---\nstory text"
-    assert result[0].comments == [duplicate_comment]
-    assert result[0].comments[0] is not duplicate_comment
-    assert render_comments(result[0].comments, result[0].source_type) == (
-        "--- From hackernews ---\n[reader]: comment two"
-    )
-    assert "comment two" not in (result[0].content or "")
-
-
-def test_comment_only_duplicate_keeps_source_label(monkeypatch) -> None:
-    duplicate_comment = Comment(
-        text="useful comment",
-        author="reader",
-        source_type=SourceType.HACKERNEWS,
-    )
-    primary = make_item("rss", 9.0, content="article")
-    dup = make_item(
-        "hn",
-        8.0,
-        content=None,
-        comments=[duplicate_comment],
-        source_type=SourceType.HACKERNEWS,
-    )
-    result = run_dedup(monkeypatch, [primary, dup], {"duplicates": [[0, 1]]})
-
-    assert result[0].content == "article"
-    assert result[0].comments == [duplicate_comment]
-    assert render_comments(result[0].comments, result[0].source_type) == (
-        "--- From hackernews ---\n[reader]: useful comment"
-    )
-
-
-def test_merging_keeps_structured_comments_from_both_sources(monkeypatch) -> None:
-    hn_comment = Comment(
-        text="HN opinion",
-        author="reader",
-        source_type=SourceType.HACKERNEWS,
-    )
-    reddit_comment = Comment(
-        text="Reddit opinion",
-        author="alice",
-        score=10,
-        source_type=SourceType.REDDIT,
-    )
-    primary = make_item(
-        "hn",
-        9.0,
-        content="story text",
-        comments=[hn_comment],
-        source_type=SourceType.HACKERNEWS,
-    )
-    dup = make_item(
-        "reddit",
-        8.0,
-        content="self text",
-        comments=[reddit_comment],
-        source_type=SourceType.REDDIT,
-    )
-
-    result = run_dedup(monkeypatch, [primary, dup], {"duplicates": [[1, 0]]})
-
-    assert result[0].id == "hn"
-    assert result[0].content == "story text\n\n--- From reddit ---\nself text"
-    assert result[0].comments == [hn_comment, reddit_comment]
-    assert render_comments(result[0].comments, result[0].source_type) == (
-        "[reader]: HN opinion\n\n"
-        "--- From reddit ---\n"
-        "[alice (10 pts)]: Reddit opinion"
-    )
-
-
-def test_comment_dedupe_uses_source_author_and_text(monkeypatch) -> None:
-    primary = make_item(
-        "primary",
-        9.0,
-        content="story",
-        source_type=SourceType.HACKERNEWS,
-        comments=[
-            Comment(
-                text="same words",
-                author="alice",
-                score=5,
-                source_type=SourceType.HACKERNEWS,
-            )
-        ],
-    )
-    same_source_dup = make_item(
-        "same-source",
-        8.0,
-        source_type=SourceType.HACKERNEWS,
-        comments=[
-            Comment(
-                text="same words",
-                author="alice",
-                score=9,
-                source_type=SourceType.HACKERNEWS,
-            )
-        ],
-    )
-    other_source_dup = make_item(
-        "other-source",
-        7.0,
-        source_type=SourceType.REDDIT,
-        comments=[
-            Comment(
-                text="same words",
-                author="alice",
-                score=8,
-                source_type=SourceType.REDDIT,
-            )
-        ],
-    )
-
-    result = run_dedup(
-        monkeypatch,
-        [primary, same_source_dup, other_source_dup],
-        {"duplicates": [[0, 1, 2]]},
-    )
-
-    assert [item.id for item in result] == ["primary"]
-    assert [(comment.source_type, comment.score) for comment in result[0].comments] == [
-        (SourceType.HACKERNEWS, 5),
-        (SourceType.REDDIT, 8),
-    ]
-
-
-def test_merging_the_same_duplicate_again_is_idempotent() -> None:
-    duplicate_comment = Comment(
-        text="comment two",
-        author="reader",
-        source_type=SourceType.HACKERNEWS,
-    )
-    primary = make_item("rss", 9.0, content="article text")
-    dup = make_item(
-        "hn",
-        8.0,
-        content="story text",
-        comments=[duplicate_comment],
-        source_type=SourceType.HACKERNEWS,
-    )
-
-    merge_content(primary, dup)
-    after_first_merge = primary.model_dump()
-    merge_content(primary, dup)
-
-    assert primary.model_dump() == after_first_merge
-    assert primary.content == "article text\n\n--- From hackernews ---\nstory text"
-    assert primary.comments == [duplicate_comment]
-
-
-@pytest.mark.parametrize("response", [RuntimeError("timeout"), "invalid response"])
-def test_recoverable_dedup_failure_preserves_candidates(response) -> None:
-    orchestrator = make_orchestrator()
-    orchestrator.ai_client = AsyncMock()
-    orchestrator.ai_client.complete.side_effect = [response]
-    items = [make_item("one", 9), make_item("two", 8)]
-
-    result = asyncio.run(orchestrator.select_digest_items(items, log=False))
-
-    assert result.items == items
-    assert result.topic_dedup_removed == 0
-
-
-def test_account_failure_stops_dedup_instead_of_continuing_pipeline(monkeypatch):
-    async def complete(**kwargs):
-        raise AIProviderUnavailableError("ChatGPT plan usage limit reached")
-
-    monkeypatch.setattr(orchestrator_module, "create_ai_client", lambda _: SimpleNamespace(complete=complete))
-    orchestrator = make_orchestrator()
-    with pytest.raises(AIProviderUnavailableError):
-        asyncio.run(orchestrator.merge_topic_duplicates([make_item("one", 9), make_item("two", 8)], log=False))
+    lead = clip("beach", 9, "reddit", "Wind erosion", [original])
+    extra = clip("sky", 6, "hackernews", comments=copies)
+    result, = merge_topic_groups([lead, extra], [[1, 0]])
+    assert result.content == "Wind erosion"
+    assert result.comments == [original, *copies[1:]]
+    text = render_visible_content(result.content, result.comments, result.source_type)
+    assert text.count("--- From hackernews ---") == 1
+    assert text.index("Top Comments") < text.index("From hackernews") < text.index("More info")

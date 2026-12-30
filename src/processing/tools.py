@@ -1,10 +1,12 @@
-"""Built-in tools available to enrichment blocks."""
+"""Web and local evidence providers used by enrichment blocks."""
 
 import asyncio
-import os
 from dataclasses import dataclass
 from datetime import timezone
+from itertools import islice
 import logging
+import math
+import os
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -13,7 +15,7 @@ from ddgs import DDGS
 
 from ..common.links import http_link
 from ..models import ContentItem
-from .history import HistorySearchTool
+from .history import HistorySearchTool, search_term
 
 logger = logging.getLogger(__name__)
 
@@ -26,20 +28,26 @@ class ToolResult:
     results: list[dict[str, str]]
 
 
-def _search_links(query: str, timeout: float) -> list[dict[str, str]]:
-    """Up to three results the summarizer can link.
-
-    Some ``ddgs`` backends (brave) answer with relative ``/go/v1/...`` redirects, so ask for
-    more. Backends are picked at random, so one retry usually reaches another. The retry gets
-    only the time left: a search thread abandoned at the deadline still delays the run's end.
-    """
-    deadline, left = monotonic() + timeout, timeout
+def _search_links(query: str, timeout: float) -> list[dict[str, Any]]:
+    """Retry a page of unusable links once, within the original deadline."""
+    remaining = timeout
+    deadline = monotonic() + timeout
     for _ in range(2):
-        found = DDGS(timeout=max(1, int(left))).text(query, max_results=10) or []
-        linked = [{**r, "href": link} for r in found if (link := http_link(r.get("href", "")))]
-        left = deadline - monotonic()
-        if linked or not found or left <= 0:
-            return linked[:3]
+        if remaining <= 0:
+            break
+        engine = DDGS(timeout=max(1, int(remaining)))
+        page = engine.text(query, max_results=10)
+        if not page:
+            break
+        usable = (
+            {**row, "href": link}
+            for row in page
+            if isinstance(row, dict) and (link := http_link(row.get("href")))
+        )
+        results = list(islice(usable, 3))
+        if results:
+            return results
+        remaining = deadline - monotonic()
     return []
 
 
@@ -49,53 +57,48 @@ class WebSearchTool:
 
     @staticmethod
     def validate_arguments(arguments: dict[str, Any]) -> None:
-        query = arguments.get("query")
-        if not isinstance(query, str) or not query.strip():
-            raise ValueError("web_search requires a non-empty query")
+        search_term(WebSearchTool.name, arguments)
+
+    @classmethod
+    def _timeout(cls) -> float:
+        value = os.getenv("NEWSRADAR_WEB_SEARCH_TIMEOUT", "")
+        try:
+            seconds = float(value)
+        except ValueError:
+            return cls.default_timeout_sec
+        return max(0.1, seconds) if math.isfinite(seconds) else cls.default_timeout_sec
 
     async def execute(self, arguments: dict[str, Any]) -> list[dict[str, str]]:
         self.validate_arguments(arguments)
-        query = arguments["query"]
+        seconds = self._timeout()
+        lookup = asyncio.to_thread(_search_links, arguments["query"].strip(), seconds)
         try:
-            timeout_sec = max(0.1, float(os.getenv("NEWSRADAR_WEB_SEARCH_TIMEOUT", self.default_timeout_sec)))
-        except ValueError:
-            timeout_sec = self.default_timeout_sec
-        try:
-            raw = await asyncio.wait_for(
-                asyncio.to_thread(_search_links, query.strip(), timeout_sec),
-                timeout=timeout_sec,
-            )
-        except asyncio.TimeoutError:
-            logger.warning("web_search timed out after %.1fs for %r", timeout_sec, query)
-            return []
+            rows = await asyncio.wait_for(lookup, timeout=seconds)
+            return [
+                {
+                    "title": str(row.get("title", "")),
+                    "url": row["href"],
+                    "text": str(row.get("body", "")),
+                }
+                for row in rows
+            ]
+        except TimeoutError:
+            logger.warning("Web search timed out after %g seconds", seconds)
         except Exception as exc:
-            logger.warning("web_search failed for %r: %s", query, exc)
-            return []
-        return [
-            {
-                "title": str(result.get("title", "")),
-                "url": result["href"],
-                "text": str(result.get("body", "")),
-            }
-            for result in raw
-        ]
+            logger.warning("Web search unavailable (%s)", type(exc).__name__)
+        return []
 
 
 class ToolRegistry:
-    """Small allowlisted registry for executable profile tools."""
-
     def __init__(self, summaries_dir: Path | None = None):
-        self._tools = {
-            WebSearchTool.name: WebSearchTool(),
-            HistorySearchTool.name: HistorySearchTool(summaries_dir),
-        }
+        providers = (WebSearchTool(), HistorySearchTool(summaries_dir))
+        self._tools = {provider.name: provider for provider in providers}
 
     @property
     def names(self) -> set[str]:
         return set(self._tools)
 
     def validate_arguments(self, tool: str, arguments: dict[str, Any]) -> None:
-        """Raise ValueError if the tool would reject these arguments."""
         self._tools[tool].validate_arguments(arguments)
 
     async def execute(
@@ -106,21 +109,16 @@ class ToolRegistry:
         arguments: dict[str, Any],
         current_item: ContentItem | None = None,
     ) -> ToolResult:
-        try:
-            implementation = self._tools[tool]
-        except KeyError as exc:
-            raise ValueError(f"Unknown enrichment tool: {tool}") from exc
-        if isinstance(implementation, HistorySearchTool) and current_item is not None:
-            results = await implementation.execute(
+        provider = self._tools[tool]
+        if isinstance(provider, HistorySearchTool) and current_item is not None:
+            published = current_item.published_at
+            if published.tzinfo is None:
+                published = published.replace(tzinfo=timezone.utc)
+            results = await provider.execute(
                 arguments,
-                before=current_item.published_at.astimezone(timezone.utc).date(),
+                before=published.astimezone(timezone.utc).date(),
                 exclude_url=str(current_item.url),
             )
         else:
-            results = await implementation.execute(arguments)
-        return ToolResult(
-            request_id=request_id,
-            block_id=block_id,
-            tool=tool,
-            results=results,
-        )
+            results = await provider.execute(arguments)
+        return ToolResult(request_id, block_id, tool, results)

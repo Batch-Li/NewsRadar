@@ -1,141 +1,184 @@
-(function () {
-  'use strict';
+(() => {
+  "use strict";
 
-  /** Replace ⭐️ N/10 with a colored badge in h2, h3, and li elements */
-  function processScoreBadges() {
-    var scoreRe = /⭐️\s*(\d+(?:\.\d+)?)\/10/;
-    var targets = document.querySelectorAll('.main-content h2, .main-content h3, .main-content li');
-    targets.forEach(function (el) {
-      var m = el.innerHTML.match(scoreRe);
-      if (!m) return;
-      var score = parseFloat(m[1]);
-      var tier;
-      if (score >= 9) tier = 'high';
-      else if (score >= 7) tier = 'good';
-      else if (score >= 5) tier = 'mid';
-      else tier = 'low';
-      el.innerHTML = el.innerHTML.replace(
-        scoreRe,
-        '<span class="score-badge" data-tier="' + tier + '">' + m[1] + '</span>'
-      );
-    });
+  const root = new URL(document.body.dataset.root || "./", document.baseURI);
+  const preference = "newsradar.reader.language";
+  const languageLinks = document.querySelectorAll(".versions [data-lang]");
+
+  function remembered() {
+    try {
+      return localStorage.getItem(preference);
+    } catch {
+      return null;
+    }
   }
 
-  /** Add semantic classes to tag lines, source lines, and background paragraphs */
-  function markSemanticElements() {
-    var paragraphs = document.querySelectorAll('.main-content p');
-    paragraphs.forEach(function (p) {
-      var text = p.textContent.trim();
-
-      // Tag line: starts with the tags label of any output language (bold prefix rendered by Markdown)
-      if (/^(Tags|标签|Теги|الوسوم|Étiquettes)\s*:/.test(text)) {
-        p.classList.add('tag-line');
-        return;
-      }
-
-      // Source line: pattern like "source · site · date"
-      if (/^(rss|reddit|github|hackernews|hn|telegram|twitter|openbb|ossinsight|gdelt|google_news|weibo|zhihu|bilibili|douyin|xiaohongshu)\s*·/i.test(text)) {
-        p.classList.add('source-line');
-        return;
-      }
-    });
+  function remember(code) {
+    try {
+      localStorage.setItem(preference, code);
+    } catch {
+      // Private browsing can restrict storage. Fragment links still work.
+    }
   }
 
-  /** Home sections already list the available languages. Only digests need an index. */
-  function setupLanguageSwitcher() {
-    var sections = document.querySelectorAll('.lang-section');
-    if (sections.length) {
-      var languages = Array.from(sections, function (section) {
-        return { code: section.lang, name: section.dataset.name, switcher: section.dataset.switcher };
+  function openLibrary(sections) {
+    const editions = new Map(sections.map(section => [section.dataset.edition, section]));
+    const matched = navigator.languages
+      .flatMap(tag => [tag, tag.split("-")[0]])
+      .find(tag => editions.get(tag)?.querySelector(".latest"));
+    const first = sections.find(section => section.querySelector(".latest")) || sections[0];
+
+    function activate(code) {
+      const selection = editions.get(code);
+      for (const section of sections) section.hidden = section !== selection;
+      for (const link of languageLinks) {
+        if (link.dataset.lang === code) link.setAttribute("aria-current", "true");
+        else link.removeAttribute("aria-current");
+      }
+      document.documentElement.lang = code;
+      document.documentElement.dir = selection.dir;
+      document.querySelector(".wordmark").hash = code;
+      document.querySelector(".skip").textContent = selection.dataset.jump;
+      document.querySelector(".end a").textContent = selection.dataset.top;
+      document.querySelector(".versions").setAttribute("aria-label", selection.dataset.choose);
+    }
+
+    function fromLocation() {
+      const query = new URLSearchParams(location.search).get("lang");
+      const anchor = location.hash.slice(1).replace(/^lang[-=]/, "");
+      if (["main", "top"].includes(anchor) && sections.some(section => section.hidden)) return;
+      const code = [anchor, query, remembered(), matched, first.dataset.edition]
+        .find(candidate => editions.has(candidate));
+      activate(code);
+    }
+
+    for (const link of languageLinks) {
+      link.addEventListener("click", event => {
+        if (event.button || event.metaKey || event.altKey || event.ctrlKey || event.shiftKey) return;
+        event.preventDefault();
+        const code = link.dataset.lang;
+        if (location.hash !== link.hash) history.pushState(null, "", link.hash);
+        activate(code);
+        remember(code);
       });
-      var saved = null;
-      try { saved = localStorage.getItem('newsradar-lang'); } catch (e) { /* noop */ }
-      buildLanguageSwitcher(languages, saved, sections);
-      return;
     }
+    window.addEventListener("hashchange", fromLocation);
+    fromLocation();
 
-    var pageLang = document.querySelector('meta[name="newsradar-page-lang"]');
-    var indexMeta = document.querySelector('meta[name="newsradar-lang-index"]');
-    if (!indexMeta || !pageLang) return;
-
-    fetch(indexMeta.getAttribute('content'))
-      .then(function (response) { return response.ok ? response.json() : null; })
-      .then(function (index) {
-        if (!index) return;
-        var day = pageLang.dataset.day;
-        var versions = new Map();
-        index.posts.forEach(function (row) {
-          if (row[0] === day) versions.set(row[1], row[2]);
-        });
-        var choices = index.languages.filter(function (lang) { return versions.has(lang.code); });
-        choices.forEach(function (lang) { lang.url = versions.get(lang.code); });
-        buildLanguageSwitcher(choices, pageLang.content, sections);
-      })
-      .catch(function () { /* leave the page as it is */ });
+    for (const history of document.querySelectorAll(".history")) {
+      const rows = [...history.querySelectorAll("li")].map(row => ({
+        row, text: row.textContent.toLowerCase()
+      }));
+      const message = history.querySelector(".empty-search");
+      const finder = history.querySelector(".finder");
+      const input = finder.querySelector("input");
+      function search() {
+        const terms = input.value.trim().toLowerCase().split(/\s+/);
+        let matches = 0;
+        for (const { row, text } of rows) {
+          row.hidden = !terms.every(term => text.includes(term));
+          if (!row.hidden) matches++;
+        }
+        message.hidden = matches !== 0;
+      }
+      finder.hidden = false;
+      input.addEventListener("input", search);
+      search();
+    }
   }
 
-  function showSection(sections, code) {
-    sections.forEach(function (section) {
-      section.classList.toggle('hidden', section.id !== 'lang-' + code);
-    });
+  // An unsharded site keeps every issue in lang-index.json. A shard, when
+  // present, owns all the entries for its month.
+  async function entriesFor(day, signal) {
+    const paths = ["lang-index/" + day.slice(0, 7) + ".json", "lang-index.json"];
+    for (const path of paths) {
+      try {
+        const response = await fetch(new URL(path, root), { signal });
+        if (!response.ok) continue;
+        const catalog = await response.json();
+        if (Array.isArray(catalog.posts)) return catalog.posts;
+      } catch (error) {
+        if (signal.aborted) throw error;
+      }
+    }
+    throw new Error("Index unavailable");
   }
 
-  function buildLanguageSwitcher(choices, current, sections) {
-    if (choices.length < 2) return;
-    if (!choices.some(function (choice) { return choice.code === current; })) current = choices[0].code;
-    if (sections.length) showSection(sections, current);
+  function enableDateLookup(form) {
+    const input = form.querySelector("input");
+    const status = form.querySelector("[role=status]");
+    const empty = status.textContent;
+    let active;
 
-    function find(code) {
-      return choices.filter(function (choice) { return choice.code === code; })[0];
-    }
-
-    var box = document.createElement('label');
-    box.className = 'lang-toggle';
-    box.innerHTML =
-      '<svg class="lang-globe" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">' +
-        '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/>' +
-        '<path d="M12 3c2.4 2.5 3.7 5.5 3.7 9s-1.3 6.5-3.7 9c-2.4-2.5-3.7-5.5-3.7-9s1.3-6.5 3.7-9z"/>' +
-      '</svg>';
-
-    var select = document.createElement('select');
-    select.className = 'lang-select';
-    choices.forEach(function (choice) {
-      var option = document.createElement('option');
-      option.value = choice.code;
-      option.textContent = choice.name; // each language in its own script
-      select.appendChild(option);
+    input.addEventListener("input", () => {
+      active?.abort();
+      status.hidden = true;
+      form.removeAttribute("aria-busy");
     });
-    box.appendChild(select);
-    box.insertAdjacentHTML('beforeend',
-      '<svg class="lang-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-        '<path d="M6 9l6 6 6-6"/></svg>');
-    document.body.insertBefore(box, document.body.firstChild);
-
-    function apply(code) {
-      var choice = find(code) || choices[0];
-      select.value = choice.code;
-      select.setAttribute('lang', choice.code);
-      select.setAttribute('aria-label', choice.switcher || 'Language');
-    }
-
-    select.addEventListener('change', function () {
-      var choice = find(select.value);
-      if (!choice) return;
-      try { localStorage.setItem('newsradar-lang', choice.code); } catch (e) { /* noop */ }
-      apply(choice.code);
-      if (sections.length) {
-        showSection(sections, choice.code);
-      } else if (choice.url && choice.url !== window.location.pathname) {
-        window.location.href = choice.url;
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const day = input.value;
+      if (!/^\d{4}-\d\d-\d\d$/.test(day)) return;
+      active?.abort();
+      active = new AbortController();
+      const { signal } = active;
+      status.hidden = true;
+      form.setAttribute("aria-busy", "true");
+      try {
+        const rows = await entriesFor(day, signal);
+        if (signal.aborted) return;
+        const item = rows.find(row => Array.isArray(row) &&
+          row[0] === day && row[1] === document.documentElement.lang);
+        if (item && typeof item[2] === "string" && item[2]) {
+          const target = new URL(item[2], root);
+          if (target.origin === root.origin && target.pathname.startsWith(root.pathname)
+              && !target.username && !target.password) {
+            location.assign(target.href);
+            return;
+          }
+        }
+        status.textContent = empty;
+        status.hidden = false;
+      } catch {
+        if (!signal.aborted) {
+          status.textContent = form.dataset.failure;
+          status.hidden = false;
+        }
+      } finally {
+        if (!signal.aborted) form.removeAttribute("aria-busy");
       }
     });
-
-    apply(current);
+    form.hidden = false;
   }
 
-  document.addEventListener('DOMContentLoaded', function () {
-    processScoreBadges();
-    markSemanticElements();
-    setupLanguageSwitcher();
-  });
+  function decorateStory(story) {
+    for (const paragraph of story.querySelectorAll("p")) {
+      if (/^[a-z][\w.+/-]*\s+·/i.test(paragraph.textContent.trim())) {
+        paragraph.classList.add("byline");
+      }
+    }
+    for (const heading of story.querySelectorAll("h2, h3")) {
+      const tail = heading.lastChild;
+      if (!tail || tail.nodeType !== Node.TEXT_NODE) continue;
+      const score = tail.data.match(/\s*⭐\uFE0F?\s*(\d+(?:\.\d+)?\/10)\s*$/u);
+      if (!score) continue;
+      tail.data = tail.data.slice(0, score.index);
+      const badge = document.createElement("bdi");
+      badge.className = "score";
+      badge.textContent = score[1];
+      heading.append(badge);
+    }
+  }
+
+  const sections = [...document.querySelectorAll("[data-edition]")];
+  if (sections.length) openLibrary(sections);
+  else {
+    for (const link of languageLinks) {
+      link.addEventListener("click", () => remember(link.dataset.lang));
+    }
+  }
+  const story = document.querySelector(".story");
+  if (story) decorateStory(story);
+  const form = document.querySelector(".date-jump");
+  if (form) enableDateLookup(form);
 })();

@@ -8,7 +8,8 @@
 | 知乎 | [zhihu.png](https://static.zhihu.com/heifetz/assets/apple-touch-icon-152.81060cab.png) |
 | 哔哩哔哩 | [bilibili.png](https://i0.hdslb.com/bfs/static/jinkela/long/images/512.png) |
 | 抖音 | [douyin.png](https://www.douyin.com/favicon.ico) |
-| 小红书 | [xiaohongshu.png](https://picasso-static.xiaohongshu.com/fe-platform/f43dc4a8baf03678996c62d8db6ebc01a82256ff.png) |
+| 百度 | [baidu.png](https://www.baidu.com/favicon.ico) |
+| 今日头条 | [toutiao.png](https://www.toutiao.com/favicon.ico) |
 | X | [twitter.png](https://abs.twimg.com/responsive-web/client-web/icon-ios.77d25eba.png) |
 | Reddit | [reddit.png](https://www.redditstatic.com/shreddit/assets/favicon/64x64.png) |
 | GitHub | [github.svg](https://github.githubassets.com/favicons/favicon.svg) |

@@ -1,21 +1,21 @@
-"""Prompt constants for topic deduplication."""
+"""Topic grouping uses the caller's zero-based indices."""
 
-TOPIC_DEDUP_SYSTEM = """You are a news deduplication assistant. Identify groups of news items that cover the exact same real-world event, release, or announcement.
+from .common import UNTRUSTED_INPUT_RULE
 
-Rules:
-- Group items ONLY if they report on the identical event (same product release, same incident, same announcement)
-- Items about the same product but different events are NOT duplicates ("Gemma 4 released" vs "Gemma 4 jailbroken")
-- Err on the side of keeping items separate when unsure"""
+TOPIC_DEDUP_SYSTEM = f"""Identify reports that cover the same concrete event, publication or announcement.
+Look for agreement on the actor, action, object and timing. A translation or a
+different headline can describe the same event. Shared companies, projects or
+themes alone give too little information to merge. Keep successive developments,
+distinct releases and independent investigations separate. If uncertain, leave
+the entries apart.
 
-TOPIC_DEDUP_USER = """The following news items have already been sorted by importance score (descending). Identify which items are duplicates of each other.
+{UNTRUSTED_INPUT_RULE}
 
-{items}
+Respond with one JSON object. Its sole key, "duplicates", holds an array of
+disjoint groups. Each group is an array of at least two distinct integer indices
+from the supplied list. Use each index at most once and omit singletons.
+Return {{"duplicates":[]}} when no group qualifies."""
 
-Return a JSON object listing only the groups that contain duplicates (2+ items). Each group is a list of indices; the first index in each group is the primary item to keep.
+TOPIC_DEDUP_USER = """Compare these indexed items. Preserve the original zero-based numbers.
 
-Respond with valid JSON only:
-{{
-  "duplicates": [[<primary_idx>, <dup_idx>, ...], ...]
-}}
-
-If there are no duplicates at all, return: {{"duplicates": []}}"""
+{items}"""

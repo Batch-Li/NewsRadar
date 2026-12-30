@@ -1,33 +1,65 @@
+"""Provider finish codes should warn about truncation without losing the text."""
+
 import asyncio
+import logging
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from google.genai import types
+from google.genai.types import FinishReason
 
-from src.ai.client import create_ai_client
+from src.ai import client
 from src.models import AIConfig
 
 
-@pytest.mark.parametrize("cut_off", [True, False])
-@pytest.mark.parametrize("provider", ["openai", "anthropic", "gemini", "litellm"])
-def test_token_limit_warning(monkeypatch, caplog, provider, cut_off):
-    monkeypatch.setenv("TEST_KEY", "test-key")
-    monkeypatch.setitem(sys.modules, "litellm", SimpleNamespace(BadRequestError=ValueError, acompletion=None))
-    client = create_ai_client(AIConfig(provider=provider, model="test-model", api_key_env="TEST_KEY", max_tokens=2048))
-    text = '{"score": 8' if cut_off else '{"score": 8}'
+@pytest.mark.parametrize(
+    "provider, adapter, complete_code, cutoff_code",
+    [
+        ("openai", client.OpenAIClient, "stop", "length"),
+        ("litellm", client.LiteLLMClient, "stop", "length"),
+        ("anthropic", client.AnthropicClient, "end_turn", "max_tokens"),
+        ("gemini", client.GeminiClient, FinishReason.STOP, FinishReason.MAX_TOKENS),
+    ],
+)
+@pytest.mark.parametrize("partial", [False, True])
+def test_finish_signal(
+    provider, adapter, complete_code, cutoff_code, partial, caplog, monkeypatch
+):
+    code = cutoff_code if partial else complete_code
+    text = "The lunar atlas includes"
     if provider == "anthropic":
-        answer = SimpleNamespace(content=[SimpleNamespace(type="text", text=text)],
-                                 stop_reason="max_tokens" if cut_off else "end_turn")
-        monkeypatch.setattr(client.client.messages, "create", AsyncMock(return_value=answer))
+        reply = SimpleNamespace(
+            stop_reason=code, content=[SimpleNamespace(type="text", text=text)], usage=None
+        )
     elif provider == "gemini":
-        reason = types.FinishReason.MAX_TOKENS if cut_off else types.FinishReason.STOP
-        answer = SimpleNamespace(text=text, candidates=[SimpleNamespace(finish_reason=reason)])
-        monkeypatch.setattr(client.client.aio.models, "generate_content", AsyncMock(return_value=answer))
+        reply = SimpleNamespace(
+            candidates=[SimpleNamespace(finish_reason=code)], text=text, usage_metadata=None
+        )
     else:
-        choice = SimpleNamespace(finish_reason="length" if cut_off else "stop", message=SimpleNamespace(content=text))
-        monkeypatch.setattr(client, "_do_request", AsyncMock(return_value=SimpleNamespace(choices=[choice])))
+        choice = SimpleNamespace(finish_reason=code, message=SimpleNamespace(content=text))
+        reply = SimpleNamespace(choices=[choice], usage=None)
 
-    assert asyncio.run(client.complete("system", "user")) == text
-    assert ("ai.max_tokens" in caplog.text) is cut_off
+    endpoint = AsyncMock(return_value=reply)
+    sdk = Mock()
+    sdk.messages.create = sdk.chat.completions.create = sdk.aio.models.generate_content = endpoint
+    monkeypatch.setattr(client, "AsyncOpenAI", Mock(return_value=sdk))
+    monkeypatch.setattr(client, "AsyncAnthropic", Mock(return_value=sdk))
+    monkeypatch.setattr(client.genai, "Client", Mock(return_value=sdk))
+    monkeypatch.setitem(sys.modules, "litellm", Mock(acompletion=endpoint))
+    monkeypatch.setattr(client.LiteLLMClient, "_do_request", endpoint)
+    monkeypatch.setenv("OFFLINE_FIXTURE", "unused")
+    cfg = AIConfig(provider=provider, model="demo/atlas", api_key_env="OFFLINE_FIXTURE")
+
+    with caplog.at_level(logging.WARNING, logger=client.__name__):
+        answer = asyncio.run(adapter(cfg).complete("Editorial", "Map", max_tokens=531))
+    endpoint.assert_awaited_once()
+    assert answer == text
+    alerts = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    if partial:
+        [message] = alerts
+        assert cfg.model in message
+        assert "531" in message
+        assert "max_tokens" in message
+    else:
+        assert not alerts

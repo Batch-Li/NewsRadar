@@ -1,212 +1,118 @@
 {
+  "collection": { "time_window_hours": 24 },
   "ai": {
+    "languages": ["zh", "en"],
     "provider": "deepseek",
-    "model": "deepseek-v4-flash",
-    "base_url": "https://api.deepseek.com",
     "api_key_env": "DEEPSEEK_API_KEY",
-    "temperature": 0.3,
-    "max_tokens": 8192,
-    "throttle_sec": 1,
-    "languages": [
-      "zh",
-      "en"
-    ],
+    "base_url": "https://api.deepseek.com",
+    "model": "deepseek-v4-flash",
     "analysis_concurrency": 5,
-    "enrichment_concurrency": 5
+    "enrichment_concurrency": 5,
+    "throttle_sec": 1,
+    "max_tokens": 8192,
+    "temperature": 0.3
+  },
+  "sources": {
+    "github": [
+      { "type": "trending", "since": "daily", "category": "github-trending", "profile": "tech-news" },
+      { "type": "repo_releases", "owner": "sgl-project", "repo": "sglang", "profile": "tech-news" },
+      { "type": "repo_releases", "owner": "triton-lang", "repo": "triton", "profile": "tech-news" },
+      { "type": "repo_releases", "owner": "vllm-project", "repo": "vllm", "profile": "tech-news" },
+      { "type": "user_events", "username": "karpathy", "profile": "tech-news" }
+    ],
+    "reddit": {
+      "enabled": true,
+      "fetch_comments": 10,
+      "subreddits": [
+        { "subreddit": "LocalLLaMA", "profile": "tech-news", "min_score": 60, "fetch_limit": 10, "sort": "hot" },
+        { "subreddit": "MachineLearning", "profile": "tech-news", "min_score": 60, "fetch_limit": 10, "sort": "hot" }
+      ]
+    },
+    "hackernews": { "enabled": true, "profile": "tech-news", "min_score": 150, "fetch_top_stories": 30 },
+    "telegram": {
+      "enabled": true,
+      "channels": [
+        { "channel": "zaihuapd", "profile": ["tech-news", "finance-news"], "fetch_limit": 20 }
+      ]
+    },
+    "rss": [
+      {
+        "name": "LWN.net (full articles)",
+        "profile": "tech-news",
+        "category": "linux-kernel",
+        "url": "https://lwn.net/headlines/full_text?key=${LWN_KEY}"
+      },
+      {
+        "name": "SemiAnalysis",
+        "profile": "tech-news",
+        "category": "semiconductors",
+        "url": "https://newsletter.semianalysis.com/feed"
+      },
+      {
+        "name": "Simon Willison’s Weblog",
+        "profile": "tech-news",
+        "category": "ai-tools",
+        "url": "https://simonwillison.net/atom/everything/"
+      },
+      {
+        "name": "vLLM Blog",
+        "profile": "tech-blog",
+        "category": "llm-inference",
+        "content_extractor": "trafilatura",
+        "url": "https://vllm.ai/blog/rss.xml"
+      },
+      {
+        "name": "Sean Goedecke",
+        "profile": "tech-blog",
+        "category": "software-engineering",
+        "content_extractor": "trafilatura",
+        "url": "https://www.seangoedecke.com/rss.xml"
+      },
+      {
+        "name": "CNBC Markets",
+        "profile": "finance-news",
+        "category": "finance",
+        "content_extractor": "trafilatura",
+        "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"
+      }
+    ]
+  },
+  "digest": {
+    "profile_order": ["tech-news", "tech-blog", "finance-news"],
+    "max_items": null
   },
   "processing": {
     "profiles_dir": "profiles",
     "default_profile": "tech-news",
     "profile_settings": {
-      "tech-news": {
-        "threshold": 7.0,
-        "topic_dedup": true
-      },
-      "tech-blog": {
-        "threshold": 4.0,
-        "topic_dedup": false
-      },
-      "finance-news": {
-        "threshold": 7.0,
-        "topic_dedup": true
-      }
+      "finance-news": { "threshold": 7 },
+      "tech-blog": { "topic_dedup": false, "threshold": 4 },
+      "tech-news": { "threshold": 7 }
     }
-  },
-  "sources": {
-    "github": [
-      {
-        "type": "user_events",
-        "username": "karpathy",
-        "enabled": true,
-        "profile": "tech-news"
-      },
-      {
-        "type": "repo_releases",
-        "owner": "vllm-project",
-        "repo": "vllm",
-        "enabled": true,
-        "profile": "tech-news"
-      },
-      {
-        "type": "repo_releases",
-        "owner": "sgl-project",
-        "repo": "sglang",
-        "enabled": true,
-        "profile": "tech-news"
-      },
-      {
-        "type": "repo_releases",
-        "owner": "triton-lang",
-        "repo": "triton",
-        "enabled": true,
-        "profile": "tech-news"
-      },
-      {
-        "type": "trending",
-        "enabled": true,
-        "category": "github-trending",
-        "profile": "tech-news"
-      }
-    ],
-    "hackernews": {
-      "enabled": true,
-      "fetch_top_stories": 30,
-      "min_score": 150,
-      "profile": "tech-news"
-    },
-    "rss": [
-      {
-        "name": "Simon Willison",
-        "url": "https://simonwillison.net/atom/everything/",
-        "enabled": true,
-        "category": "ai-tools",
-        "profile": "tech-news"
-      },
-      {
-        "name": "vLLM Blog",
-        "url": "https://vllm.ai/blog/rss.xml",
-        "enabled": true,
-        "category": "llm-inference",
-        "profile": "tech-blog",
-        "content_extractor": "trafilatura"
-      },
-      {
-        "name": "Sean Goedecke",
-        "url": "https://www.seangoedecke.com/rss.xml",
-        "enabled": true,
-        "category": "software-engineering",
-        "profile": "tech-blog",
-        "content_extractor": "trafilatura"
-      },
-      {
-        "name": "CNBC Finance",
-        "url": "https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664",
-        "enabled": true,
-        "category": "finance",
-        "profile": "finance-news",
-        "content_extractor": "trafilatura"
-      },
-      {
-        "name": "Semianalysis",
-        "url": "https://newsletter.semianalysis.com/feed",
-        "enabled": true,
-        "category": "semiconductors",
-        "profile": "tech-news"
-      },
-      {
-        "name": "LWN.net",
-        "url": "https://lwn.net/headlines/full_text?key=${LWN_KEY}",
-        "enabled": true,
-        "category": "linux-kernel",
-        "profile": "tech-news"
-      }
-    ],
-    "reddit": {
-      "enabled": true,
-      "subreddits": [
-        {
-          "subreddit": "MachineLearning",
-          "enabled": true,
-          "sort": "hot",
-          "time_filter": "day",
-          "fetch_limit": 10,
-          "min_score": 60,
-          "profile": "tech-news"
-        },
-        {
-          "subreddit": "LocalLLaMA",
-          "enabled": true,
-          "sort": "hot",
-          "time_filter": "day",
-          "fetch_limit": 10,
-          "min_score": 60,
-          "profile": "tech-news"
-        }
-      ],
-      "users": [],
-      "fetch_comments": 10
-    },
-    "telegram": {
-      "enabled": true,
-      "channels": [
-        {
-          "channel": "zaihuapd",
-          "enabled": true,
-          "fetch_limit": 20,
-          "profile": ["tech-news", "finance-news"]
-        }
-      ]
-    }
-  },
-  "collection": {
-    "time_window_hours": 24
-  },
-  "digest": {
-    "max_items": null,
-    "profile_order": [
-      "tech-news",
-      "tech-blog",
-      "finance-news"
-    ],
-    "category_groups": {},
-    "default_group": "other",
-    "default_group_limit": null
   },
   "webhook": {
     "enabled": true,
-    "url_env": "NEWSRADAR_WEBHOOK_URL",
-    "delivery": "summary_and_items",
-    "overview_position": "last",
     "platform": "feishu",
+    "url_env": "NEWSRADAR_WEBHOOK_URL",
+    "languages": ["zh"],
     "layout": "collapsible",
     "fallback_layout": "markdown",
-    "languages": [
-      "zh"
-    ],
+    "delivery": "summary_and_items",
+    "overview_position": "last",
     "request_body": {
       "msg_type": "interactive",
       "card": {
         "schema": "2.0",
-        "config": {
-          "wide_screen_mode": true
-        },
         "header": {
-          "title": {
-            "tag": "plain_text",
-            "content": "#{message_title}"
-          },
-          "template": "blue"
+          "template": "indigo",
+          "title": { "tag": "plain_text", "content": "#{message_title}" }
         },
         "body": {
           "elements": [
-            {
-              "tag": "markdown",
-              "content": "#{summary}"
-            }
+            { "tag": "markdown", "content": "**NewsRadar** · #{result}\n\n#{summary}" }
           ]
         }
       }
-    },
-    "headers": ""
+    }
   }
 }

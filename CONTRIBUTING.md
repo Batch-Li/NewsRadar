@@ -1,36 +1,28 @@
-# 开发指南
+# 参与 NewsRadar 开发
 
-NewsRadar 使用 Python 3.11.5 及以上版本和 uv。在仓库根目录运行以下命令。
+遇到故障时，请先记录版本、系统、入口和复现步骤。例如，说明某个订阅源在命令行有结果，桌面端却为空，并附上两端采用的时间范围。一般问题可在 [Issues](https://github.com/Batch-Li/NewsRadar/issues) 中检索或新建。涉及隐私泄露或安全风险时，请走[私下报告流程](SECURITY.md)。
 
-```bash
+## 准备环境
+
+在仓库根目录使用 Python 3.11.5 或更高版本及 uv。以下命令安装开发依赖，并离线测试配置向导的预设匹配。
+
+```sh
 uv sync --locked --extra dev
-uv run --locked --extra dev pytest
-node --test tests/reader.test.cjs
+uv run --locked --offline pytest -q tests/test_presets.py
 ```
 
-- 新增信息源时，在 `src/models.py` 中定义配置和注册项，在 `src/scrapers/` 实现采集，再接入 `SourceCollector`。用离线样例覆盖正常返回、空结果和单源失败。
-- 加工规则放在 [profiles](profiles/) 中。每个目录包含匹配条件、评分规则和摘要格式，筛选阈值及条数上限由运行配置决定。
-- 修改命令或配置时同步更新文档和相应测试。保留各语言 README 中的版本标记，供发布脚本使用。
-- 不提交个人配置、浏览器状态、抓取记录、访问凭证或模型密钥。涉及隐私的问题按 [安全说明](SECURITY.md) 私下报告。
+根据改动选择对应测试。涉及多个模块时，可用 `uv run --locked --offline pytest -q` 运行 Python 测试集。`--offline` 只限制 uv 获取依赖。测试中的网络请求应使用本地样本和模拟响应，配置、订阅名单及输出都写入临时目录。
 
-## 桌面端与预览
+## 选择验证方式
 
-在 Windows 或 macOS 上运行 `uv sync --locked --extra dev`，再安装桌面依赖。
+- **信息源**　用公开数据构造最小样本，检查正常条目、缺失字段和空结果。时间窗口边界需要固定时间和时区。
+- **分析与日报**　用同一批样本比较分类、评分和最终入选结果。调整规则时说明会影响哪些[处理主题](docs/profiles.md)。
+- **设置与推送**　保持已有配置可读，同步更新[配置示例](data/config.example.json)和[配置说明](docs/configuration.md)。检查关闭推送时不会对外发送消息。
 
-```bash
-uv pip install -r desktop/requirements.txt
-uv run --no-sync python -m desktop.launch
-```
+## 发起合并请求
 
-运行 `uv run --no-sync python desktop/build.py` 构建当前系统的安装包。Windows 需安装 Inno Setup 6，macOS 使用系统自带的磁盘映像工具。Desktop installers 工作流可选择单个平台或全部构建。
+一个请求集中解决一个问题。标题示例为 `fix(rss): 保留没有作者信息的文章`。不兼容改动在范围后加 `!`，正文写明受影响的配置和迁移方法。
 
-`uv run python -m desktop.build --site` 从公开接口生成榜单，在 `dist/preview/demo/` 单独生成演示页面。
+按[合并请求模板](.github/pull_request_template.md)说明用户看到的变化、实际执行的检查及未验证的部分。若借助 AI，请注明工具和人工核实范围。提交前检查差异和附件，移除个人配置、登录信息与真实收件人。引入第三方材料时核实使用条件并保留归属信息，参见[版权说明](COPYRIGHT.md)。
 
-## Android
-
-使用 JDK 17 和 Android SDK 35。在 `android/` 目录运行 `./gradlew assembleRelease`，Windows 使用 `gradlew.bat assembleRelease`。未签名 APK 位于 `android/build/outputs/apk/release/`。使用本机专用密钥签名，私钥和密码保留在仓库外。
-
-
-## 发布
-
-版本号取自 `pyproject.toml`。合并发布 PR 后，工作流创建草稿。将同一提交构建的三个桌面安装包、已签名的 APK、`git archive` 导出的源码 ZIP 和 `SHA256SUMS.txt` 上传到草稿。使用 `python3 scripts/release.py verify-assets <安装包目录>` 核对文件、提交号与 SHA-256，完成安装验收后再发布。
+参与讨论和评审时请遵守[社区行为准则](CODE_OF_CONDUCT.md)。
