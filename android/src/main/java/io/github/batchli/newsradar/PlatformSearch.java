@@ -36,6 +36,7 @@ final class PlatformSearch {
     private final Activity activity;
     private final Handler main=new Handler(Looper.getMainLooper());
     private final Set<Page> pages=new HashSet<>();
+    private volatile boolean cancelled;
 
     PlatformSearch(Activity activity) { this.activity=activity; }
 
@@ -47,6 +48,8 @@ final class PlatformSearch {
             case "zhihu" -> "https://www.zhihu.com/search?type=content&q="+q;
             case "bilibili" -> "https://search.bilibili.com/all?keyword="+q;
             case "douyin" -> "https://www.douyin.com/search/"+q+"?type=video";
+            case "baidu" -> "https://www.baidu.com/s?tn=news&word="+q;
+            case "toutiao" -> "https://so.toutiao.com/search?keyword="+q+"&pd=information&dvpf=pc";
             default -> throw new IllegalArgumentException();
         };
     }
@@ -94,6 +97,7 @@ final class PlatformSearch {
     }
 
     void close() {
+        cancelled=true;
         for (Page page:new HashSet<>(pages)) page.close();
     }
 
@@ -126,7 +130,7 @@ final class PlatformSearch {
         }
 
         void start() {
-            if (closed||activity.isFinishing()||activity.isDestroyed()) { finish("cancelled");return; }
+            if (closed||cancelled||activity.isFinishing()||activity.isDestroyed()) { finish("cancelled");return; }
             pages.add(this);
             try {
                 view=new WebView(activity);
@@ -134,7 +138,9 @@ final class PlatformSearch {
                 s.setAllowFileAccess(false);
                 s.setAllowContentAccess(false);
                 s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-                s.setDomStorageEnabled(true);
+                boolean temporary=activity instanceof SelectionActivity;
+                s.setDomStorageEnabled(!temporary);
+                if (temporary) s.setCacheMode(WebSettings.LOAD_NO_CACHE);
                 s.setJavaScriptEnabled(true);
                 s.setUseWideViewPort(true);
                 s.setLoadWithOverviewMode(true);

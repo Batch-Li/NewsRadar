@@ -234,7 +234,7 @@
   });
   function read(id) {
     const articles=issues[Number(id)];
-    const heading="NewsRadar 每日速递";
+    const heading="追闻每日速递";
     const info=articles.length?`示例简报 · ${articles.length} 条精选`:"本期暂无入选内容";
     const html=`<h1>${heading}</h1><blockquote>${info}</blockquote>`+articles.map(([title,source,text,subtitle,body])=>
       `<h3>${title}</h3><p class="byline">${source}</p><p>${text}</p>`+
@@ -246,7 +246,8 @@
   window.previewApi = async (action, data) => {
     switch(action) {
       case 'state': return {prefs,stored:{},history};
-      case 'refresh': return {items:items.filter(visible).map(i=>prefs.comments?i:{...i,comments:[]}),updated:"09:30"};
+      case 'refresh': return {items:items.filter(i=>visible(i)&&(!data?.source||data.source===i.platform))
+        .map(i=>prefs.comments?i:{...i,comments:[]}),updated:"09:30"};
       case 'read': return read(data.id);
       case 'save':
         Object.assign(prefs,data.prefs);

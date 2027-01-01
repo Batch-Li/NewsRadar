@@ -6,6 +6,42 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 const time = '2026-12-29T18:00:00+08:00';
+
+test('refreshing one source keeps the other board, clock and comparison intact',()=>{
+  const window={};
+  vm.runInNewContext(fs.readFileSync('desktop/ui/changes.js','utf8'),{window});
+  const changes=window.newsBoardChanges();
+  const prefs={sources:['weibo','zhihu']};
+  const row=(platform,n)=>({platform,url:'https://example.org/'+platform+n,rank:1});
+  const health={weibo:{status:'direct',time:'08:01'},zhihu:{status:'direct',time:'08:02'}};
+  changes.update({health,items:[row('weibo',1),row('zhihu',1)]},prefs);
+  const state={prefs,health,updated:'08:02',...changes.update({health,items:[row('weibo',1),row('zhihu',2)]},prefs)};
+  const kept=state.items[1];
+  const result={health:{weibo:{status:'direct',time:'09:01'},zhihu:{status:'missing'}},
+    updated:'09:01',items:[row('weibo',2),row('zhihu',3)]};
+  Object.assign(state,changes.replaceSource(state,'weibo',result));
+  assert.equal(state.items.length,2);
+  assert.equal(state.items[0].url,result.items[0].url);
+  assert.equal(state.items[0].added,true);
+  assert.equal(state.items[1],kept);
+  assert.equal(kept.added,true);
+  assert.equal(state.health.zhihu,health.zhihu);
+  assert.equal(state.health.weibo.time,'09:01');
+  assert.equal(state.updated,'08:02');
+  assert.ok(state.comparedSources.includes('zhihu'));
+  assert.throws(()=>changes.replaceSource(state,'unknown',result));
+  const successful=state.items;
+  for(const failure of [null,{items:[]},{...result,health:{weibo:{status:'cached'}}}]){
+    Object.assign(state,changes.replaceSource(state,'weibo',failure));
+    assert.equal(state.items,successful);
+    assert.equal(state.health.weibo.status,'cached');
+    assert.equal(state.health.weibo.time,'09:01');
+    assert.equal(state.health.zhihu.status,'direct');
+    assert.equal(state.offline,false);
+  }
+  const next=changes.replaceSource(state,'zhihu',{...result,health});
+  assert.equal(next.items[1].added,true);
+});
 function board(title, stamp=time) {
   return {platform:'weibo', time:stamp, size:50, snapshot:false,
     entries:[{rank:1, title, url:'https://s.weibo.com/weibo?q=news'}]};
@@ -14,6 +50,7 @@ function reader(sources=['weibo'],prefs={},web=false) {
   let now=Date.parse(time), payload, live, feed;
   const storage=new Map(), calls=[];
   const window={Reader:{
+    cancel(){calls.push({action:'cancel'});},
     request(id, action, json) {
       const data=JSON.parse(json);
       calls.push({action,data});
@@ -177,6 +214,86 @@ test('Manual refresh uses direct responses and keeps the original time on fallba
   assert.equal(fallback.health.weibo.status,'cached');
   assert.equal(fallback.updated,'12-29 18:00');
   assert.equal(fallback.items[0].title,'实时榜单');
+});
+
+test('Android rejects invalid and disabled single-source refreshes before making a request',async()=>{
+  const r=reader(['weibo']);
+  await r.mobile('state');
+  for(const source of ['','  ','baidu','rss','unknown','__proto__',null,undefined,['weibo'],42]){
+    await assert.rejects(r.mobile('refresh',{source}),/信息源/);
+  }
+  assert.deepEqual(r.calls.map(c=>c.action),['state']);
+});
+
+test('Android updates only the requested chart or feed and keeps the original digest deadline',async()=>{
+  const rss='https://example.org/feed';
+  const r=reader(['weibo','baidu','rss','github'],{rss,github:'sample/project'});
+  await r.mobile('state');
+  r.direct(board('初始微博'),baidu);
+  r.feed('初始订阅');
+  await r.mobile('initial');
+  const start=r.calls.length;
+  r.advance(3);
+  r.direct(board('新微博','2026-12-29T18:03:00+08:00'),{...baidu,entries:[{...baidu.entries[0],title:'其他榜单'}]});
+  const chart=await r.mobile('refresh',{source:'weibo'});
+  assert.deepEqual(Array.from(chart.items,i=>i.title),['新微博']);
+  assert.deepEqual(Object.keys(chart.health),['weibo']);
+  assert.equal(chart.health.weibo.time,'12-29 18:03');
+  assert.equal(chart.health.weibo.preciseTime,'12-29 18:03:00');
+  assert.equal((await r.charts('cached')).items.find(i=>i.platform==='baidu').title,'baidu');
+  r.advance(1);
+  r.feed('新订阅');
+  const feed=await r.mobile('refresh',{source:'rss'});
+  assert.deepEqual(Array.from(feed.items,i=>i.title),['新订阅']);
+  assert.deepEqual(Object.keys(feed.health),['rss']);
+  assert.equal(feed.health.rss.time,'12-29 18:04');
+  assert.equal(feed.health.rss.preciseTime,'12-29 18:04:00');
+  assert.deepEqual(r.calls.slice(start),[
+    {action:'charts',data:{sources:['weibo']}},{action:'feed',data:{url:rss}}
+  ]);
+  const digest=await r.mobile('generate',{deliver:false});
+  assert.equal(r.calls.length,start+3);
+  assert.deepEqual(r.calls.at(-1).data.items.map(i=>i.title),['新微博','baidu','新订阅','初始订阅']);
+  assert.equal(digest.updated,feed.updated);
+  r.advance(1);
+  await r.mobile('generate',{deliver:false});
+  assert.deepEqual(r.calls[start+3],{action:'charts',data:{sources:['weibo','baidu']}});
+});
+
+test('An Android single-source refresh alone cannot replace a full digest',async()=>{
+  const r=reader(['weibo','baidu']);
+  await r.mobile('state');
+  r.direct(board('单榜'));
+  await r.mobile('refresh',{source:'weibo'});
+  r.direct(board('完整榜'),baidu);
+  await r.mobile('generate',{deliver:false});
+  assert.deepEqual(r.calls.filter(c=>c.action==='charts').map(c=>c.data.sources),[['weibo'],['weibo','baidu']]);
+  assert.deepEqual(r.calls.at(-1).data.items.map(i=>i.title),['完整榜','baidu']);
+});
+
+test('Failed and cancelled Android refreshes leave the previous batch and caches intact',async()=>{
+  const r=reader(['weibo','baidu','rss']);
+  await r.mobile('state');
+  r.direct(board('保留微博'));
+  r.feed('保留订阅');
+  await r.mobile('initial');
+  await assert.rejects(r.mobile('refresh',{source:'baidu'}),/未获取到榜单/);
+  r.direct(board('取消微博'));
+  r.feed('取消订阅');
+  for(const source of ['weibo','rss']){
+    const running=r.mobile('refresh',{source});
+    await r.mobile('cancel');
+    await assert.rejects(running,/操作已取消/);
+  }
+  assert.equal((await r.charts('cached')).items[0].title,'保留微博');
+  const before=r.calls.length;
+  await r.mobile('generate',{deliver:false});
+  assert.equal(r.calls.length,before+1);
+  assert.deepEqual(r.calls.at(-1).data.items.map(i=>i.title),['保留微博','保留订阅']);
+  r.feed(null);
+  const cached=await r.mobile('refresh',{source:'rss'});
+  assert.equal(cached.offline,true);
+  assert.equal(cached.items[0].title,'保留订阅');
 });
 
 test('Android refreshes the digest input and requests delivery only when selected',async()=>{

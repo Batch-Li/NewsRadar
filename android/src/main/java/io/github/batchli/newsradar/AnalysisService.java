@@ -32,6 +32,7 @@ public final class AnalysisService extends Service {
         final long id=System.currentTimeMillis();
         final Network network=new Network();
         JSONObject request;
+        String digestId;
         String state="running", label="正在整理热点";
         boolean cancelled, publishing;
         Thread runner;
@@ -116,9 +117,10 @@ public final class AnalysisService extends Service {
         int flags=PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
         Intent open=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra("openDigest",!active && "done".equals(job.state));
+        if (!active && job.digestId!=null) open.putExtra("digestId",job.digestId);
         PendingIntent tap=PendingIntent.getActivity(this,42,open,flags);
         Notification.Builder builder=new Notification.Builder(this,CHANNEL)
-                .setSmallIcon(R.drawable.ic_analysis).setContentTitle("NewsRadar · 每日简报")
+                .setSmallIcon(R.drawable.ic_analysis).setContentTitle("追闻 · 每日简报")
                 .setContentText(job.label).setContentIntent(tap).setOnlyAlertOnce(true)
                 .setOngoing(active).setAutoCancel(!active).setVisibility(Notification.VISIBILITY_PRIVATE);
         if (active) {
@@ -183,7 +185,7 @@ public final class AnalysisService extends Service {
                 job.publishing=true;
             }
             update(job,"正在保存简报");
-            store.run("archive",new JSONObject().put("markdown",markdown).put("ai",true));
+            job.digestId=store.archive(System.currentTimeMillis()+"-ai",markdown);
             result="done";
             message="简报已生成";
             if (deliver) {

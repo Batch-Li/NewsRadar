@@ -135,6 +135,7 @@ final class LocalEdition {
     String markdown(String label,String date) {
         StringBuilder body=new StringBuilder();
         Set<String> titles=new HashSet<>();
+        Set<String> paragraphs=new HashSet<>();
         Map<String,Integer> counts=new HashMap<>();
         int last=-1;
         for (Item item:items) {
@@ -144,9 +145,11 @@ final class LocalEdition {
             if (section!=last) body.append(section==0?"## 关注动态\n\n":"## 热榜速览\n\n");
             last=section;
             body.append("### ").append(item.title).append("\n\n");
-            if (!item.detail.isEmpty()) body.append(item.detail).append("\n\n");
+            if (!item.detail.isEmpty() && (item.detail.length()<18 || paragraphs.add(item.detail)))
+                body.append(item.detail).append("\n\n");
+            boolean topic=item.url.startsWith("https://www.toutiao.com/trending/")||item.url.startsWith("https://www.douyin.com/hot/");
             body.append("- [").append(item.source)
-                .append(PublicCharts.isSearch(item.url)?" · 相关搜索":" · 原文")
+                .append(topic?" · 话题":PublicCharts.isSearch(item.url)?" · 相关搜索":" · 原文")
                 .append("](").append(item.url).append(")\n\n");
         }
         return body.length()==0?"":"# "+label+"\n\n> "+date+" · 本地整理 · "+titles.size()+" 条\n\n"+body;

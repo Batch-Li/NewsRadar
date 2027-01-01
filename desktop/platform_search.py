@@ -18,6 +18,8 @@ SITES = {
     "zhihu": ("知乎", "https://www.zhihu.com/search?type=content&q={}", "zhihu.com"),
     "bilibili": ("B 站", "https://search.bilibili.com/all?keyword={}", "bilibili.com"),
     "douyin": ("抖音", "https://www.douyin.com/search/{}?type=video", "douyin.com"),
+    "baidu": ("百度", "https://www.baidu.com/s?tn=news&word={}", "baidu.com"),
+    "toutiao": ("今日头条", "https://so.toutiao.com/search?keyword={}&pd=information&dvpf=pc", "toutiao.com"),
 }
 SCRIPT = Path(__file__).parent / "ui" / "search-page.js"
 
@@ -77,11 +79,12 @@ class PlatformSearch:
                 if not view.events.loaded.is_set():
                     continue
                 current = urlsplit(view.get_current_url() or "")
-                if current.scheme != "https":
+                if not current.scheme or current.scheme == "about":
                     continue
                 host = current.hostname or ""
                 weibo_auth = site == "weibo" and host in {"login.sina.com.cn", "passport.weibo.cn"}
-                if host != domain and not host.endswith("." + domain) and not weibo_auth:
+                if (current.scheme != "https" or current.netloc.lower() != host
+                        or not (host == domain or host.endswith("." + domain) or weibo_auth)):
                     return {"status": "restricted"}
                 if interactive:
                     continue

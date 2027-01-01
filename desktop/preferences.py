@@ -183,7 +183,7 @@ class Settings:
         try:
             return self.vault.get_password(APP_NAME, prefs.account(field)) or ""
         except Exception:
-            raise Notice("无法访问系统凭据库，请允许 NewsRadar 访问后重试。") from None
+            raise Notice("无法访问系统凭据库，请允许追闻访问后重试。") from None
 
     def save(self, data: dict, credentials: dict) -> None:
         prefs = Preferences.model_validate(data)
@@ -226,7 +226,8 @@ class Settings:
 
     @contextmanager
     def feed_credentials(self, config: Config):
-        if "twitter" not in self.prefs.sources or not config.sources.twitter.enabled or config.sources.twitter.mode != "apify":
+        twitter = config.sources.twitter
+        if not twitter or not twitter.enabled or twitter.mode != "apify":
             yield
             return
         try:
@@ -234,7 +235,7 @@ class Settings:
             if not token:
                 raise Notice("请在信息源中填写 Apify Token。")
         except Notice:
-            if len(self.prefs.sources) == 1:
+            if len(config.sources.enabled_target_counts()) == 1:
                 raise
             # Keep public subscriptions available without changing saved preferences.
             config.sources.twitter.enabled = False

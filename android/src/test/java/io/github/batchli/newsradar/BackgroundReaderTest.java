@@ -16,6 +16,24 @@ import java.util.Set;
 import static org.junit.Assert.*;
 
 public class BackgroundReaderTest {
+    @Test public void trackingStorageBoundsSnapshotsAndRejectsBrokenCursors() throws Exception {
+        JSONObject story=new JSONObject().put("seq",2).put("at",7000).put("title","新进展")
+                .put("reference",new JSONObject().put("title","此前通报"));
+        JSONArray rows=new JSONArray().put(story);
+        JSONObject topic=new JSONObject().put("id","r5").put("query","通报").put("read",2).put("stories",rows);
+        JSONObject data=new JSONObject().put("topics",new JSONArray().put(topic));
+        String raw=data.toString();
+        assertArrayEquals(raw.getBytes(StandardCharsets.UTF_8),ReaderFiles.tracking(raw));
+        assertThrows(Exception.class,()->ReaderFiles.tracking(raw+"{}"));
+        assertThrows(Exception.class,()->ReaderFiles.tracking(new JSONObject().put("unrelated",true).toString()));
+        topic.put("read",-1);
+        assertThrows(Exception.class,()->ReaderFiles.tracking(data.toString()));
+        topic.put("read",2);
+        rows.put(story);
+        assertThrows(Exception.class,()->ReaderFiles.tracking(data.toString()));
+        assertThrows(Exception.class,()->ReaderFiles.tracking(new String(new char[6*1024*1024+1])));
+    }
+
     private static JSONObject request() throws Exception {
         return new JSONObject().put("messages",new JSONArray().put(new JSONObject().put("content","local text")));
     }
@@ -204,6 +222,9 @@ public class BackgroundReaderTest {
 
     @Test public void onlyEnabledPlatformsAndCanonicalVideosAreAccepted() throws Exception {
         assertTrue(PlatformSearch.address("weibo","A & B").endsWith("q=A%20%26%20B"));
+        assertEquals("https://www.baidu.com/s?tn=news&word=A%20%26%20B",PlatformSearch.address("baidu","A & B"));
+        assertEquals("https://so.toutiao.com/search?keyword=A%20%26%20B&pd=information&dvpf=pc",
+                PlatformSearch.address("toutiao","A & B"));
         assertThrows(IllegalArgumentException.class,()->PlatformSearch.address("unknown","新闻"));
         String card="<a href='//www.bilibili.com/video/BV123/?p=3'><h3>航天</h3></a>";
         JSONArray rows=PlatformSearch.videos(card+card+card.replace("www.bilibili.com","invalid.example"));
@@ -221,6 +242,41 @@ public class BackgroundReaderTest {
         filtered=parse(data).getJSONObject("library").getJSONArray("follows").getJSONObject(0);
         assertFalse(filtered.has("sites"));
         assertEquals("航天",filtered.getString("keyword"));
+    }
+
+    @Test public void searchPermissionsStayLocalEvenWithAllSevenSites() throws Exception {
+        JSONObject data=backup(), library=data.getJSONObject("library");
+        JSONArray sites=new JSONArray().put("weibo").put("zhihu").put("bilibili").put("douyin")
+                .put("baidu").put("toutiao").put("cctv");
+        library.getJSONArray("follows").put(new JSONObject().put("keyword","科学").put("sites",sites))
+                .put(new JSONObject().put("keyword","旧关注").put("active",true));
+        JSONObject parsed=parse(data);
+        JSONArray local=parsed.getJSONObject("library").getJSONArray("follows");
+        assertEquals(sites.toString(),local.getJSONObject(0).getJSONArray("sites").toString());
+        assertFalse(local.getJSONObject(1).has("sites"));
+        JSONArray restored=ReaderFiles.importedLibrary(parsed).getJSONArray("follows");
+        assertEquals("科学",restored.getJSONObject(0).getString("keyword"));
+        assertFalse(restored.getJSONObject(0).has("sites"));
+        assertFalse(restored.getJSONObject(1).has("active"));
+    }
+
+    @Test public void searchBookmarksKeepOnlyDirectNewsArticles() throws Exception {
+        JSONObject data=backup();
+        JSONObject item=new JSONObject().put("id","l1").put("platform","baidu").put("saved",true)
+                .put("url","https://baijiahao.baidu.com/s?id=123").put("title","航天").put("firstSeen",1000)
+                .put("updatedAt",2000).put("status","direct");
+        data.getJSONObject("library").getJSONArray("items").put(item);
+        assertTrue(parse(data).has("library"));
+        item.put("url","https://www.baidu.com/link?url=redirect");
+        assertThrows(ReaderStore.Notice.class,()->parse(data));
+        item.put("url","https://baijiahao.baidu.com/s?id=123&from=search");
+        assertThrows(ReaderStore.Notice.class,()->parse(data));
+        item.put("platform","toutiao").put("url","https://www.toutiao.com/article/123");
+        assertTrue(parse(data).has("library"));
+        item.put("url","https://www.toutiao.com/trending/123/");
+        assertThrows(ReaderStore.Notice.class,()->parse(data));
+        item.put("public",true);
+        assertTrue(parse(data).has("library"));
     }
 
     private static JSONObject backup() throws Exception {

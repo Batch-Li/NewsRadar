@@ -192,18 +192,28 @@ article pre{white-space:pre-wrap}
 .actions .secondary{background:#ffffffd9;color:#145baf}
 button:disabled{opacity:.7;cursor:default}
 .health{margin-top:13px;background:#f5f8fc;border-radius:12px;overflow:hidden}
-.health summary,.statusline{display:flex;align-items:center;gap:9px;padding:10px 14px;font-size:13px}
-.health summary{list-style:none;cursor:pointer;color:#47678e}
+.health summary{display:flex;align-items:center;gap:9px;padding:10px 14px;font-size:13px;list-style:none;cursor:pointer;color:#47678e}
 .health summary::-webkit-details-marker{display:none}
 .health[open] summary svg{transform:rotate(90deg)}
 .health strong{font-weight:530;flex-shrink:0}
 .health summary small{margin-left:auto;text-align:right}
 .health.attention summary,.state-cached,.state-delayed,.state-partial,.state-missing{color:#9d5614}
 .health.attention{background:#fff8ee}
-.statusline{border-top:1px solid #c3ced74a}
-.statusline .source{min-width:116px;font-size:13px}
+.statusline{border-top:1px solid #c3ced74a;display:grid;align-items:center;grid-template-columns:minmax(0,1fr) auto auto 44px;gap:2px 7px;padding:6px 5px 6px 12px;font-size:13px}
+.statusline .source{grid-row:1/3;min-width:0;white-space:normal;overflow-wrap:anywhere;gap:6px;font-size:13px}
 .statusline>span:nth-child(3){margin-left:auto}
-.statusline small:last-child{min-width:102px;text-align:right}
+.statusline .sourceTime{grid-column:2/4;grid-row:2;text-align:right;font-variant-numeric:tabular-nums}
+.sourceRefresh{grid-column:4;grid-row:1/3;color:var(--blue);width:44px;height:44px;flex-shrink:0;padding:0;border-radius:50%}
+.sourceRefresh:hover,.sourceRefresh:focus-visible{background:#0769df12}
+@media(min-width:601px){
+  details.health .statusline{display:flex;gap:12px;padding:3px 8px 3px 14px}
+  details.health .source{min-width:116px}
+  details.health .sourceTime{min-width:102px}
+}
+.sourcesPanel .health{margin:12px 0 18px}
+.sourcesPanel .statusline:first-child{border:0}
+.sourcesPanel>.primary{width:100%}
+.sourceFeedback:not(:empty){position:sticky;top:0;padding:6px 0;background:white;color:var(--muted);font-size:14px}
 .quick .readingtop{max-width:730px;margin:auto}
 .quick h2{display:flex;align-items:center;gap:9px;margin:26px 0 6px}
 .quick h2 small{margin-left:auto;font-weight:400}
@@ -216,9 +226,7 @@ button:disabled{opacity:.7;cursor:default}
 @media(max-width:600px){
   .banner .actions{margin-top:5px}
   .banner .actions button{font-size:13px;height:33px;padding:0 13px}
-  .health summary,.statusline{padding:10px;gap:6px;font-size:12px}
-  .statusline .source{min-width:86px}
-  .statusline small:last-child{min-width:0}
+  .health summary{padding:10px;gap:6px;font-size:12px}
   .quick h2 small{font-size:11px}
 }
 aside button.about{font-size:11px;font-weight:410;color:#67768b;margin-top:3px;height:27px}

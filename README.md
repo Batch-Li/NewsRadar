@@ -1,10 +1,10 @@
-# NewsRadar · 全网热点观察站
+# 追闻 · NewsRadar · 全网热点观察站
 
-[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.4.0)　·　[中文指南](docs/i18n/README.zh.md)
+[**公开热榜**](https://batch-li.github.io/NewsRadar/) · [功能演示](https://batch-li.github.io/NewsRadar/demo/)　·　[下载](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.5.0)　·　[中文指南](docs/i18n/README.zh.md)
 
 **简体中文** · [English](docs/i18n/README.en.md) · [日本語](docs/i18n/README.ja.md) · [Français](docs/i18n/README.fr.md)
 
-NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读器。它汇集国内外热榜、社区讨论与订阅更新，按自定义规则筛选内容，生成每日简报并推送到指定渠道。
+追闻是一款适用于 Windows、macOS 和 Android 的个人新闻阅读器。它汇集国内外热榜、社区讨论与订阅更新，按自定义规则筛选内容，生成每日简报并推送到指定渠道。
 
 [![清晨，工程师在临湖的工作室阅读简报，远处是山间天文台](docs/assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
@@ -18,7 +18,15 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 「今日」、热榜和本地速览会显示来源提供的短摘要。关注词默认在本机匹配原题、译文和摘要。
 
-在「关注 → 管理 → 编辑」中，可为每个词分别勾选微博、知乎、B 站、抖音和央视网。保存和刷新时，桌面版与 Android 版向所选平台检索相关内容。轻点平台名可筛选结果。平台要求登录或验证时，点对应按钮完成操作。静音后暂停检索，网页版在本地匹配。
+在「关注 → 管理 → 编辑」中，可为每个词分别勾选微博、知乎、B 站、抖音、百度、今日头条和央视网。保存和刷新时，桌面版与 Android 版向所选平台检索相关内容。轻点平台名可筛选结果。平台要求登录或验证时，点对应按钮完成操作。静音后暂停检索，网页版在本地匹配。
+
+## 事件追踪
+
+从「今日」或「关注」进入「事件追踪」，为同一主题设置优先词。后续报道按关注方向和阅读进度排列，原文、日期和已读位置保存在本机。
+
+Android 支持从其他应用选中文字补读前情，也可通过系统分享收录报道。先在本机查阅，补查公开报道时再确认平台和关键词。打开「续读简报」即可对照进展与此前报道，分享前可核对已经读过的后续。
+
+在「事件追踪 → 报道回放」体验离线阅读。回放使用公开报道转述，与个人记录分开。
 
 ## 公开热榜
 
@@ -47,14 +55,14 @@ NewsRadar 是一款适用于 Windows、macOS 和 Android 的个人新闻阅读�
 
 | 平台 | 安装包 | 安装方式 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
-| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
-| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Android.apk) · [备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.4.0) | 打开 APK 安装 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-Windows-x64-Setup.exe) | 运行安装程序 |
+| Mac · Apple 芯片 | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-macOS-arm64.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Mac · Intel | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-macOS-Intel.dmg) | 将 NewsRadar 拖入「应用程序」 |
+| Android 8.0 及以上 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-Android.apk) · [备用下载](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.5.0) | 打开 APK 安装 |
 
-[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-0.4.0-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
+[源码](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-0.5.0-Source.zip) · [校验文件](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/SHA256SUMS.txt) · [版权说明](COPYRIGHT.md)
 
-Android 版可在「我的 → 检查更新」下载新版。打开应用时每天自动检查一次。首次更新时，按系统提示允许 NewsRadar 安装应用，再确认安装。原有订阅、密钥和简报保留在手机上。下载中断时自动切换线路，也可从同一面板打开浏览器下载。
+Android 版可在「我的 → 检查更新」下载新版。打开应用时每天自动检查一次。首次更新时，按系统提示允许追闻安装应用，再确认安装。原有订阅、密钥和简报保留在手机上。下载中断时自动切换线路，也可从同一面板打开浏览器下载。
 
 ## 本地速览
 
@@ -62,7 +70,9 @@ Android 版可在「我的 → 检查更新」下载新版。打开应用时每�
 
 「新增」按平台筛选最近一次换榜时新进入榜单的条目。切换到「平台原榜」可查看名次变化。刷新后继续从当前条目阅读。
 
-「来源状态」显示采集时间、快照和缺失来源。Android 版优先从各平台直接获取六张默认榜单。海外平台支持公开热榜和自定义订阅。
+选中平台后，点击热榜右上角的刷新按钮即可单独更新。也可以在「来源状态」中逐个刷新，查看各平台的采集时间。切回「全部」可刷新所有已启用的来源。
+
+Android 版优先从各平台直接获取六张默认榜单。海外平台支持公开热榜和自定义订阅。
 
 [![NewsRadar 在线预览，左侧选择国内外信息源，右侧浏览热点和评论](docs/assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -127,7 +137,7 @@ Android 版可在「我的 → 检查更新」下载新版。打开应用时每�
 
 ## 每日简报
 
-NewsRadar 按栏目为候选内容评分，过滤低于门槛的条目。同一栏目中，涉及同一事件的材料和评论合并至得分最高的条目。入选内容按栏目生成摘要，支持本地归档、历史检索和 Markdown 导出。
+追闻按栏目为候选内容评分，过滤低于门槛的条目。同一栏目中，涉及同一事件的材料和评论合并至得分最高的条目。入选内容按栏目生成摘要，支持本地归档、历史检索和 Markdown 导出。
 
 ![热榜、订阅和评论按栏目评分，合并同一话题后生成简报，保存到本地并按设置推送](docs/assets/readme/digest-flow-zh.png)
 
@@ -207,6 +217,7 @@ uv run newsradar
 ## 版本记录
 
 <!-- whats-new:start -->
+- **[v0.5.0 — 事件追踪与单独刷新](CHANGELOG.md)**
 - **[v0.4.0 — 百度热搜与今日头条](CHANGELOG.md)**
 - **[v0.3.3 — 热榜刷新与采集时间](CHANGELOG.md)**
 - **[v0.3.2 — 多平台关键词检索](CHANGELOG.md)**

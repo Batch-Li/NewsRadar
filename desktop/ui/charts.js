@@ -30,37 +30,58 @@
     if(board.platform==='reddit'&&board.snapshot)hours=48;
     return Date.parse(board.time)+hours*3600000;
   }
-  function usable(data) {
+  function usable(data,allowed) {
     if(!validTime(data?.updated)||!Array.isArray(data.boards))return [];
-    return data.boards.filter(b=>sources.includes(b?.platform)&&validTime(b.time)&&
+    return data.boards.filter(b=>allowed.includes(b?.platform)&&validTime(b.time)&&
       Date.now()<expiresAt(b)&&
       Number.isInteger(b.size)&&b.size>0&&b.size<=50&&typeof b.snapshot==='boolean'&&
       Array.isArray(b.entries)&&b.entries.length>0&&b.entries.length<=50&&
       b.entries.every(entry=>validEntry(entry,b.platform)));
   }
+  async function publishedBoards(source,covered,ensure){
+    // Older sites expose only the combined file.
+    const paths=source?[`./charts/${source}.json`,'./charts.json']:['./charts.json'];
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),covered?2500:12000);
+    try{
+      for(const path of paths){
+        ensure?.();
+        try{
+          const response=await fetch(path,{cache:'no-store',signal:controller.signal});
+          if(response.ok)return usable(await response.json(),source?[source]:defaults);
+        }catch{if(controller.signal.aborted)break;}
+      }
+      return [];
+    }finally{clearTimeout(timeout);}
+  }
+  const latest=boards=>boards.map(board=>board.time).sort().pop();
   async function refresh(cacheOnly=false,request){
+    const available=window.Reader?sources:defaults;
+    const single=request&&Object.hasOwn(request,'source');
+    const source=single?request.source:null;
+    const android=window.Reader&&typeof request?.load==='function'?request:null;
+    if(single){
+      const matched=!window.Reader||android&&Array.isArray(android.sources)&&
+        android.sources.length===1&&android.sources[0]===source;
+      if(!available.includes(source)||!matched)throw new Error('请选择可用的公开榜单。');
+    }
+    const selected=source?[source]:available;
     if(!previous){
       try{previous=JSON.parse(localStorage.getItem(key));}catch{}
     }
-    let data;
-    let native=[];
-    if(request){
-      try{native=usable(await request.load());}catch{}
+    let native=[],current=[];
+    if(android){
+      try{native=usable(await android.load(),selected);}catch{}
     }
     const needsPublished=id=>defaults.includes(id)&&!native.some(b=>b.platform===id&&!b.snapshot);
-    if(!cacheOnly&&(!request||request.sources.some(needsPublished))){
-      const controller=new AbortController();
-      const covered=request?.sources.every(id=>native.some(b=>b.platform===id));
-      const timeout=setTimeout(()=>controller.abort(),covered?2500:12000);
-      try{
-        const response=await fetch('./charts.json',{cache:'no-store',signal:controller.signal});
-        if(response.ok)data=await response.json();
-      }catch{}finally{clearTimeout(timeout);}
+    if(!cacheOnly&&(!android||android.sources.some(needsPublished))){
+      const covered=android?.sources.every(id=>native.some(b=>b.platform===id));
+      current=await publishedBoards(source,covered,android?.ensure);
     }
-    const saved=usable(previous);
-    const current=usable(data).filter(b=>defaults.includes(b.platform));
+    android?.ensure?.();
+    const saved=usable(previous,available);
     const items=[],boards=[],health={};
-    for(const platform of window.Reader?sources:defaults){
+    for(const platform of selected){
       const direct=native.find(b=>b.platform===platform);
       const published=current.find(b=>b.platform===platform);
       const fresh=direct&&(!published||direct.time>=published.time)?direct:published;
@@ -71,7 +92,7 @@
       const {time,size,snapshot}=board;
       const delayed=Date.now()-Date.parse(time)>delayedAfter;
       const status=board===prior?'cached':snapshot?'snapshot':delayed?'delayed':
-        request&&board!==direct?'published':'direct';
+        android&&board!==direct?'published':'direct';
       health[platform]={status,time:stamp(time),preciseTime:time.slice(5,19).replace('T',' '),
         snapshot,expiresAt:expiresAt(board)};
       for(const {title,rank,url,detail} of board.entries){
@@ -85,9 +106,10 @@
       }
     }
     if(!items.length)throw new Error('暂无可用榜单，请稍后刷新。');
-    const updated=boards.map(board=>board.time).sort().pop();
+    const updated=latest(boards);
     if(current.length||native.length){
-      previous={updated,boards};
+      const merged=source?[...saved.filter(b=>b.platform!==source),...boards]:boards;
+      previous={updated:latest(merged),boards:merged};
       try{localStorage.setItem(key,JSON.stringify(previous));}catch{}
     }
     const offline=boards.every(b=>health[b.platform].status==='cached');

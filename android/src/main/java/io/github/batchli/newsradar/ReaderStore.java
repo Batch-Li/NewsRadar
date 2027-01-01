@@ -251,6 +251,7 @@ final class ReaderStore {
             String text=new String(header,0,Math.max(0,count),StandardCharsets.UTF_8);
             if (text.startsWith("# 晨报\n")) return "晨报";
             if (text.startsWith("# 晚报\n")) return "晚报";
+            if (text.startsWith("# 本机简报\n")) return "本机简报";
         }
         return "每日简报";
     }
@@ -280,14 +281,15 @@ final class ReaderStore {
         return entries;
     }
 
-    void archive(String id,String text) throws Exception {
+    String archive(String id,String text) throws Exception {
         if (text.isEmpty() || text.length()>1_000_000) throw new Notice("请检查简报内容。");
         synchronized (ReaderFiles.class) {
             while (file(id).exists()) {
-                if (text.equals(read(id))) return;
+                if (text.equals(read(id))) return id;
                 id=(Long.parseLong(id.substring(0,13))+1)+id.substring(13);
             }
             ReaderFiles.write(file(id),text.getBytes(StandardCharsets.UTF_8));
+            return id;
         }
     }
 
@@ -310,6 +312,13 @@ final class ReaderStore {
             }
             case "history" -> list(args.optString("query"));
             case "read" -> read(args.getString("id"));
+            case "saveBrief" -> {
+                String text=args.getString("markdown");
+                if (!text.startsWith("# 本机简报\n")) throw new Notice("简报格式错误。");
+                // The digest suffix is shared by daily editions, imports and model summaries.
+                String saved=archive(System.currentTimeMillis()+"-ai",text);
+                yield new JSONObject().put("id",saved).put("history",list(""));
+            }
             case "archive" -> {
                 String id = System.currentTimeMillis() + (args.optBoolean("ai") ? "-ai" : "-quick");
                 archive(id,args.getString("markdown"));

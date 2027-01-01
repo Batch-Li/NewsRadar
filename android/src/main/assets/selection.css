@@ -1,0 +1,56 @@
+/* NewsRadar · Copyright © 2026 Batch-Li */
+:root{color-scheme:light;font:16px/1.55 system-ui,sans-serif;color:#132d4b;--ink:#132d4b;--blue:#0566d7;--label:#516a83;--edge:clamp(18px,5vw,29px);-webkit-text-size-adjust:100%;background:transparent}
+*{box-sizing:border-box}
+html,body{padding:0;margin:0;overflow:hidden;height:100%;background:transparent}
+body{display:flex;flex-direction:column;justify-content:flex-end;align-items:center}
+button{border:0;background:#eef5ff;color:var(--blue);font:inherit;font-weight:550;min-height:46px;padding:0 12px;border-radius:15px;touch-action:manipulation}
+button:active{filter:brightness(.94)}
+button:disabled{opacity:.5}
+#shade{position:fixed;inset:0;width:100%;height:100%;border-radius:0;background:rgba(12,27,48,.26)}
+main{z-index:1;display:flex;flex-direction:column;width:min(640px,100%);max-height:79vh;min-height:245px;border-radius:25px 25px 0 0;background:#fff;overflow:hidden;box-shadow:0 -10px 40px #0e284018}
+main:before{content:"";height:4px;flex:none;width:34px;border-radius:8px;margin:10px auto 1px;background:#dce3ec}
+header,footer,.meta{display:flex;align-items:center;gap:10px}
+header{padding:4px var(--edge);flex:none}
+h1,h2,h3,p{margin:0;overflow-wrap:anywhere}
+h1{font-size:22px;letter-spacing:-.02em}
+header span{margin-left:auto;font-size:13px;color:var(--label)}
+#close{font-size:24px;line-height:1;font-weight:400;color:var(--ink);background:transparent;width:44px;margin-right:-11px}
+#reader{overflow:auto;padding:2px var(--edge) 0;min-height:0}
+section{padding:17px 0 15px}
+section+section{border-top:1px solid #e3ebf4}
+.meta{justify-content:space-between;color:var(--label);font-size:13px;flex-wrap:wrap;gap:3px 12px}
+.meta b{color:var(--blue);font-weight:590}
+section>small{display:block;font-size:13px;margin-top:10px;color:var(--label)}
+#original{padding:13px 15px 14px;background:#f0f6fd;border-radius:16px}
+h2,h3{font-size:17px;line-height:1.5;margin-top:6px;font-weight:620}
+h2{font-size:18px}
+p{font-size:15px;line-height:1.65;margin:6px 0 1px;color:#324b67}
+details{margin-top:7px}
+.archives{margin:10px 0}
+.archives>summary{min-height:48px;font-size:15px;color:var(--ink);font-weight:550}
+.archives>section{border-top:1px solid #e3ebf4}
+.archives>section p{font-size:15px;color:#324b67}
+.archives>section details p{font-size:14px;color:var(--label)}
+summary{display:flex;align-items:center;min-height:40px;gap:8px;font-size:13px;color:var(--label);cursor:pointer;overflow-wrap:anywhere}
+summary:after{content:"展开";color:var(--blue);margin-left:auto;flex-shrink:0}
+details[open] summary:after{content:"收起"}
+details p,.empty{font-size:14px;color:var(--label)}
+.empty{padding:17px 2px 12px}
+#public-lookup{margin:3px 0 13px;border-top:1px solid #e3ebf4}
+#public-lookup>summary{height:48px;font-size:15px;font-weight:600;color:var(--ink)}
+.keyword label,.query-state,#term-hint{color:var(--label);font-size:14px}
+#term-hint{color:#963216}
+.keyword input{appearance:none;display:block;min-width:0;height:46px;border-radius:13px;border:1px solid #dbe5f0;color:var(--ink);font:inherit;font-size:16px;padding:0 12px;background:#f7f9fc}
+.keyword input{margin:5px 0 10px;width:100%}
+.keyword :focus-visible{outline:2px solid var(--blue);outline-offset:1px}
+#sites{display:flex;gap:6px;flex-wrap:wrap}
+#sites button{padding:3px 8px;font-size:14px;min-height:43px;flex:1 1 21%;white-space:nowrap;border-radius:12px}
+#sites button:nth-child(n+5){flex-basis:28%}
+.query-state{padding-block:7px}
+#lookup-output{scroll-margin-top:5px}
+.open-report{margin-top:7px;min-height:42px;font-size:14px;text-align:left;overflow-wrap:anywhere}
+#lookup-output .meta b{color:#42677c}
+footer{padding:12px var(--edge) 19px;border-top:1px solid #edf1f5}
+footer button{flex:1}
+#collect{background:var(--blue);color:white;flex:1.3}
+@media(max-height:485px){main{max-height:94vh;min-height:0}footer{padding-block:7px}header{padding-block:0}}

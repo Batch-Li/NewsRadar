@@ -438,7 +438,7 @@ def robot(channel, monkeypatch):
 
 def test_wecom_switches_at_rendered_utf8_limit(robot, digest, transport):
     sender = robot()
-    prefix = f"NewsRadar {DAY} 日报\n\n"
+    prefix = f"追闻 {DAY} 日报\n\n"
     available = 4096 - len(prefix.encode())
     exact = "海" * (available // 3) + "." * (available % 3)
     (result,) = asyncio.run(sender.send_daily_summary(*digest("zh", exact)))

@@ -1,7 +1,7 @@
-; NewsRadar · Copyright (c) 2026 Batch-Li
+﻿; NewsRadar · Copyright (c) 2026 Batch-Li
 [Setup]
 AppId=io.github.batch-li.newsradar
-AppName=NewsRadar
+AppName=追闻
 AppVersion={#Version}
 AppPublisher=Batch-Li
 AppPublisherURL=https://github.com/Batch-Li/NewsRadar
@@ -24,11 +24,11 @@ Source: "{#InputDir}\NewsRadar.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#InputDir}\COPYRIGHT.md"; DestDir: "{app}"
 
 [Icons]
-Name: "{autoprograms}\NewsRadar"; Filename: "{app}\NewsRadar.exe"
-Name: "{autodesktop}\NewsRadar"; Filename: "{app}\NewsRadar.exe"; Tasks: desktopicon
+Name: "{autoprograms}\追闻"; Filename: "{app}\NewsRadar.exe"
+Name: "{autodesktop}\追闻"; Filename: "{app}\NewsRadar.exe"; Tasks: desktopicon
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Run]
-Filename: "{app}\NewsRadar.exe"; Description: "NewsRadar"; Flags: postinstall nowait skipifsilent
+Filename: "{app}\NewsRadar.exe"; Description: "追闻"; Flags: postinstall nowait skipifsilent

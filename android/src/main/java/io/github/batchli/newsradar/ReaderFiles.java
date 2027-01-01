@@ -11,6 +11,7 @@ import org.json.JSONTokener;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -28,9 +29,11 @@ import java.util.Set;
 
 /** SAF documents carry reading data only. Credentials, endpoints and service settings stay local. */
 final class ReaderFiles {
+    private static final Object TRACKING_LOCK=new Object();
+    private static final int MAX_TRACKING=6*1024*1024;
     private static final int MAX_LIBRARY=2_000_000, MAX_BACKUP=32*1024*1024;
     private static final String FORMAT="NewsRadar-1";
-    private static final List<String> SEARCH_SITES=Arrays.asList("weibo","zhihu","bilibili","douyin","cctv");
+    private static final List<String> SEARCH_SITES=Arrays.asList("weibo","zhihu","bilibili","douyin","baidu","toutiao","cctv");
     private final Context context;
     private final ReaderStore store;
     private final File file,history;
@@ -83,6 +86,67 @@ final class ReaderFiles {
         return values;
     }
 
+    // The reading cursor and its reference must survive an immediate process exit together.
+    // This private store stays outside the library export and Android backup.
+    static byte[] tracking(String payload) throws Exception {
+        require(payload!=null&&payload.length()<=MAX_TRACKING);
+        byte[] bytes=payload.getBytes(StandardCharsets.UTF_8);
+        require(bytes.length<=MAX_TRACKING);
+        JSONTokener parser=new JSONTokener(payload);
+        JSONObject data=new JSONObject(parser);
+        require(parser.nextClean()==0);
+        fields(data,"topics");
+        JSONArray topics=array(data,"topics",16);
+        Set<String> ids=new HashSet<>();
+        for(int i=0;i<topics.length();i++) {
+            JSONObject topic=topics.getJSONObject(i);
+            String id=text(topic,"id",11);
+            require(id.matches("r[0-9]{1,10}")&&ids.add(id)&&!text(topic,"query",64).trim().isEmpty());
+            if(topic.has("read")) integer(topic,"read",0,9_007_199_254_740_991L);
+            if(topic.has("seen")) array(topic,"seen",1600);
+            if(topic.has("ignored")) array(topic,"ignored",32);
+            JSONArray stories=array(topic,"stories",24);
+            Set<Long> seqs=new HashSet<>();
+            for(int k=0;k<stories.length();k++) {
+                JSONObject story=stories.getJSONObject(k);
+                require(seqs.add(integer(story,"seq",1,9_007_199_254_740_991L)));
+                require(!text(story,"title",500).trim().isEmpty());
+                integer(story,"at",1,9_007_199_254_740_991L);
+                if(story.has("sources")) array(story,"sources",12);
+            }
+        }
+        return bytes;
+    }
+
+    private File trackingFile() {
+        return new File(context.getNoBackupFilesDir(),"tracking.json");
+    }
+
+    String loadTracking() throws Exception {
+        synchronized(TRACKING_LOCK) {
+            File file=trackingFile();
+            require(file.length()<=MAX_TRACKING);
+            try {
+                String value=new String(new AtomicFile(file).readFully(),StandardCharsets.UTF_8);
+                tracking(value);
+                return value;
+            } catch(FileNotFoundException missing) {
+                if(file.exists()||new File(file+".bak").exists()) throw missing;
+                return "";
+            }
+        }
+    }
+
+    void saveTracking(String payload) throws Exception {
+        byte[] bytes=tracking(payload);
+        synchronized(TRACKING_LOCK) {
+            File file=trackingFile();
+            write(file,bytes);
+            // Some API levels only log a failed final rename.
+            require(Arrays.equals(bytes,new AtomicFile(file).readFully()));
+        }
+    }
+
     private static void version(JSONObject row) throws Exception {
         require(!text(row,"title",500).trim().isEmpty());
         if (row.has("translated")) text(row,"translated",500);
@@ -99,7 +163,7 @@ final class ReaderFiles {
         for (int i=0;i<follows.length();i++) {
             JSONObject row=follows.getJSONObject(i);
             if (!row.has("sites")) continue;
-            JSONArray sites=array(row,"sites",6), allowed=new JSONArray();
+            JSONArray sites=array(row,"sites",SEARCH_SITES.size()), allowed=new JSONArray();
             for (int j=0;j<sites.length();j++) {
                 Object site=sites.opt(j);
                 require(site instanceof String);
@@ -146,12 +210,18 @@ final class ReaderFiles {
             fields(row,"id","platform","url","public","firstSeen","read","saved","split","analyzed","title","translated","excerpt","rank","updatedAt","status","history");
             String id=text(row,"id",9);
             require(id.matches("l[0-9a-z]{1,8}")&&ids.add(id));
-            require(text(row,"platform",40).matches("[a-z_]+"));
+            String platform=text(row,"platform",40);
+            require(platform.matches("[a-z_]+"));
             URI link=URI.create(text(row,"url",2048));
             require(("https".equals(link.getScheme())||"http".equals(link.getScheme()))&&link.getHost()!=null&&link.getUserInfo()==null);
             for (String field:new String[]{"public","saved","split","read","analyzed"})
                 if (row.has(field)) require(row.opt(field) instanceof Boolean);
             require(row.optBoolean("public")||row.optBoolean("saved"));
+            // Search bookmarks contain article links only. Public boards have their own link formats.
+            if (!row.optBoolean("public")) {
+                if ("baidu".equals(platform)) require(link.toString().matches("https://baijiahao\\.baidu\\.com/s\\?id=[0-9]{1,20}"));
+                if ("toutiao".equals(platform)) require(link.toString().matches("https://www\\.toutiao\\.com/article/[0-9]{1,20}"));
+            }
             version(row);
             integer(row,"firstSeen",0,row.getLong("updatedAt"));
             if (row.has("history")) {
@@ -275,6 +345,17 @@ final class ReaderFiles {
         throw new ReaderStore.Notice("备份中的简报时间超出范围。");
     }
 
+    // Search permissions must be granted again on the receiving device.
+    static JSONObject importedLibrary(JSONObject data) throws Exception {
+        JSONObject restored=data.getJSONObject("library");
+        JSONArray follows=restored.getJSONArray("follows");
+        for (int i=0;i<follows.length();i++) {
+            follows.getJSONObject(i).remove("active");
+            follows.getJSONObject(i).remove("sites");
+        }
+        return restored;
+    }
+
     void restore(Uri uri) throws Exception {
         require("content".equals(uri.getScheme()));
         JSONObject data;
@@ -297,13 +378,7 @@ final class ReaderFiles {
                     added.add(new File(history,id));
                 }
                 store.restorePreferences(data.getJSONObject("preferences"));
-                JSONObject restored=data.getJSONObject("library");
-                JSONArray follows=restored.getJSONArray("follows");
-                for (int i=0;i<follows.length();i++) {
-                    follows.getJSONObject(i).remove("active");
-                    follows.getJSONObject(i).remove("sites");
-                }
-                save(restored);
+                save(importedLibrary(data));
             } catch (Exception failure) {
                 // Only remove files that this failed transaction created.
                 for (File entry:added) new AtomicFile(entry).delete();

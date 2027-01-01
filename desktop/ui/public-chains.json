@@ -1,0 +1,102 @@
+[
+  {
+    "query": "月球",
+    "focus": "嫦娥六号",
+    "start": {
+      "date": "2024-05-03",
+      "url": "https://www.news.cn/politics/20240503/58f8284808b6493293b536d3779ad6eb/c.html",
+      "publisher": "新华社",
+      "title": "嫦娥六号从文昌升空，启程前往月球背面采样",
+      "detail": "探测器搭乘长征五号遥八运载火箭升空后进入地月转移轨道，预选采样区在南极－艾特肯盆地。"
+    },
+    "relevant": {
+      "date": "2024-06-25",
+      "url": "https://www.news.cn/20240625/466533f6ca9241498bd6d17e755fbd09/c.html",
+      "publisher": "新华社",
+      "title": "嫦娥六号返回器携首份月球背面样品着陆",
+      "detail": "返回器两次进入大气层减速，在距地面约十公里时打开降落伞，最终降落在内蒙古四子王旗。"
+    },
+    "other": {
+      "date": "2024-09-28",
+      "url": "https://news.cctv.com/2024/09/28/ARTIgbxNd53CnmuvdwYfLbN0240928.shtml",
+      "publisher": "央视新闻",
+      "title": "中国载人月球探测任务登月服首次亮相并公开征名",
+      "detail": "这套装备供航天员在月球表面行走、攀爬和驾车时穿着，腿部装饰带的造型取自火箭尾焰。"
+    }
+  },
+  {
+    "query": "申遗",
+    "focus": "北京中轴线",
+    "start": {
+      "date": "2022-08-09",
+      "url": "https://wb.beijing.gov.cn/home/index/wsjx/202208/t20220809_2789107.html",
+      "publisher": "人民日报",
+      "title": "北京中轴线获国家文物局推荐，申遗进入关键阶段",
+      "detail": "国家文物局局长在北京历史文化名城保护对话会上透露，中轴线将作为我国2024年世界文化遗产申报项目。"
+    },
+    "relevant": {
+      "date": "2024-07-27",
+      "url": "https://news.cctv.com/2024/07/27/ARTICL7YwlFfm9hWVYmmiQry240727.shtml",
+      "publisher": "央视新闻",
+      "title": "北京中轴线申遗成功，列入《世界遗产名录》",
+      "detail": "世界遗产大会在新德里作出决定。这条轴线北起钟鼓楼，南至永定门，沿途经过景山、故宫和正阳门。"
+    },
+    "other": {
+      "date": "2024-07-26",
+      "url": "https://www.news.cn/politics/20240726/8c3b185e39dc4c219ce45bab23714128/c.html",
+      "publisher": "新华社",
+      "title": "巴丹吉林沙漠—沙山湖泊群在新德里申遗成功",
+      "detail": "这处世界自然遗产位于阿拉善高原，以连绵的高大沙山和分布在沙丘之间的众多湖泊闻名。"
+    }
+  },
+  {
+    "query": "网球",
+    "focus": "郑钦文",
+    "start": {
+      "date": "2024-08-01",
+      "url": "https://www.news.cn/sports/20240801/2f2ac617ed24493da774b12caece10c9/c.html",
+      "publisher": "新华社",
+      "title": "郑钦文闯入巴黎奥运会网球女单决赛",
+      "detail": "半决赛中，郑钦文直落两盘击败头号种子斯维亚特克。这是她与这名波兰选手七次交手中的首胜。"
+    },
+    "relevant": {
+      "date": "2024-08-04",
+      "url": "https://news.cctv.com/2024/08/04/ARTIIpo0qUwDGVTDJjjIXUA0240804.shtml",
+      "publisher": "央视新闻",
+      "title": "郑钦文为中国赢得首枚奥运会网球女单金牌",
+      "detail": "当地时间8月3日，郑钦文在巴黎奥运会女单决赛中连赢两盘，战胜克罗地亚选手维基奇。"
+    },
+    "other": {
+      "date": "2024-08-05",
+      "url": "https://www.news.cn/sports/20240805/524ec83a10b743d6ad117fecfe18880d/c.html",
+      "publisher": "新华社",
+      "title": "焦科维奇夺得巴黎奥运会网球男单冠军",
+      "detail": "决赛两盘都打到抢七，焦科维奇击败西班牙选手阿尔卡拉斯，在第五次参加奥运会时赢得首金。"
+    }
+  },
+  {
+    "query": "通道",
+    "focus": "深中通道",
+    "start": {
+      "date": "2023-11-28",
+      "url": "https://www.news.cn/2023-11/28/c_1129996673.htm",
+      "publisher": "新华社",
+      "title": "深中通道主线贯通，计划于2024年通车",
+      "detail": "这条连接深圳和中山的通道全长24公里，其中约6.8公里为海底隧道。全线按双向八车道设计。"
+    },
+    "relevant": {
+      "date": "2024-07-01",
+      "url": "https://news.cctv.com/2024/07/01/ARTIQSkAoF745xNi4mVw5x2T240701.shtml",
+      "publisher": "央视网",
+      "title": "深中通道通车，深圳至中山车程缩短至半小时",
+      "detail": "6月30日下午三时，深中通道向车辆开放。中山至深圳的跨市公交线路也在当天开通。"
+    },
+    "other": {
+      "date": "2024-12-11",
+      "url": "https://www.news.cn/20241211/0f4a3decdae94fa68227a8f20346b0f7/c.html",
+      "publisher": "新华社",
+      "title": "黄茅海跨海通道正式通车，连接珠海与江门",
+      "detail": "线路从珠海平沙镇延伸至台山斗山镇，跨海段长约14公里，设有高栏港大桥和黄茅海大桥两座主桥。"
+    }
+  }
+]

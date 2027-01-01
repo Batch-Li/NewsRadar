@@ -11,14 +11,15 @@ def shared = layout.buildDirectory.dir("generated/newsradar")
 tasks.register("prepareReader", Sync) {
     into shared
     from("../desktop/ui") {
-        include "app.js", "charts.js", "changes.js", "translate.js", "library.js", "reader.js", "search-page.js",
-                "style.css", "reader.css", "landscape.svg", "icon.svg", "brands/*.png", "brands/*.svg"
+        include "app.js", "charts.js", "changes.js", "translate.js", "library.js", "signal-model.js", "signal-facts.js", "signal-event.js", "signal-links.js", "radar.js", "radar-ui.js", "reader.js", "search-page.js",
+                "style.css", "reader.css", "radar.css", "landscape.svg", "icon.svg", "brands/*.png", "brands/*.svg"
         into "assets"
     }
     from("../desktop/icon.png") {
         into "res/drawable-nodpi"
     }
     from("../COPYRIGHT.md") { into "assets" }
+    from("../desktop/ui/public-chains.json") { into "assets" }
     from("../third_party/licenses") { into "assets/licenses" }
 }
 

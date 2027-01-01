@@ -199,7 +199,7 @@ final class AppUpdater {
                 try {
                     activity.startActivityForResult(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                             Uri.parse("package:"+activity.getPackageName())),PERMISSION);
-                } catch (RuntimeException denied) { toast("请在系统设置中允许 NewsRadar 安装应用"); }
+                } catch (RuntimeException denied) { toast("请在系统设置中允许追闻安装应用"); }
             });
             return;
         }

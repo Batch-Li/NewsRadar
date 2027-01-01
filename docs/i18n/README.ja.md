@@ -1,10 +1,10 @@
-# NewsRadar · 毎日のニュースダイジェスト
+# 追闻 · NewsRadar · 毎日のニュースダイジェスト
 
-[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.4.0) · [設定リファレンス](../configuration.md)
+[**公開ランキング**](https://batch-li.github.io/NewsRadar/) · [機能デモ](https://batch-li.github.io/NewsRadar/demo/) · [ダウンロード](https://github.com/Batch-Li/NewsRadar/releases/tag/v0.5.0) · [設定リファレンス](../configuration.md)
 
 [简体中文](../../README.md) · [English](README.en.md) · **日本語** · [Français](README.fr.md)
 
-NewsRadar は Windows、macOS、Android で使えるニュースリーダーです。各サービスのランキングやコミュニティの投稿、購読先の更新を集め、設定した基準に沿って記事を選び、毎日のダイジェストを配信します。
+追闻 (NewsRadar) は Windows、macOS、Android で使えるニュースリーダーです。各サービスのランキングやコミュニティの投稿、購読先の更新を集め、設定した基準に沿って記事を選び、毎日のダイジェストを配信します。
 
 [![山あいの湖と天文台を望む部屋で、朝のダイジェストを読むエンジニア](../assets/readme/observatory.png)](https://batch-li.github.io/NewsRadar/)
 
@@ -16,7 +16,13 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 「今日」、ランキング、ローカル版の一覧で配信元の抜粋を読めます。フォローした語は端末内で原題、訳文、抜粋と照合します。
 
-デスクトップ版と Android 版の「フォロー → 管理 → 編集」では、キーワードごとに微博、知乎、Bilibili、抖音、央視網を選べます。保存時と更新時に、選んだサイトにキーワードを送ります。サービス名を選ぶと検索結果を絞り込めます。ログインや認証は各サイトの画面で行います。ミュート中は検索を休止します。ウェブ版では端末内で照合します。
+デスクトップ版と Android 版の「フォロー → 管理 → 編集」では、キーワードごとに微博、知乎、Bilibili、抖音、百度、今日頭条、央視網を選べます。保存時と更新時に、選んだサイトにキーワードを送ります。サービス名を選ぶと検索結果を絞り込めます。ログインや認証は各サイトの画面で行います。ミュート中は検索を休止します。ウェブ版では端末内で照合します。
+
+## 出来事の追跡
+
+「今日」または「フォロー」から「出来事の追跡」を開き、テーマごとに優先するキーワードを指定します。記事のリンク、日付、既読位置は端末に保存されます。
+
+Android では他のアプリで文章を選択して過去の報道を調べたり、共有メニューから記事を保存したりできます。まず端末内を検索し、オンラインで追加検索する場合は送信先とキーワードを確認します。続報と過去の記事を並べて読み、古い記事を共有する前にも最新の経緯を確かめられます。
 
 ## 公開ランキング
 
@@ -43,12 +49,12 @@ NewsRadar は Windows、macOS、Android で使えるニュースリーダーで�
 
 | 環境 | ファイル | インストール方法 |
 | --- | --- | --- |
-| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
-| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
-| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.4.0) | APK を開いてインストールします。 |
+| Windows x64 | [EXE](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-Windows-x64-Setup.exe) | インストーラーを実行します。 |
+| Mac（Apple シリコン） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-macOS-arm64.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Mac（Intel） | [DMG](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-macOS-Intel.dmg) | NewsRadar を「アプリケーション」に移動します。 |
+| Android 8.0 以降 | [APK](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-Android.apk) · [予備リンク](https://batch-li.github.io/NewsRadar/downloads/NewsRadar-Android.apk?v=0.5.0) | APK を開いてインストールします。 |
 
-[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/NewsRadar-0.4.0-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.4.0/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
+[ソースコード](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/NewsRadar-0.5.0-Source.zip) · [チェックサム](https://github.com/Batch-Li/NewsRadar/releases/download/v0.5.0/SHA256SUMS.txt) · [著作権](../../COPYRIGHT.md)
 
 Android 版では「マイページ → 更新を確認」（我的 → 检查更新）から最新版を取得できます。起動時にも 1 日 1 回確認します。「下载并安装」をタップし、初回は NewsRadar からのインストールを許可して更新します。購読設定、キー、保存済みのダイジェストは端末に残ります。
 
@@ -56,7 +62,9 @@ Android 版では「マイページ → 更新を確認」（我的 → 检查�
 
 「本地速览」では、モデルの API キーを使わずに見出しとリンクを情報源別に整理し、Markdown 形式でコピーできます。デスクトップ版と Android 版は端末への保存と、日付、本文、種類による履歴検索に対応しています。
 
-「来源状态」には取得日時、保存済みのランキング、取得できなかった情報源を表示します。ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版では、標準の 6 つのランキングを各サービスから直接取得します。RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
+ランキングでサービスを選び、右上の更新ボタンを押すと、そのサービスだけを更新できます。「全部」を選ぶと、有効な情報源をまとめて更新できます。「来源状态」では、サービスごとに取得時刻を確認し、個別に更新できます。
+
+ウェブ版では更新に失敗した場合も、保存期間内のランキングを読めます。Android 版では、標準の 6 つのランキングを各サービスから直接取得します。RSS、GitHub リリース、Reddit、Hacker News、X の RSS 購読に対応し、共有メニューと Webhook で配信できます。
 
 [![今日のランキングとサービス別のサイドバー](../assets/readme/today.png)](https://batch-li.github.io/NewsRadar/demo/)
 
@@ -175,6 +183,7 @@ uv run newsradar
 ## 更新履歴
 
 <!-- whats-new:start -->
+- **[v0.5.0 — 出来事の追跡と情報源ごとの更新](../../CHANGELOG.md)**
 - **[v0.4.0 — 百度と今日頭条のランキング](../../CHANGELOG.md)**
 - **[v0.3.3 — ランキングの更新と取得日時](../../CHANGELOG.md)**
 - **[v0.3.2 — 複数のサービスでキーワード検索](../../CHANGELOG.md)**

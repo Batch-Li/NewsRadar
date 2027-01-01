@@ -4,6 +4,7 @@ package io.github.batchli.newsradar;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -23,6 +24,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -38,6 +40,7 @@ public final class MainActivity extends Activity {
     private AppUpdater updater;
     private volatile String pendingVersion;
     private final Network network = new Network();
+    private final SharedNews sharedNews = new SharedNews();
     private WebView browser;
     private ReaderStore store;
     private ReaderFiles files;
@@ -46,6 +49,12 @@ public final class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        Intent launch=getIntent();
+        if (Intent.ACTION_SEND.equals(launch.getAction())) {
+            // Keep external extras out of notification routing and activity recreation.
+            setIntent(new Intent(this,MainActivity.class));
+            if (state==null) receiveNews(launch);
+        }
         store = new ReaderStore(this);
         files = new ReaderFiles(this,store);
         updater = new AppUpdater(this);
@@ -79,16 +88,19 @@ public final class MainActivity extends Activity {
                 if (!url.startsWith(ORIGIN)) return blocked();
                 String name = url.substring(ORIGIN.length());
                 try {
-                    if (name.equals("charts.json")) {
-                        String json = new Network().get("https://batch-li.github.io/NewsRadar/charts.json");
+                    if (name.equals("charts.json") ||
+                            name.matches("charts/(weibo|zhihu|bilibili|douyin|baidu|toutiao)\\.json")) {
+                        String json = new Network().get("https://batch-li.github.io/NewsRadar/" + name);
                         return new WebResourceResponse("application/json", "utf-8",
                                 new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
                     }
                     String type = switch (name) {
                         case "index.html" -> "text/html";
-                        case "mobile.js", "charts.js", "phone.js", "translate.js", "changes.js",
-                             "library.js", "reader.js", "app.js" -> "application/javascript";
-                        case "style.css", "phone.css", "reader.css" -> "text/css";
+                        case "public-chains.json" -> "application/json";
+                        case "mobile.js", "charts.js", "context.js", "prior-evidence.js", "context-ui.js", "brief.js", "continuation.js", "phone.js", "translate.js", "changes.js",
+                             "library.js", "reader.js", "signal-model.js", "signal-facts.js", "signal-event.js", "signal-links.js",
+                             "radar.js", "radar-ui.js", "app.js" -> "application/javascript";
+                        case "style.css", "phone.css", "reader.css", "radar.css" -> "text/css";
                         case "icon.svg", "landscape.svg" -> "image/svg+xml";
                         default -> name.matches("brands/[a-z_]+\\.png") ? "image/png" :
                                 name.matches("brands/[a-z_]+\\.svg") ? "image/svg+xml" : null;
@@ -112,10 +124,11 @@ public final class MainActivity extends Activity {
         try {
             String text = input.optString("text");
             if (action.equals("copy")) {
-                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NewsRadar", text));
+                getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("追闻", text));
             } else if (action.equals("share")) {
                 Intent share = new Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text);
-                startActivity(Intent.createChooser(share, "NewsRadar"));
+                startActivity(Intent.createChooser(share, "追闻")
+                        .putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,new ComponentName[]{getComponentName()}));
             } else {
                 Uri link = Uri.parse(input.optString("url"));
                 if (("https".equals(link.getScheme()) || "http".equals(link.getScheme())) &&
@@ -155,11 +168,36 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},204));
     }
 
+    private static String requestedDigest(Intent intent) {
+        if (!intent.getBooleanExtra("openDigest",false)) return null;
+        // Notifications from previous versions did not carry an archive ID.
+        if (!intent.hasExtra("digestId")) return "";
+        String id=intent.getStringExtra("digestId");
+        return id!=null&&id.matches("[0-9]{13}-ai")?id:null;
+    }
+
     public final class Bridge {
+        @JavascriptInterface public String loadTracking() {
+            if(tasks.isShutdown()) return null;
+            try { return files.loadTracking(); }
+            catch(Exception failure) { return null; }
+        }
+        @JavascriptInterface public boolean saveTracking(String payload) {
+            if(tasks.isShutdown()) return false;
+            try { files.saveTracking(payload); return true; }
+            catch(Exception failure) { return false; }
+        }
         @JavascriptInterface public void cancel() { network.cancel(); }
 
         @JavascriptInterface public void request(int id, String action, String payload) {
             if (tasks.isShutdown()) return;
+            if ("takeSharedNews".equals(action)) {
+                // The local inbox must remain responsive during a network refresh.
+                runOnUiThread(()->{
+                    if (!isDestroyed()) reply(id,new JSONObject(Collections.singletonMap("value",sharedNews.take())));
+                });
+                return;
+            }
             if ("readerExport".equals(action)||"readerImport".equals(action)) {
                 runOnUiThread(()->chooseDocument(id,"readerExport".equals(action)));
                 return;
@@ -216,8 +254,11 @@ public final class MainActivity extends Activity {
                         case "state" -> {
                             JSONObject state=(JSONObject)store.run(action,args);
                             state.put("analysis",AnalysisService.status());
-                            state.put("openFollows",getIntent().getBooleanExtra("openFollows",false));
-                            state.put("openDigest",getIntent().getBooleanExtra("openDigest",false));
+                            Intent launch=getIntent();
+                            String digestId=requestedDigest(launch);
+                            state.put("openFollows",launch.getBooleanExtra("openFollows",false));
+                            state.put("openDigest",digestId!=null);
+                            if (digestId!=null) state.put("digestId",digestId);
                             yield state;
                         }
                         default -> store.run(action, args);
@@ -288,12 +329,36 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private boolean receiveNews(Intent intent) {
+        if (!"text/plain".equalsIgnoreCase(intent.getType())
+                || (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)!=0) return false;
+        try {
+            // Never resolve shared URIs, streams, rich content or additional intents.
+            sharedNews.offer(intent.getCharSequenceExtra(Intent.EXTRA_TEXT));
+            return true;
+        } catch (ReaderStore.Notice e) {
+            android.widget.Toast.makeText(this,e.getMessage(),android.widget.Toast.LENGTH_SHORT).show();
+        } catch (RuntimeException malformed) {
+            android.widget.Toast.makeText(this,"请重新分享纯文本",android.widget.Toast.LENGTH_SHORT).show();
+        }
+        return false;
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        if (intent.getBooleanExtra("openFollows",false))
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            if (receiveNews(intent)) browser.evaluateJavascript("window.onSharedNews?.()",null);
+            return;
+        }
+        String digestId=requestedDigest(intent);
+        if (digestId!=null) {
+            // A second tap may arrive before the WebView has registered its callbacks.
+            setIntent(intent);
+            browser.evaluateJavascript("window.openLatestDigest?.("+JSONObject.quote(digestId)+")",null);
+        } else if (intent.getBooleanExtra("openFollows",false)) {
+            setIntent(intent);
             browser.evaluateJavascript("window.openFollows && window.openFollows()",null);
-        if (intent.getBooleanExtra("openDigest",false))
-            browser.evaluateJavascript("window.openLatestDigest && window.openLatestDigest()",null);
+        }
     }
 
     @Override public void onBackPressed() {

@@ -62,7 +62,7 @@ def _catalog(**entries: str) -> dict[str, str]:
 
 LABELS = {
     "en": _catalog(
-        header="NewsRadar Daily",
+        header="追闻 Daily",
         source="Source",
         background="Background",
         discussion="Discussion",
@@ -81,9 +81,9 @@ LABELS = {
             "2. Adding more diverse information sources\n"
             "3. Checking if the AI model is working correctly\n"
         ),
-        title_daily="NewsRadar {date} Daily",
-        title_overview="NewsRadar {date} Overview",
-        title_collapsible="NewsRadar {date} Collapsible Daily",
+        title_daily="追闻 {date} Daily",
+        title_overview="追闻 {date} Overview",
+        title_collapsible="追闻 {date} Collapsible Daily",
         overview_selected="Selected {selected} important items from {total} fetched items.",
         overview_details="Details will be sent item by item so you can read only the topics you care about.",
         item_position="Item {index}/{total}",
@@ -91,10 +91,10 @@ LABELS = {
         card_read_text="Read full digest",
         collapsible_details="Expand the panels below to read the full briefing inside Feishu/Lark.",
         wechat_budget_footer="Reply to the bot to renew the WeChat reply budget.",
-        wechat_test_message="# NewsRadar WeChat test\n\nThis is a test message.",
+        wechat_test_message="# 追闻 WeChat test\n\nThis is a test message.",
     ),
     "zh": _catalog(
-        header="NewsRadar 每日速递",
+        header="追闻每日速递",
         source="来源",
         background="背景",
         discussion="社区讨论",
@@ -113,9 +113,9 @@ LABELS = {
             "2. 添加更多多样化的信息源\n"
             "3. 检查 AI 模型是否正常工作\n"
         ),
-        title_daily="NewsRadar {date} 日报",
-        title_overview="NewsRadar {date} 总览",
-        title_collapsible="NewsRadar {date} 折叠日报",
+        title_daily="追闻 {date} 日报",
+        title_overview="追闻 {date} 总览",
+        title_collapsible="追闻 {date} 折叠日报",
         overview_details="下面会按内容逐条发送详情，你可以只看感兴趣的标题。",
         item_position="第 {index}/{total} 条",
         card_digest_label="完整日报",
@@ -123,10 +123,10 @@ LABELS = {
         collapsible_empty="已分析 {total} 条内容，暂无达到重要性阈值的资讯。",
         collapsible_details="点击下方新闻面板即可在飞书内展开阅读全文。",
         wechat_budget_footer="回复任意消息，以补充微信推送额度。",
-        wechat_test_message="# NewsRadar 微信推送测试\n\n这是一条测试消息。",
+        wechat_test_message="# 追闻 微信推送测试\n\n这是一条测试消息。",
     ),
     "ru": _catalog(
-        header="Ежедневный дайджест NewsRadar",
+        header="Ежедневный дайджест 追闻",
         source="Источник",
         background="Контекст",
         discussion="Обсуждение",
@@ -142,19 +142,19 @@ LABELS = {
             "2. Добавьте другие источники.\n"
             "3. Проверьте, работает ли модель.\n"
         ),
-        title_daily="NewsRadar {date}: ежедневный дайджест",
-        title_overview="NewsRadar {date}: обзор",
-        title_collapsible="NewsRadar {date}: дайджест с панелями",
+        title_daily="追闻 {date}: ежедневный дайджест",
+        title_overview="追闻 {date}: обзор",
+        title_collapsible="追闻 {date}: дайджест с панелями",
         overview_details="Подробности будут отправлены отдельными сообщениями.",
         item_position="Материал {index}/{total}",
         card_digest_label="Дайджест",
         card_read_text="Читать полностью",
         collapsible_details="Разверните панели ниже, чтобы прочитать полный обзор в Feishu/Lark.",
         wechat_budget_footer="Ответьте боту любым сообщением, чтобы продлить лимит ответов WeChat.",
-        wechat_test_message="# Тест WeChat NewsRadar\n\nЭто тестовое сообщение.",
+        wechat_test_message="# Тест WeChat 追闻\n\nЭто тестовое сообщение.",
     ),
     "ar": _catalog(
-        header="نشرة NewsRadar اليومية",
+        header="نشرة 追闻 اليومية",
         source="المصدر",
         background="الخلفية",
         discussion="النقاش",
@@ -175,19 +175,19 @@ LABELS = {
             "2. إضافة مصادر أكثر تنوعًا\n"
             "3. التحقق من أن نموذج الذكاء الاصطناعي يعمل كما ينبغي\n"
         ),
-        title_daily="نشرة NewsRadar اليومية {date}",
-        title_overview="ملخص NewsRadar {date}",
-        title_collapsible="نشرة NewsRadar القابلة للطي {date}",
+        title_daily="نشرة 追闻 اليومية {date}",
+        title_overview="ملخص 追闻 {date}",
+        title_collapsible="نشرة 追闻 القابلة للطي {date}",
         overview_details="تصلك التفاصيل مادةً مادةً، لتقرأ ما يهمك فقط.",
         item_position="المادة {index} من {total}",
         card_digest_label="النشرة",
         card_read_text="اقرأ النشرة كاملة",
         collapsible_details="افتح اللوحات أدناه لقراءة النشرة كاملة داخل Feishu/Lark.",
         wechat_budget_footer="أرسل ردًّا إلى الروبوت لتجديد حصة الردود في WeChat.",
-        wechat_test_message="# اختبار NewsRadar عبر WeChat\n\nهذه رسالة اختبار.",
+        wechat_test_message="# اختبار 追闻 عبر WeChat\n\nهذه رسالة اختبار.",
     ),
     "fr": _catalog(
-        header="Briefing quotidien NewsRadar",
+        header="Briefing quotidien 追闻",
         source="Source",
         background="Contexte",
         discussion="Discussion",
@@ -206,9 +206,9 @@ LABELS = {
             "2. Ajouter des sources d'information plus variées\n"
             "3. Vérifier que le modèle d'IA fonctionne correctement\n"
         ),
-        title_daily="Briefing quotidien NewsRadar {date}",
-        title_overview="NewsRadar {date} : aperçu",
-        title_collapsible="Briefing NewsRadar {date} à panneaux dépliables",
+        title_daily="Briefing quotidien 追闻 {date}",
+        title_overview="追闻 {date} : aperçu",
+        title_collapsible="Briefing 追闻 {date} à panneaux dépliables",
         overview_selected="Éléments importants sélectionnés : {selected} sur {total} éléments récupérés.",
         overview_details=(
             "Les détails vous seront envoyés élément par élément, afin que vous puissiez "
@@ -219,7 +219,7 @@ LABELS = {
         card_read_text="Lire le briefing complet",
         collapsible_details="Dépliez les panneaux ci-dessous pour lire le briefing complet dans Feishu/Lark.",
         wechat_budget_footer="Répondez au robot pour renouveler le quota de réponses WeChat.",
-        wechat_test_message="# Test WeChat NewsRadar\n\nCeci est un message de test.",
+        wechat_test_message="# Test WeChat 追闻\n\nCeci est un message de test.",
     ),
 }
 

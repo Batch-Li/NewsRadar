@@ -166,15 +166,15 @@ public final class ReaderJobs extends JobService {
         if (alerts) {
             JSONObject seen=new JSONObject(done.getString("seen","{}"));
             String message=edition.alerts(seen,System.currentTimeMillis());
-            if (!message.isEmpty()) notify(params.getJobId(),"关注更新",message,false);
+            if (!message.isEmpty()) notify(params.getJobId(),"关注更新",message,null);
             done.edit().putString("seen",seen.toString()).commit();
         } else {
             String label=key.equals("morning")?"晨报":"晚报";
             String markdown=edition.markdown(label,date);
             if (markdown.isEmpty()) return false;
             // Stable per-slot IDs make a system retry idempotent after an interrupted archive.
-            store.archive((due+(key.equals("morning")?1:2))+"-ai",markdown);
-            if (done.edit().putString(key,date).commit()) notify(params.getJobId(),label,"本地简报已整理，轻点阅读",true);
+            String digestId=store.archive((due+(key.equals("morning")?1:2))+"-ai",markdown);
+            if (done.edit().putString(key,date).commit()) notify(params.getJobId(),label,"本地简报已整理，轻点阅读",digestId);
         }
         return true;
     }
@@ -184,15 +184,16 @@ public final class ReaderJobs extends JobService {
                 &&getSystemService(NotificationManager.class).areNotificationsEnabled();
     }
 
-    private void notify(int id,String title,String message,boolean digest) {
+    private void notify(int id,String title,String message,String digestId) {
         if (!canNotify()) return;
         NotificationManager manager=getSystemService(NotificationManager.class);
         manager.createNotificationChannel(new NotificationChannel(CHANNEL,"晨晚报与关注提醒",NotificationManager.IMPORTANCE_DEFAULT));
-        Intent intent=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                .putExtra(digest?"openDigest":"openFollows",true);
+        Intent intent=new Intent(this,MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        if (digestId==null) intent.putExtra("openFollows",true);
+        else intent.putExtra("openDigest",true).putExtra("digestId",digestId);
         PendingIntent open=PendingIntent.getActivity(this,id,intent,PendingIntent.FLAG_IMMUTABLE|PendingIntent.FLAG_UPDATE_CURRENT);
         manager.notify(id,new Notification.Builder(this,CHANNEL).setSmallIcon(R.drawable.ic_analysis)
-                .setContentTitle("NewsRadar · "+title).setContentText(message).setContentIntent(open)
+                .setContentTitle("追闻 · "+title).setContentText(message).setContentIntent(open)
                 .setAutoCancel(true).setVisibility(Notification.VISIBILITY_PRIVATE).build());
     }
 }

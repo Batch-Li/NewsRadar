@@ -114,6 +114,81 @@ def test_public_feed_switch_keeps_custom_targets_without_enabling_paid_sources(t
     assert not ui.invoke("save", {"prefs": prefs.model_dump()})["ok"]
 
 
+def test_refresh_only_enabled_subscription_without_reading_other_credentials(tmp_path, monkeypatch):
+    prefs = Preferences(sources=["weibo", "twitter", "reddit"], xUsers="sample",
+                        reddit="r/technology", take=7, comments=False)
+    (tmp_path / "settings.json").write_text(prefs.model_dump_json())
+    reads, calls = [], []
+    vault = MemoryVault()
+    monkeypatch.setattr(vault, "get_password", lambda service, name: reads.append(name))
+    ui = Desktop(tmp_path, vault)
+
+    async def fetch(self, since):
+        sources = self.config.sources
+        calls.append(sources.enabled_target_counts())
+        target, = sources.reddit.subreddits
+        assert (target.subreddit, target.fetch_limit, sources.reddit.fetch_comments) == ("technology", 7, 0)
+        post = ContentItem(id="reddit:1", title="测试", url="https://example.org/post",
+                           source_type="reddit", published_at=datetime.now(timezone.utc))
+        return FetchReport([SourceFetchOutcome("Reddit", "success", [post])])
+
+    monkeypatch.setattr(SourceCollector, "fetch", fetch)
+    for invalid in (None, "", ["weibo"], "unknown", "zhihu"):
+        assert not ui.invoke("refresh", {"source": invalid})["ok"]
+    result = ui.invoke("refresh", {"source": "reddit"})["value"]
+    assert not reads and calls == [{"reddit": 1}]
+    assert result["health"] == {"reddit": {"status": "direct", "time": result["updated"]}}
+    assert [item["platform"] for item in result["items"]] == ["reddit"]
+    assert ui._cache is None and ui._settings.prefs == prefs
+    assert "Apify" in ui.invoke("refresh", {"source": "twitter"})["error"]
+    assert reads == [prefs.account("apify")] and calls == [{"reddit": 1}]
+
+
+def test_refresh_one_chart_merges_only_successes_without_renewing_digest_cache(tmp_path, monkeypatch):
+    ui = Desktop(tmp_path, MemoryVault())
+    prefs = Preferences(sources=["weibo", "zhihu"])
+    assert ui.invoke("save", {"prefs": prefs.model_dump(), "secrets": {"key": "fixture"}})["ok"]
+    calls = []
+
+    async def fetch(self, since):
+        names = list(self.config.sources.enabled_target_counts())
+        calls.append(names)
+        if len(calls) == 2:
+            return FetchReport([SourceFetchOutcome("微博", "failure", error="private diagnostic")])
+        outcomes = []
+        for name in names:
+            number = len(calls)
+            post = ContentItem(
+                id=f"{name}:{number}", title=name, source_type=name, url=f"https://example.org/{name}/{number}",
+                published_at=datetime(2026, 1, number, tzinfo=timezone.utc),
+                metadata={"trend_rank": number, "chart_size": 10},
+            )
+            outcomes.append(SourceFetchOutcome(name, "success", [post]))
+        return FetchReport(outcomes)
+
+    monkeypatch.setattr(SourceCollector, "fetch", fetch)
+    original = ui.invoke("refresh")["value"]
+    batch = ui._cache
+    failed = ui.invoke("refresh", {"source": "weibo"})
+    assert not failed["ok"] and "private diagnostic" not in str(failed)
+    assert ui._cache is batch and batch.view() == original
+    partial = ui.invoke("refresh", {"source": "weibo"})["value"]
+    assert list(partial["health"]) == ["weibo"]
+    assert [item["platform"] for item in partial["items"]] == ["weibo"]
+    assert ui._cache.fetched_at == batch.fetched_at and ui._cache.updated == batch.updated
+    assert ui._cache.health == original["health"] | partial["health"]
+    assert ui._cache.view()["items"] == partial["items"] + original["items"][1:]
+    assert set(ui._cache.positions) == {"weibo:3", "zhihu:1"}
+
+    # Stop before model analysis. Only an expired full batch should trigger collection.
+    assert "重新选择" in ui.invoke("generate", {"selection": []})["error"]
+    assert calls == [prefs.sources, ["weibo"], ["weibo"]]
+    ui._cache.fetched_at -= 301
+    assert ui.invoke("refresh", {"source": "weibo"})["ok"]
+    assert "重新选择" in ui.invoke("generate", {"selection": []})["error"]
+    assert calls[3:] == [["weibo"], prefs.sources]
+
+
 def test_desktop_generation_and_delivery(tmp_path, monkeypatch):
     pytest.importorskip("nh3")
     ui = Desktop(tmp_path, MemoryVault())
@@ -355,9 +430,67 @@ def test_reviewed_delivery_preserves_edits_without_model_credentials(tmp_path, m
 def test_search_uses_only_fixed_platforms_and_public_video_links():
     from desktop.platform_search import SITES, PlatformSearch, public_videos
 
-    assert set(SITES) == {"weibo", "zhihu", "bilibili", "douyin"}
+    assert set(SITES) == {"weibo", "zhihu", "bilibili", "douyin", "baidu", "toutiao"}
     with pytest.raises(ValueError):
         PlatformSearch().query("invalid", "test")
     html = ('<a href="//www.bilibili.com/video/BV123/?p=1"><h3>航<em>天</em></h3></a>'
             '<a href="https://other.invalid/video/BV77"><h3>广告</h3></a>')
     assert public_videos(html * 2) == [{"title": "航天", "url": "https://www.bilibili.com/video/BV123"}]
+
+
+@pytest.mark.parametrize("site,address", [
+    ("baidu", "https://www.baidu.com/s?tn=news&word=A%20%26%20B"),
+    ("toutiao", "https://so.toutiao.com/search?keyword=A%20%26%20B&pd=information&dvpf=pc"),
+])
+def test_news_search_stays_in_the_platform_webview(monkeypatch, site, address):
+    import sys
+    from desktop.platform_search import PlatformSearch
+
+    current = address
+    scripts = []
+
+    def window(title, url, **options):
+        assert url == address and "js_api" not in options
+        closed = SimpleNamespace(wait=lambda timeout: not options["hidden"], is_set=lambda: False)
+        events = SimpleNamespace(closed=closed, loaded=SimpleNamespace(is_set=lambda: True))
+        return SimpleNamespace(events=events, get_current_url=lambda: current, destroy=lambda: None,
+                               run_js=lambda script: scripts.append(script) or '{"status":"verify"}')
+
+    monkeypatch.setitem(sys.modules, "webview", SimpleNamespace(create_window=window))
+    search = PlatformSearch()
+    assert search.query(site, "A & B")["status"] == "verify"
+    assert search.query(site, "A & B", interactive=True)["status"] == "retry"
+    for current in (address.replace("https:", "http:"), f"https://{site}.com.invalid/",
+                    f"https://user@{site}.com/", f"https://{site}.com:8443/"):
+        assert search.query(site, "A & B")["status"] == "restricted"
+    assert len(scripts) == 1 and json.dumps(site) in scripts[0]
+
+
+def test_news_bookmarks_survive_transfer_without_search_permissions(tmp_path):
+    from desktop import reader_files
+
+    source = Desktop(tmp_path / "source", MemoryVault())
+    destination = Desktop(tmp_path / "destination", MemoryVault())
+    sites = ["weibo", "zhihu", "bilibili", "douyin", "baidu", "toutiao", "cctv"]
+    term = dict(keyword="科学", sites=sites)
+    items = [
+        dict(platform="baidu", url="https://baijiahao.baidu.com/s?id=123", saved=True, public=False),
+        dict(platform="toutiao", url="https://www.toutiao.com/article/456", saved=True, public=False),
+        dict(platform="baidu", url="https://www.baidu.com/s?wd=science", public=True),
+        dict(platform="toutiao", url="https://www.toutiao.com/trending/789/", public=True),
+    ]
+    invalid = [
+        {**items[0], "url": "https://www.baidu.com/link?url=redirect"},
+        {**items[0], "url": "https://baijiahao.baidu.com/s?id=123&from=search"},
+        {**items[1], "url": "https://www.toutiao.com.invalid/article/456"},
+        {**items[1], "url": "https://www.toutiao.com/trending/456/"},
+        {**items[1], "saved": False},
+    ]
+    library = dict(version=1, seq=4, follows=[term], items=items, rules=[])
+    assert source.invoke("readerSave", {**library, "items": items + invalid})["ok"]
+    assert source.invoke("readerLoad")["value"] == library
+    path = tmp_path / "transfer.json"
+    reader_files.backup(path, source._storage, source._settings.prefs)
+    assert json.loads(path.read_text(encoding="utf-8"))["library"] == library
+    reader_files.restore(path, destination._storage, destination._settings)
+    assert destination.invoke("readerLoad")["value"] == {**library, "follows": [dict(keyword="科学")]}

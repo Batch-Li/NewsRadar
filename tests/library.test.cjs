@@ -20,7 +20,7 @@ test('Baidu and Toutiao survive backups as public charts without adding search p
   const lib=library();
   const baidu={platform:'baidu',url:'https://www.baidu.com/s?wd=city',title:'城市书房开放',rank:1};
   const toutiao={platform:'toutiao',url:'https://www.toutiao.com/trending/123/',title:'城市交通调整',rank:2};
-  lib.follow('城市','本地',['baidu','toutiao','weibo']);
+  lib.follow('城市','本地',['weibo']);
   ingest(lib,[baidu,toutiao]);
   lib.favorite(lib.meta(baidu).id);
   ingest(lib,[baidu,{...toutiao,title:'城市交通调整公告'}],2000);
@@ -33,10 +33,31 @@ test('Baidu and Toutiao survive backups as public charts without adding search p
   assert.equal(library(backup).list().length,1);
 });
 
+test('Baidu and Toutiao search permissions and bookmarks stay separate from the public charts',()=>{
+  const lib=library();
+  lib.follow('城市','本地',['baidu','toutiao']);
+  const rows=[
+    {platform:'baidu',url:'https://baijiahao.baidu.com/s?id=123',title:'城市公交调整'},
+    {platform:'toutiao',url:'https://www.toutiao.com/article/456',title:'城市书房延长开放'}
+  ].map(item=>({...item,remote:true,matched:['城市']}));
+  lib.ingest({items:rows},{sources:[]});
+  assert.equal(lib.list().length,2);
+  assert.equal(lib.list(all).length,0);
+  assert.equal(lib.export().items.length,0);
+  lib.favorite(rows.map(item=>lib.meta(item).id));
+  const saved=lib.export(),restored=library(saved);
+  assert.deepEqual(Array.from(restored.searches(),j=>j.site),['baidu','toutiao']);
+  assert.equal(restored.list().length,0);
+  assert.equal(restored.list({view:'saved'}).filter(r=>r.remote&&!r.public).length,2);
+  for(const item of saved.items)item.url+=(item.platform==='baidu'?'&':'?')+'tracking=extra';
+  assert.equal(library(saved).list({view:'saved'}).length,0);
+});
+
 test('Chart and timeline buttons distinguish web searches, topics and articles',()=>{
   vm.runInNewContext(fs.readFileSync('desktop/ui/reader.js','utf8'),{window,URL});
   const {sourceAction}=window.newsReader({});
   assert.equal(sourceAction('https://www.baidu.com/s?wd=city'),'相关搜索');
+  assert.equal(sourceAction('https://baijiahao.baidu.com/s?id=123','查看原文'),'查看原文');
   assert.equal(sourceAction('https://www.toutiao.com/trending/123/'),'查看话题');
   assert.equal(sourceAction('https://www.toutiao.com/article/123/','查看原文'),'查看原文');
 });

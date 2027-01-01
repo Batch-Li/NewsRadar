@@ -7,7 +7,7 @@
   });
   const platforms=new Set([...Object.keys(domestic),'twitter','reddit',
     'github','hackernews','rss','telegram','bluesky','mastodon','google_news','gdelt','cctv']);
-  const searchSites=Object.freeze(['weibo','zhihu','bilibili','douyin','cctv']);
+  const searchSites=Object.freeze(['weibo','zhihu','bilibili','douyin','baidu','toutiao','cctv']);
   window.newsSearchSites=searchSites;
   function permissions(sites){
     // v0.3.1 granted CCTV access only. Never infer consent for a new provider.
@@ -48,9 +48,12 @@
     try{
       const url=new URL(item.url);
       if(!['http:','https:'].includes(url.protocol)||url.username||url.password||!url.hostname)return '';
-      if(item.platform==='baidu'&&(url.origin!=='https://www.baidu.com'||url.pathname!=='/s'||
+      // Private search bookmarks must contain only the canonical article identifier.
+      if(!shared&&item.platform==='baidu'&&!/^https:\/\/baijiahao\.baidu\.com\/s\?id=\d{1,20}$/.test(item.url))return '';
+      if(!shared&&item.platform==='toutiao'&&!/^https:\/\/www\.toutiao\.com\/article\/\d{1,20}$/.test(item.url))return '';
+      if(shared&&item.platform==='baidu'&&(url.origin!=='https://www.baidu.com'||url.pathname!=='/s'||
         !url.searchParams.get('wd')?.trim()||url.hash))return '';
-      if(item.platform==='toutiao'&&(url.origin!=='https://www.toutiao.com'||url.search||url.hash||
+      if(shared&&item.platform==='toutiao'&&(url.origin!=='https://www.toutiao.com'||url.search||url.hash||
         !/^\/(?:trending|article)\/\d{1,24}\/?$/.test(url.pathname)))return '';
       // Leave application parameters, keywords and fragment routes intact.
       for(const key of [...url.searchParams.keys()]){
@@ -304,6 +307,20 @@
       const row=records.get(id);
       return row?{...present(row),timeline:timeline([row])}:null;
     }
+    // A separate projection for a single, on-demand background lookup. Never reopen
+    // a hidden item through one of its older versions, a bookmark, or a search result.
+    function evidenceRows(){
+      const rows=[];
+      for(const row of records.values()){
+        if(!row.public||row.remote||row.platform==='archive'||flags(row).blocked)continue;
+        if(prefs.sources&&!prefs.sources.includes(row.platform))continue;
+        if(!publicChart(row.platform,prefs))continue;
+        const base={id:row.id,platform:row.platform,public:true,url:row.url};
+        rows.push({...base,...version(row),at:row.updatedAt});
+        for(const v of row.history)if(!flags(v).blocked)rows.push({...base,...v,at:v.updatedAt,historical:true});
+      }
+      return rows;
+    }
     function list({view='following',keyword='',category='',query='',source='',current:active=false}={}){
       const selected=normalWord(keyword),search=fold(clean(query));
       const rows=[];
@@ -330,6 +347,16 @@
           keywords:[...new Set(items.flatMap(item=>item.keywords))],
           firstSeen:Math.min(...items.map(item=>item.firstSeen))};
       }).sort((a,b)=>Number(a.reduced)-Number(b.reduced)||descending(a,b));
+    }
+    // Group only approved items. A filtered-out article must not reappear as an excerpt or citation.
+    function selectedPublic(ids){
+      const rows=[];
+      for(const id of new Set(ids)){
+        const row=records.get(id);
+        if(!row?.public||!current.has(id)||row.remote||flags(row).blocked)continue;
+        rows.push(row);
+      }
+      return aggregate(rows.sort(descending)).map(group=>group.map(present));
     }
     function subscriptions(){
       const termsByKey=new Map(terms().map(term=>[term.keyword,{...term,count:0,unread:0}]));
@@ -394,7 +421,7 @@
       if(dirty)persist();
       return changed;
     }
-    return {ingest,list,get,meta,export:backup,active:()=>terms().filter(t=>t.sites&&!t.muted).map(t=>t.keyword),
+    return {ingest,list,get,meta,selectedPublic,evidenceRows,hidden:row=>flags({...row,excerpt:row.excerpt||row.detail}).blocked,export:backup,active:()=>terms().filter(t=>t.sites&&!t.muted).map(t=>t.keyword),
       searches:()=>terms().filter(t=>!t.muted).flatMap(t=>(t.sites||[]).map(site=>({site,keyword:t.keyword}))),follow,unfollow,mute,follows:subscriptions,rule,rules:filters,
       markAnalyzed:ids=>set(ids,'analyzed',true),markRead:(id,value=true)=>set(id,'read',value),favorite:(id,value=true)=>set(id,'saved',value),
       split:(id,value=true)=>set(id,'split',value)};

@@ -29,7 +29,7 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
     }
     if(dirty)write();
   }
-  function update({items,health},prefs,now=Date.now()){
+  function update({items,health={}},prefs,now=Date.now()){
     configure(prefs);
     const marks=new Map();
     let dirty=false,compared=false;
@@ -70,5 +70,37 @@ window.newsBoardChanges=(saved={},persist=()=>{})=>{
     if(dirty)write();
     return {compared,comparedSources,items:items.map(item=>({...item,added:false,move:0,...marks.get(item)}))};
   }
-  return {configure,update,publicChart};
+  // A single board must not advance the comparison baseline of its neighbours.
+  function replaceSource(current,source,result){
+    const {prefs}=current;
+    if(!prefs.sources.includes(source))throw new Error('请选择已启用的信息源');
+    const info=result?.health?.[source];
+    const rows=result?.items?.filter(row=>row.platform===source)||[];
+    const before=current.items.filter(row=>row.platform===source);
+    const health={...current.health};
+    const cached=info?.status==='cached'&&before.length;
+    const patch={health};
+    if(!rows.length||cached||['missing','empty','credentials'].includes(info?.status)){
+      const status=before.length?'cached':['empty','credentials'].includes(info?.status)?info.status:'missing';
+      health[source]={...health[source],status};
+    }else{
+      if(info)health[source]=info;
+      const next=update({items:rows,health:{[source]:info}},prefs);
+      const compared=new Set(current.comparedSources);
+      if(next.compared)compared.add(source);
+      else compared.delete(source);
+      patch.comparedSources=[...compared];
+      patch.compared=compared.size>0;
+      patch.items=prefs.sources.flatMap(id=>id===source?next.items:current.items.filter(row=>row.platform===id));
+      if(!current.updated||current.offline||prefs.sources.length===1){
+        patch.updated=result.updated;
+        patch.latestStatus=info?.status;
+        patch.delayed=info?.status==='delayed';
+      }
+    }
+    const items=patch.items||current.items;
+    patch.offline=items.length>0&&items.every(row=>health[row.platform]?.status==='cached');
+    return patch;
+  }
+  return {configure,update,replaceSource,publicChart};
 };

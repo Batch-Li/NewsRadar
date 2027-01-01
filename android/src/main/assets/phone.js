@@ -1,29 +1,20 @@
 // Copyright © 2026 Batch-Li
-window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,historyRows,translateButton,newFilter,mark,notify})=>{
+window.phoneLayout=({state,icon,badge,esc,brands,rows,refreshButton,healthLabels,historyRows,translateButton,newFilter,mark,notify})=>{
   const $=selector=>document.querySelector(selector);
   const tabs={overview:'今日',following:'关注',today:'热榜',digest:'简报',me:'我的'};
   function tabbar(){
-    const active=({history:'digest',quick:'overview',push:'me',settings:'me',feeds:'me',saved:'me'})[state.page]||state.page;
+    const active=({radar:'following',history:'digest',quick:'overview',push:'me',settings:'me',feeds:'me',saved:'me'})[state.page]||state.page;
     return '<nav class="tabbar" aria-label="主导航">'+Object.entries(tabs).map(([key,label])=>
       `<button data-nav="${key}" ${key===active?'aria-current="page"':''}>${icon(key,23)}${label}</button>`).join('')+'</nav>';
   }
   const action=(act,shape,title)=>`<button aria-label="${title}" data-act="${act}">${icon(shape,21)}</button>`;
   function header(){
-    return `<header class="phoneTop"><button data-act="about" class="brand"><img src="icon.svg" alt="" width="29" height="29">NewsRadar</button>
-      <span class="spacer"></span>${translateButton()}${action('focus-search','search','搜索热点')}${action('refresh','refresh','刷新热榜')}</header>`;
+    return `<header class="phoneTop"><button data-act="about" class="brand"><img src="icon.svg" alt="" width="29" height="29">追闻</button>
+      <span class="spacer"></span>${translateButton()}${action('focus-search','search','搜索热点')}${refreshButton()}</header>`;
   }
   function search(){
     $('.phoneTop').innerHTML=`<label class="phoneSearch">${icon('search')}<input type="search" id="query" placeholder="搜索标题、摘要、平台或作者" value="${esc(state.query)}"></label><button data-act="stop-search">取消</button>`;
     $('#query').focus();
-  }
-  function health(){
-    $('#modal').innerHTML=`<div class="shade" data-act="close"></div><section class="drawer sourcesPanel" role="dialog" aria-label="来源状态">
-       <div class="detailnav"><h2>来源状态</h2>${action('close','x','关闭')}</div>
-       <div class="sourceFeedback" role="status"></div>
-       ${sourceStatus()||'<p>正在读取榜单</p>'}
-       <button class="primary" data-act="refresh">${icon('refresh')}刷新热榜</button></section>`;
-    const details=$('.drawer details');
-    if(details)details.open=true;
   }
   function row(item,label,compare){
     const {index,title,platform,rank,metric,time,author}=item;
@@ -63,9 +54,9 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
   function emptyDigest(){
     return `<div class="pagehead"><h1>我的简报</h1><button data-nav="history" class="text">${icon('history',18)}历史记录</button></div>
       <section class="firstDigest">${icon('digest',42)}<h2>每日简报</h2>
-      <p>按订阅和评分筛选热点，合并话题并生成摘要。</p>
-      <button class="primary" data-act="generate">${icon('spark')}${state.stored.key?'后台分析':'连接模型'}</button>
-      <button class="text" data-nav="quick">阅读本地速览</button></section>
+      <p>合读多方报道，选出想继续追踪的线索。</p>
+      <button class="primary" data-act="generate">${icon('spark')}生成简报</button>
+      <button class="text" data-radar="thread" data-value="single">体验两条追踪线索</button></section>
       ${state.history.length?`<div class="recent"><h2>最近保存</h2><div class="group">${historyRows(state.history.slice(0,3))}</div></div>`:''}`;
   }
   function analysis(){
@@ -94,7 +85,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
       <section class="drawer updatePanel" role="dialog" aria-label="软件更新">
         <div class="detailnav"><h2>软件更新</h2>${action('close','x','关闭')}</div>
         <div class="releaseHead"><img src="icon.svg" width="50" height="50" alt="">
-          <div><strong>${esc(title)}</strong><small>NewsRadar ${esc(state.version)}${available?' → '+esc(release.version)+' · '+size:''}</small></div>
+          <div><strong>${esc(title)}</strong><small>追闻 ${esc(state.version)}${available?' → '+esc(release.version)+' · '+size:''}</small></div>
         </div>
         ${available&&release.notes?'<p>'+esc(release.notes)+'</p>':''}
         ${available?`<button class="primary" data-act="install-update">${retry?'重新下载':'下载并安装'}</button>
@@ -155,7 +146,7 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     const extra=page==='settings'?`<h2>更多</h2><div class="group">
       <button class="more" data-nav="push">${icon('push')}消息推送<span class="spacer"></span>${icon('next',15)}</button>
       <button class="more" data-act="check-update">${icon('refresh')}检查更新<span class="spacer"></span><small data-update-version></small>${icon('next',15)}</button>
-      <button class="more" data-act="about"><img src="icon.svg" width="24" height="24" alt="">关于 NewsRadar<span class="spacer"></span><small>Batch-Li</small>${icon('next',15)}</button></div>`:'';
+      <button class="more" data-act="about"><img src="icon.svg" width="24" height="24" alt="">关于追闻<span class="spacer"></span><small>Batch-Li</small>${icon('next',15)}</button></div>`:'';
     $('#root').innerHTML=`<main class="${['feeds','settings','push','history','me'].includes(page)?'grouped':''}">${['today','overview'].includes(page)?header():''}<div class="scroll"><div class="content ${page}">${['feeds','push','settings','history','quick'].includes(page)?`<button class="text" data-nav="${page==='quick'?'overview':page==='history'?'digest':'me'}">‹ 返回</button>`:''}${page==='today'?today():views[page]()}${extra}</div></div></main><div id="analysis" role="status" hidden></div>${tabbar()}<div id="modal"></div>`;
     analysis();
     updateBadge();
@@ -163,5 +154,5 @@ window.phoneLayout=({state,icon,badge,esc,brands,rows,sourceStatus,healthLabels,
     if(active)active.parentElement.scrollLeft=Math.max(0,active.offsetLeft-(active.parentElement.clientWidth-active.offsetWidth)/2);
     if(page==='today'&&state.query)search();
   }
-  return {row,draw,search,health,emptyDigest,analysis,checkUpdate,installUpdate};
+  return {row,draw,search,emptyDigest,analysis,checkUpdate,installUpdate};
 };

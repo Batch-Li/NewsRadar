@@ -4,7 +4,7 @@ requires = ["hatchling"]
 
 [project]
 name = "newsradar"
-version = "0.4.0"
+version = "0.5.0"
 authors = [{name = "Batch-Li"}]
 description = "Follow topics across public charts, personal feeds and multilingual news briefings"
 readme = "README.md"

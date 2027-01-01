@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>追闻 · 补前情</title>
+<link rel="stylesheet" href="selection.css">
+</head>
+<body>
+<button id="shade" aria-label="返回原文" tabindex="-1"></button>
+<main aria-labelledby="name">
+  <header>
+    <h1 id="name">补前情</h1>
+    <span id="mode">追闻 · 本机查阅</span>
+    <button id="close" aria-label="关闭">×</button>
+  </header>
+  <div id="reader">
+    <section id="original"><div class="meta"><b id="what">所选文字</b><span id="classification"></span></div>
+    <h2 id="excerpt"></h2></section>
+    <div id="matches" aria-live="polite"></div>
+    <details id="public-lookup" hidden>
+      <summary id="lookup-label">查找公开报道</summary>
+      <div class="keyword">
+        <label for="term">发给平台的检索词</label>
+        <input id="term" type="search" maxlength="24" autocomplete="off" autocapitalize="off" spellcheck="false"
+          placeholder="输入关键词" aria-describedby="term-hint">
+        <p id="term-hint" hidden>填写 2 至 24 字的词组</p>
+        <div id="sites" role="group" aria-label="选择检索平台"></div>
+      </div>
+      <div id="lookup-output" aria-live="polite"></div>
+    </details>
+  </div>
+  <footer><button id="dismiss">返回原文</button><button id="collect" disabled>核对后收录</button></footer>
+</main>
+<script src="library.js"></script>
+<script src="signal-model.js"></script>
+<script src="signal-facts.js"></script>
+<script src="signal-event.js"></script>
+<script src="signal-links.js"></script>
+<script src="radar.js"></script>
+<script src="context.js"></script>
+<script src="prior-evidence.js"></script>
+<script src="brief.js"></script>
+<script src="selection.js"></script>
+</body>
+</html>

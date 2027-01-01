@@ -114,7 +114,7 @@ def test_primary_and_supplementary_blocks_have_different_positions(primary):
     for detail in ["Stronger flow", "Sand moves", FORUM, REFERENCE, "<details>", "Tags"]:
         assert detail not in overview
     assert single.startswith("Item 2/4") and "\n## [River shift]" in single
-    assert "NewsRadar Daily" not in single
+    assert "追闻 Daily" not in single
 
 
 def test_manual_webhook_title_and_score():
@@ -124,11 +124,11 @@ def test_manual_webhook_title_and_score():
 
 
 @pytest.mark.parametrize("language,header,selection,empty,position,stamp", [
-    ("en", "NewsRadar Daily", "From 56 items", "Analyzed 56", "Item 2/4", "Jun 12, 15:03"),
+    ("en", "追闻 Daily", "From 56 items", "Analyzed 56", "Item 2/4", "Jun 12, 15:03"),
     ("zh", "每日速递", "从 56 条内容中筛选出 1", "已分析 56", "第 2/4 条", "6月12日 15:03"),
     ("fr", "Briefing quotidien", "1 sur 56", "56 éléments analysés", "Élément 2/4", "12/06/2024 15:03"),
     ("ru", "Ежедневный дайджест", "1 из 56", "материалов (56)", "Материал 2/4", "12.06.2024 15:03"),
-    ("ar", "نشرة NewsRadar", "1 من أصل 56", "المحلَّلة: 56", "المادة 2 من 4", "12/06/2024 15:03"),
+    ("ar", "نشرة 追闻", "1 من أصل 56", "المحلَّلة: 56", "المادة 2 من 4", "12/06/2024 15:03"),
 ])
 def test_localized_summary_empty_day_and_webhook_headers(language, header, selection, empty, position, stamp):
     summary, overview, card = messages(item(language=language), language)

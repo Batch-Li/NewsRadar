@@ -17,6 +17,10 @@ LIMIT = 32 * 1024 * 1024
 FIELDS = {"take": (1, 50), "limit": (1, 20), "threshold": (0, 10)}
 READING_PLATFORMS = (*PLATFORMS, "cctv")
 SEARCH_SITES = (*SITES, "cctv")
+SEARCH_ARTICLES = {
+    "baidu": re.compile(r"https://baijiahao\.baidu\.com/s\?id=[0-9]{1,20}"),
+    "toutiao": re.compile(r"https://www\.toutiao\.com/article/[0-9]{1,20}"),
+}
 
 
 def encode(value, limit=LIMIT):
@@ -50,6 +54,11 @@ def library(data):
             if item.get("saved") is not True or not valid_link(item.get("url")) or len(item["url"]) > 2048:
                 continue
             item = {**item, "platform": "archive", "public": False}
+        # Public board entries may link to a topic or related search. Only bookmark direct search hits.
+        if item["platform"] in SEARCH_ARTICLES and item.get("public") is not True:
+            if (item.get("saved") is not True or not isinstance(item.get("url"), str)
+                    or not SEARCH_ARTICLES[item["platform"]].fullmatch(item["url"])):
+                continue
         result["items"].append(item)
     result["follows"] = []
     for term in data["follows"]:
@@ -127,7 +136,7 @@ def restore(path, storage, settings):
             filename = f"newsradar-{when:%Y-%m-%d_%H%M%S%f}-{digest[:12]}-{suffix}.md"
             prepared.append((digest, storage.summaries_dir / filename, text, ms / 1000))
     except (ValueError, KeyError, TypeError, OverflowError, AttributeError):
-        raise Notice("请选择有效的 NewsRadar 备份。") from None
+        raise Notice("请选择有效的追闻备份。") from None
     existing = {_fingerprint((storage.summaries_dir / item["id"]).read_text(encoding="utf-8"))
                 for item in storage.history()}
     for digest, file, text, timestamp in prepared:

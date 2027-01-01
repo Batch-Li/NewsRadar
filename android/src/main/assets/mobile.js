@@ -88,37 +88,45 @@
     }
     return items;
   }
-  async function refresh(token,cacheOnly=false){
-    const result={items:[],health:{},updated:'',offline:false,delayed:false,latestStatus:''};
+  function batch(boards){
+    const items=[],health={};
+    let newest;
+    for(const [name,board] of Object.entries(boards)){
+      items.push(...board.items);
+      health[name]=board.health;
+      if(board.items.length&&(!newest||board.at>newest.at))newest=board;
+    }
+    const latest=newest?.health;
+    return {items,health,updated:newest?.updated||latest?.time||'',latestStatus:latest?.status||'',
+      delayed:latest?.status==='delayed',offline:!!items.length&&items.every(i=>health[i.platform].status==='cached')};
+  }
+  async function refresh(token,cacheOnly=false,request={}){
+    const single=request&&Object.hasOwn(request,'source');
+    if(single&&!prefs?.sources.includes(request.source))throw new Error('请在“信息源”中选择要刷新的平台。');
+    const selected=single?[request.source]:prefs.sources;
+    const boards={};
     if(!cacheOnly&&!prefs.sources.length)throw new Error('请在“信息源”中选择要阅读的平台。');
-    if(!cacheOnly)last=null;
-    const names=prefs.sources.filter(n=>isChart(n,prefs));
+    if(!cacheOnly&&!single)last=null;
+    const names=selected.filter(n=>isChart(n,prefs));
     if(names.length){
       try{
         const charts=await window.chartApi(cacheOnly?'cached':'refresh',cacheOnly?null:{
-          sources:names,load:()=>call('charts',{sources:names})
+          ...(single?{source:request.source}:{}),
+          sources:names,load:()=>call('charts',{sources:names}),ensure:()=>ensure(token)
         });
         ensure(token);
         for(const name of names){
-          result.items.push(...charts.items.filter(r=>r.platform===name).slice(0,prefs.take));
-          result.health[name]=charts.health[name];
-        }
-        // Display the newest selected source, even when the public file also contains newer, disabled sources.
-        const newest=result.items.reduce((a,b)=>!a||b.timestamp>a.timestamp?b:a,null);
-        if(newest){
-          result.updated=result.health[newest.platform].time;
-          result.delayed=result.health[newest.platform].status==='delayed';
-          result.latestStatus=result.health[newest.platform].status;
-          result.offline=result.items.every(i=>result.health[i.platform].status==='cached');
+          const items=charts.items.filter(r=>r.platform===name).slice(0,prefs.take);
+          boards[name]={items,health:charts.health[name],at:items.length?items[0].timestamp*1000:0};
         }
       }catch{
         ensure(token);
-        for(const name of names)result.health[name]={status:'missing'};
+        for(const name of names)boards[name]={items:[],health:{status:'missing'}};
       }
     }
-    if(cacheOnly)return result;
-    let newestFeed=0;
-    for(const platform of prefs.sources.filter(n=>!isChart(n,prefs))){
+    if(cacheOnly)return batch(boards);
+    const refreshedFeeds=new Map();
+    for(const platform of selected.filter(n=>!isChart(n,prefs))){
       const items=[];
       let failures=0,fetched=0,latest=0,expiresAt=Infinity;
       for(const url of feedUrls(platform,prefs)){
@@ -130,7 +138,7 @@
           const rows=parseFeed(platform,await call('feed',{url}));
           ensure(token);
           feed={rows,time:Date.now()};
-          feeds.set(key,feed);
+          refreshedFeeds.set(key,feed);
           fetched+=rows.length;
         }catch{
           ensure(token);
@@ -142,29 +150,26 @@
         latest=Math.max(latest,feed.time);
         expiresAt=Math.min(expiresAt,feed.time+feedLifetime);
       }
-      result.items.push(...items.sort((a,b)=>b.timestamp-a.timestamp).slice(0,prefs.take));
       const status=fetched?(failures?'partial':'direct'):items.length?'cached':failures?'missing':'empty';
       const preciseTime=latest?feedTime(latest):'';
-      result.health[platform]={status,preciseTime,expiresAt};
-      if(latest>newestFeed&&preciseTime.slice(0,16)>=result.updated){
-        newestFeed=latest;
-        result.updated=preciseTime.slice(0,16);
-        result.latestStatus=status;
-        result.delayed=false;
-      }
+      boards[platform]={items:items.sort((a,b)=>b.timestamp-a.timestamp).slice(0,prefs.take),at:latest,
+        updated:preciseTime,health:{status,time:preciseTime.slice(0,11),preciseTime,expiresAt}};
     }
     ensure(token);
+    const result=batch(boards);
     if(!result.items.length)throw new Error('未获取到榜单，请检查网络或订阅设置。');
-    result.offline=result.items.every(i=>result.health[i.platform].status==='cached');
-    last={result,until:Math.min(Date.now()+batchLifetime,
-      ...Object.values(result.health).map(info=>info.expiresAt??Infinity))};
+    for(const [key,feed] of refreshedFeeds)feeds.set(key,feed);
+    const until=Math.min(Date.now()+batchLifetime,...Object.values(result.health).map(info=>info.expiresAt??Infinity));
+    // Only a complete batch can start a new digest cache lifetime.
+    if(!single||prefs.sources.length===1)last={boards,until};
+    else if(last&&Date.now()<last.until)last={boards:{...last.boards,...boards},until:Math.min(last.until,until)};
     return result;
   }
   const esc=text=>String(text).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function read(markdown){
     const html=markdown.split('\n').map(line=>{
       const link=line.match(/^- \[(.*)\]\((https:\/\/.+)\)$/);
-      if(link&&safeUrl(link[2]))return '<p class="'+(/^# (?:每日简报|晨报|晚报)/.test(markdown)?'citation':'savedLink')+'"><a href="'+esc(link[2])+'">'+esc(link[1].replace(/\\(.)/g,'$1'))+'</a></p>';
+      if(link&&safeUrl(link[2]))return '<p class="'+(/^# (?:每日简报|本机简报|晨报|晚报)/.test(markdown)?'citation':'savedLink')+'"><a href="'+esc(link[2])+'">'+esc(link[1].replace(/\\(.)/g,'$1'))+'</a></p>';
       const match=line.match(/^(#{1,3}|>) (.+)$/);
       if(!match)return line?'<p>'+esc(line)+'</p>':'';
       const tag=match[1]==='>'?'blockquote':'h'+match[1].length;
@@ -172,9 +177,9 @@
     }).join('');
     return {html,markdown};
   }
-  async function generate({deliver,selection},token){
+  async function generate({deliver,selection,withDetails},token){
     const allowed=selection&&new Map(selection.map(i=>[i.platform+'|'+i.url,i]));
-    const batchData=last&&Date.now()<last.until?last.result:await refresh(token);
+    const batchData=last&&Date.now()<last.until?batch(last.boards):await refresh(token);
     ensure(token);
     const status=batchData.offline?'本地缓存':batchData.delayed?'更新延迟':'';
     const stamp=[batchData.updated,status].filter(Boolean).join(' · ');
@@ -187,7 +192,7 @@
         const pick=allowed?.get(item.platform+'|'+item.url);
         if(allowed&&pick?.title!==item.title)continue;
         items.push({title:item.title,url:item.url,source:labels[item.platform],translated:pick?.translated||'',
-          detail:prefs.includeDetails&&isChart(item.platform,prefs)?item.detail||'':''});
+          detail:(withDetails??prefs.includeDetails)&&isChart(item.platform,prefs)&&pick?.public!==false?item.detail||'':''});
       }
     }
     if(!items.length||(allowed&&items.length!==allowed.size))throw new Error('所选内容已变化，请刷新后重新选择');
@@ -199,7 +204,7 @@
     switch(action){
       case 'progress':return progress;
       case 'cancel':
-        if(!progress.publishing){generation++;window.Reader.cancel();}
+        if(!progress.publishing){generation++;progress={};window.Reader.cancel();}
         return;
       case 'state':case 'save':{
         if(action==='save'){
@@ -230,7 +235,7 @@
         try{return await refresh(token);}finally{if(generation===token)progress={};}
       case 'refresh':
         progress={label:'正在读取热榜'};
-        try{return await refresh(token);}finally{progress={};}
+        try{return await refresh(token,false,data);}finally{if(generation===token)progress={};}
       case 'generate':
         try{return await generate(data,++generation);}finally{progress={};}
       default:return call(action,data);

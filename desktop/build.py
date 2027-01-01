@@ -15,8 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "dist"
 UI = ROOT / "desktop/ui"
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-READER_STYLES = ("style.css", "reader.css")
-READER_SCRIPTS = ("changes.js", "library.js", "reader.js", "app.js")
+READER_STYLES = ("style.css", "reader.css", "radar.css")
+READER_SCRIPTS = ("changes.js", "library.js", "signal-model.js", "signal-facts.js", "signal-event.js", "signal-links.js", "radar.js", "radar-ui.js", "reader.js", "app.js")
 BRAND_ASSETS = tuple("brands/" + file.name for file in sorted((UI / "brands").iterdir())
                      if file.suffix in {".png", ".svg"})
 READER_ASSETS = (*READER_STYLES, *READER_SCRIPTS, "landscape.svg", "icon.svg", *BRAND_ASSETS)
@@ -36,7 +36,7 @@ def web_reader(target: Path, script: str):
     html = html.replace("img-src data:", "img-src 'self' data:")
     if script == "charts.js":
         html = html.replace("default-src 'none'", "default-src 'none'; connect-src 'self'")
-        html = html.replace("<title>NewsRadar</title>", "<title>NewsRadar · 公开热榜</title>")
+        html = html.replace("<title>追闻</title>", "<title>追闻 · 公开热榜</title>")
     (target / "index.html").write_text(html.replace("__VERSION__", VERSION), encoding="utf-8")
 
 
@@ -48,12 +48,20 @@ def site():
     if __package__ is None:
         sys.path.insert(0, str(ROOT))
     from desktop.charts import fetch_public_charts
+    from src.scrapers.china_trends import CHART_NAMES
 
     data = asyncio.run(fetch_public_charts())
     target = OUT / "preview"
     web_reader(target, "charts.js")
     web_reader(target / "demo", "demo.js")
     (target / "charts.json").write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    charts = target / "charts"
+    charts.mkdir(exist_ok=True)
+    for source in CHART_NAMES:
+        # Overwrite missing boards with an empty result on incremental builds.
+        boards = [board for board in data["boards"] if board["platform"] == source.value]
+        payload = {"updated": data["updated"], "boards": boards}
+        (charts / f"{source.value}.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
 
 def windows_installer(tmp: Path, app: Path, target: Path) -> Path:
@@ -77,23 +85,23 @@ def windows_installer(tmp: Path, app: Path, target: Path) -> Path:
 def mac_installer(tmp: Path, app: Path, target: Path, arch: str) -> Path:
     plist = app / "Contents/Info.plist"
     info = plistlib.loads(plist.read_bytes())
-    info.update(CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
+    info.update(CFBundleDisplayName="追闻", CFBundleName="追闻", CFBundleShortVersionString=VERSION, CFBundleVersion=VERSION,
                 NSHumanReadableCopyright="Copyright © 2026 Batch-Li")
     plist.write_bytes(plistlib.dumps(info))
     subprocess.run(["codesign", "--force", "--sign", "-", app], check=True)
     subprocess.run(["codesign", "--verify", "--deep", "--strict", app], check=True)
     stage, mount = tmp / "image", tmp / "mounted"
     stage.mkdir()
-    shutil.move(app, stage / app.name)
+    shutil.move(app, stage / "追闻.app")
     (stage / "Applications").symlink_to("/Applications", target_is_directory=True)
     shutil.copyfile(ROOT / "COPYRIGHT.md", stage / "COPYRIGHT.md")
     dmg = target / f"NewsRadar-{arch}.dmg"
-    subprocess.run(["hdiutil", "create", "-volname", "NewsRadar", "-srcfolder", stage,
+    subprocess.run(["hdiutil", "create", "-volname", "追闻", "-srcfolder", stage,
                     "-fs", "HFS+", "-format", "UDZO", tmp / dmg.name], check=True)
     subprocess.run(["hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount,
                     tmp / dmg.name], check=True)
     try:
-        subprocess.run([mount / app.name / "Contents/MacOS/NewsRadar", "--smoke-test"],
+        subprocess.run([mount / "追闻.app" / "Contents/MacOS/NewsRadar", "--smoke-test"],
                        check=True, cwd=tmp, timeout=120)
     finally:
         # macOS may briefly keep the freshly launched bundle open after it exits.

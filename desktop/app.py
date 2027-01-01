@@ -32,7 +32,7 @@ from desktop.schedule import Schedule
 from desktop.usage import Usage
 from desktop.preferences import APP_NAME
 from desktop.heat import METRICS, relative_positions
-from desktop.sources import CHARTS, PUBLIC_FEEDS, bounded_items
+from desktop.sources import CHARTS, PLATFORMS, PUBLIC_FEEDS, bounded_items
 from desktop.preferences import ROOT, Notice, Preferences, Settings, data_directory, system_vault
 from src import __version__
 from src.ai.client import OpenAIClient
@@ -51,8 +51,8 @@ UI = Path(__file__).parent / "ui"
 
 def document() -> str:
     html = (UI / "index.html").read_text(encoding="utf-8")
-    scripts = "\n".join((UI / name).read_text(encoding="utf-8") for name in ("translate.js", "changes.js", "library.js", "reader.js", "app.js"))
-    html = html.replace("/*STYLE*/", "\n".join((UI / name).read_text(encoding="utf-8") for name in ("style.css", "reader.css"))).replace("/*SCRIPT*/", scripts)
+    scripts = "\n".join((UI / name).read_text(encoding="utf-8") for name in ("translate.js", "changes.js", "library.js", "signal-model.js", "signal-facts.js", "signal-event.js", "signal-links.js", "radar.js", "radar-ui.js", "reader.js", "app.js"))
+    html = html.replace("/*STYLE*/", "\n".join((UI / name).read_text(encoding="utf-8") for name in ("style.css", "reader.css", "radar.css"))).replace("/*SCRIPT*/", scripts)
     for file in (UI / "brands").iterdir():
         if file.suffix in (".png", ".svg"):
             mime = "image/png" if file.suffix == ".png" else "image/svg+xml"
@@ -173,18 +173,19 @@ def chart_row(item):
     }
 
 
-def source_health(config, report):
+def source_health(config, report, updated):
     """Report collection status without forwarding URLs, errors or subscriber details."""
     # The collector preserves the enabled registry order, including empty sources.
     health = {}
     for name, outcome in zip(config.sources.enabled_target_counts(), report.outcomes):
         if not outcome.items:
-            health[name] = {"status": "empty" if outcome.status == "empty" else "missing"}
+            empty = outcome.status == "empty"
+            health[name] = {"status": "empty" if empty else "missing", "time": updated if empty else ""}
             continue
         first = outcome.items[0]
         snapshot = first.metadata.get("chart_provider") == "okdata.online"
         status = "partial" if outcome.status == "partial_failure" else "direct"
-        health[name] = {"status": "snapshot" if snapshot else status}
+        health[name] = {"status": "snapshot" if snapshot else status, "time": updated}
         if "trend_rank" in first.metadata:
             health[name]["time"] = first.published_at.strftime("%m-%d %H:%M") + " 北京时间"
     return health
@@ -197,6 +198,21 @@ class ReadingBatch:
     health: dict
     fetched_at: float
     updated: str
+
+    def with_source(self, name: str, fresh: ReadingBatch) -> ReadingBatch:
+        """Replace one platform in registry order without extending the full batch's lifetime."""
+        groups = {key: [] for key in self.health}
+        positions = {}
+        for item in self.items:
+            if item.source_type.value != name:
+                groups[item.source_type.value].append(item)
+                if item.id in self.positions:
+                    positions[item.id] = self.positions[item.id]
+        groups[name] = fresh.items
+        return ReadingBatch(
+            [item for group in groups.values() for item in group],
+            positions | fresh.positions, self.health | fresh.health, self.fetched_at, self.updated,
+        )
 
     def view(self):
         return {
@@ -392,7 +408,7 @@ class Desktop:
             )
             sent.append(f"群机器人 {sum(r.sent for r in results)}/{len(results)}")
         if pub.email:
-            count = pub.email.send_daily_summary(text, f"NewsRadar · {date}", [prefs.recipient], language="zh")
+            count = pub.email.send_daily_summary(text, f"追闻 · {date}", [prefs.recipient], language="zh")
             sent.append(f"邮件 {count}/1")
         if pub.wechat:
             result = await pub.wechat.send_daily_summary(text, "zh")
@@ -437,9 +453,17 @@ class Desktop:
 
         generate = action == "generate"
         deliver = generate and data.get("deliver") is True
+        source = None
+        if action == "refresh" and "source" in data:
+            source = data["source"]
+            if not isinstance(source, str) or source not in PLATFORMS or source not in prefs.sources:
+                raise Notice("请选择已启用的信息源。")
+            prefs = prefs.model_copy(update={"sources": [source]})
         self._storage.recipient = prefs.recipient
         self._storage.last_file = None
         cfg = prefs.pipeline(deliver=deliver)
+        if source and set(cfg.sources.enabled_target_counts()) != {source}:
+            raise Notice("请检查该来源的订阅设置。")
         if generate:
             # Existing notifiers resolve credentials during construction, before any I/O.
             with settings.credentials(deliver=deliver):
@@ -451,18 +475,15 @@ class Desktop:
             self._progress = {"label": "正在读取热榜"}
             # Saving preferences invalidates the batch. Refresh always goes to the sources.
             if not generate or not self._cache or time.monotonic() - self._cache.fetched_at > 300:
-                self._cache = None
-                with settings.feed_credentials(cfg):
-                    report = await worker.collector.fetch(datetime.now(timezone.utc) - timedelta(hours=24))
-                if not report.items:
-                    raise Notice("热榜暂时无法连接，请检查网络后刷新。")
-                positions = relative_positions(report.items, self._storage.data_dir / "observations.sqlite3")
-                items = list(bounded_items(report.items, prefs.take))
-                health = source_health(cfg, report)
-                if "twitter" in prefs.sources and not cfg.sources.twitter.enabled:
-                    health["twitter"] = {"status": "credentials"}
-                self._cache = ReadingBatch(items, positions, health, time.monotonic(),
-                                           datetime.now().strftime("%m-%d %H:%M"))
+                if not source:
+                    self._cache = None
+                batch = await self._collect(worker, prefs, source)
+                if source:
+                    result = batch.view()
+                    if self._cache:
+                        self._cache = self._cache.with_source(source, batch)
+                    return result
+                self._cache = batch
             items = self._cache.items
             result = self._cache.view()
             if not generate:
@@ -511,6 +532,31 @@ class Desktop:
         finally:
             if generate:
                 await client.client.close()
+
+    async def _collect(self, worker, prefs, source) -> ReadingBatch:
+        cfg = worker.config
+        with self._settings.feed_credentials(cfg):
+            try:
+                report = await worker.collector.fetch(datetime.now(timezone.utc) - timedelta(hours=24))
+            except Exception:
+                if source:
+                    raise Notice("该来源暂时无法连接，请稍后重试。") from None
+                raise
+        posts = report.items
+        if source:
+            if not posts and report.outcomes and report.outcomes[0].status == "empty":
+                raise Notice("该来源暂无新内容。")
+            if not posts or report.all_failed or any(item.source_type.value != source for item in posts):
+                raise Notice("该来源暂时无法连接，请稍后重试。")
+        if not posts:
+            raise Notice("热榜暂时无法连接，请检查网络后刷新。")
+        positions = relative_positions(posts, self._storage.data_dir / "observations.sqlite3")
+        items = list(bounded_items(posts, prefs.take))
+        updated = datetime.now().strftime("%m-%d %H:%M")
+        health = source_health(cfg, report, updated)
+        if "twitter" in prefs.sources and not cfg.sources.twitter.enabled:
+            health["twitter"] = {"status": "credentials", "time": ""}
+        return ReadingBatch(items, positions, health, time.monotonic(), updated)
 
     async def _login(self):
         import qrcode
@@ -572,7 +618,7 @@ def main(*, smoke=False):
         return
     bridge = Desktop(data_directory(), system_vault())
     window = webview.create_window(
-        "NewsRadar", html=document(), js_api=bridge,
+        "追闻", html=document(), js_api=bridge,
         width=1220, height=820, min_size=(860, 615), text_select=True, background_color="#F6F7FA",
     )
     schedule = Schedule(bridge._storage, lambda: bridge._settings.prefs,
